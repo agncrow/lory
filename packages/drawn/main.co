@@ -1,0 +1,2397 @@
+--- Lory's drawn page: a served Crow page's own `ui` view drawn in a
+--- headset — and on a screen, through one eye, the same room — from the
+--- page's semantic tree (Crow's one-view-design.md, phase 4). Nothing of
+--- the HTML page is pictured: the server sends the tree its view built
+--- (`tree`, then `values` by id), the program draws it with Lory's
+--- controls in the vr theme (`vr.co`), and what the reader does is sent
+--- back as the HTML page sends it (`drawing.co` says what each control
+--- sends).
+---
+--- The host page (web/drawn.js) opens the page's own socket with
+--- `drawn=1` and gives the program every message the server sends, as
+--- words (`told`); it sends what the program prints:
+---
+---   the program prints      the host
+---   @send {json}            sends it on the socket, numbered (`seq`)
+---   @go /path               opens that page's socket instead (no reload:
+---                           a headset's session goes on)
+---   @title words            names its page
+---   @panels cols wide tall  where each panel hangs (nine numbers a panel:
+---     …                     its top left, top right and bottom left)
+---   @targets [...]          what can be pressed, each a name and a box
+---                           of the room's page (what Lory Studio sizes)
+---   @shown n                the panels show the first n trees, values
+---                           and changes taken (what it measures by)
+---
+--- and gives, besides the server's messages, `{"type": "host", "path":
+--- "/execution"}`: the page it opened, and `{"type": "press", "x": …,
+--- "y": …}`: a press it aims (`drawn_press`), made as a trigger makes one.
+---
+--- The room is panels, sized and stood as the headset guidelines ask
+--- (vr.co): the page's own (`main`), its first column beside it where the
+--- page's root is a row (`side`), what is raised over the page nearer
+--- (`raised`: a modal, a drawer, the runtime's question), the keyboard
+--- by the reader while a field is typed in, and the bar under the page:
+--- Move, Back, the page's title and its notices, Again (the tree asked
+--- for anew), Centre. A thumbstick or a wheel scrolls the panel it points
+--- at. A controller's grip, or a press on a Move, takes a panel and moves
+--- it where the hand points (`moved`).
+---
+---     use sys
+---     use drawn
+---
+---     sys.frames[drawn.frame]
+use math
+use memory
+use lory
+use lory.gui
+use lory.xr
+use lory.space
+use lory.solid
+use tree
+use vr
+use drawing
+use widgets
+
+--- ---- what is held ----
+
+--- what the program holds between frames, kept light (the tree and the
+--- controls drawn from it are kept apart, `drawn.tree`, `drawn.view/<k>`):
+--- the tree's version the views were built from, the page's path and
+--- title, how far each panel is scrolled (main, side, raised) and how
+--- tall each was laid (main, side, raised, bar), where the main panel
+--- stands (`at`, `turn`) and whether it has been stood, for how many eyes
+--- and how long it still follows the head; the control last under the
+--- pointer and since when; the lines for the host this frame; whether
+--- something is raised and how many notices there are; what the panels
+--- were last laid from; the field that had the focus last frame (and a
+--- place no longer used, `blink`); a field's words typed and not yet sent
+--- (`pend`, its id, `pend_words`, and when, `pend_at`); the panel a press
+--- went down in, the last frame's time and the panel the focus is in;
+--- whether the page has a side; how many of the server's trees, changes
+--- and values have been taken in (`heard_n`), how many the views were
+--- last built from (`built_n`) and how many are drawn (`shown_n`); and for
+--- how many frames what can be pressed has been owed the host (`owed`);
+--- what a hand holds (`grab`), how far the page leans back (`lean`),
+--- where the raised panel and the keyboard were left, if they were moved
+--- (`raised_place`, `keys_place`), and the events a grab took this frame
+--- (`eaten`: no control is given them), and where each panel of a chart
+--- stood out was left, if it was moved (`stand_places`, by its panel)
+struct S [built, path, title, scrolls, talls, stood, eyes, settle, at, turn, hover, down_id, lines, raised, sig, focus, blink, pend, pend_words, pend_at, down_panel, last_t, focus_k, side, heard_n, built_n, shown_n, owed, grab, lean, raised_place, keys_place, eaten, stand_places]
+
+--- a panel taken in a hand: what (`page`, `raised`, `keys`; '' none),
+--- the hand, how its way from the head differs from the hand's ray's
+--- (as Lory's window keeps it, `window.moved`), how far off it is held,
+--- and what took it (`grip`, or `press` on its handle)
+struct Grab [what, hand, yaw, pitch, far, by]
+
+--- where a moved panel was left, as the page's upright frame measures
+--- it (right, up, toward the reader), its turn from the page's and its
+--- lean: it moves with the page, and Centre forgets it
+struct Place [set, right, up, out, turn, lean]
+
+fn _no_grab[]
+    Grab['', '', 0.0, 0.0, 0.0, '']
+
+fn _no_place[]
+    Place[false, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+--- how many charts can stand out of a page at once (a panel each, the
+--- room's last three columns)
+fn stands_most[]
+    3
+
+fn _no_places[]
+    [_no_place[], _no_place[], _no_place[]]
+
+--- what a laying of the panels found: each control's box by id, the
+--- events, how tall each panel was laid
+struct Did [boxes, events, talls]
+
+fn no_texts[]
+    slice[[''], 0, 0]
+
+fn fresh[]
+    S[-1, '', '', [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [720.0, 0.0, 0.0, 76.0, 0.0, 0.0, 0.0], false, 0, 0.0, [0.0, 1.0975, -1.7433], 0.0, '', '', no_texts[], false, '', '', 0, '', '', 0.0, -1, -1.0, -1, false, 0, 0, 0, 0, _no_grab[], vr.theme[].drop, _no_place[], _no_place[], slice[[0], 0, 0], _no_places[]]
+
+fn held[]
+    recall['drawn.state', fresh[]]
+
+--- the tree held, as the server last sent it
+fn tree_held[]
+    recall['drawn.tree', tree.fresh[]]
+
+--- the tree's version, held apart: read each frame, where the tree is
+--- copied whole when it is read
+struct Version [n]
+
+--- the tree held, and its version beside it
+fn _tree_kept[h]
+    remember['drawn.tree', h]
+    remember['drawn.tree.version', Version[h.version]]
+    h.version
+
+fn _no_did[]
+    Did[map['' = [0.0]], slice[[gui.Event['', '', '', 0.0]], 0, 0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+
+--- ---- where the panels stand ----
+
+--- a column of the room's page: each panel's own, wider than any panel
+fn cell[]
+    1100.0
+
+--- the panels' columns: main 0, side 1, raised 2, keyboard 3, bar 4, and
+--- a chart stood out of the page 5 to 7
+fn _main_x[]
+    0.0
+
+fn _side_x[]
+    cell[]
+
+fn _raised_x[]
+    2.0 * cell[]
+
+fn _keys_x[]
+    3.0 * cell[]
+
+fn _bar_x[]
+    4.0 * cell[]
+
+--- the column of the panel a chart stands out on (`slot` 0 to 2)
+fn _stand_x[slot]
+    (5.0 + slot) * cell[]
+
+--- the room's columns
+fn _columns[]
+    8
+
+--- how tall the keyboard's panel is (gui lays its keys there, and its
+--- handle under them)
+fn _keys_h[]
+    380.0
+
+--- a panel's right, up and the way it faces, turned and leaned
+fn _axes[turn, lean]
+    co = cos[turn]
+    si = sin[turn]
+    cl = cos[lean]
+    sl = sin[lean]
+    [co, 0.0, si, si * sl, cl, 0.0 - co * sl, 0.0 - si * cl, sl, co * cl]
+
+--- how much of a panel is shown: its laid height, at most `most`
+fn _shown_h[tall, most]
+    max[40.0, min[tall, most]]
+
+--- the room: the page's panel before the reader, the side beside it
+--- turned toward them, what is raised nearer, the bar under the page, the
+--- keyboard near and leaned back. What a panel does not show is neither
+--- drawn nor met.
+fn room_of[s]
+    th = vr.theme[]
+    dp = th.dp_m
+    far = th.far
+    mm = dp * far
+    lean = s.lean
+    ax = _axes[s.turn, lean]
+    at = s.at
+    main_h = _shown_h[s.talls[0], th.main_h]
+    side_h = _shown_h[s.talls[1], th.main_h]
+    raised_h = _shown_h[s.talls[2], 600.0]
+    bar_h = max[th.bar_h, s.talls[3]]
+    --- (the side: its right edge a gap from the page's left, turned 20
+    --- degrees toward the reader about that edge)
+    side_turn = s.turn - 0.3
+    sa = _axes[side_turn, lean]
+    edge = [at[0] - ax[0] * (th.main_w / 2.0 + th.gap) * mm, at[1], at[2] - ax[2] * (th.main_w / 2.0 + th.gap) * mm]
+    side_at = [edge[0] - sa[0] * th.side_w / 2.0 * mm, edge[1], edge[2] - sa[2] * th.side_w / 2.0 * mm]
+    --- (the raised panel: on the reader's line to the page, nearer, or
+    --- where it was left)
+    rp = _raised_place[s]
+    raised_at = _placed_at[s, rp]
+    rmm = dp * th.raised_far
+    --- (the bar: under the page, a little toward the reader)
+    under = main_h / 2.0 * mm + 0.04 + bar_h / 2.0 * mm
+    bar_at = [at[0] - ax[3] * under + ax[6] * 0.03, at[1] - ax[4] * under + ax[7] * 0.03, at[2] - ax[5] * under + ax[8] * 0.03]
+    --- (the keyboard: under the eye, near, leaned back, or where it was
+    --- left)
+    kp = _keys_place[s]
+    keys_at = _placed_at[s, kp]
+    tall = max[1000.0, max[s.talls[0], max[s.talls[1], max[s.talls[2], _stand_tallest[s]]]] + 200.0]
+    r = xr.room[_columns[], cell[], tall]
+    sc = s.scrolls
+    placed = [xr.pane[at, s.turn, lean, mm, _main_x[] + th.main_w / 2.0, sc[0] + main_h / 2.0], xr.pane[side_at, side_turn, lean, mm, _side_x[] + th.side_w / 2.0, sc[1] + side_h / 2.0], xr.pane[raised_at, s.turn + rp.turn, rp.lean, rmm, _raised_x[] + th.raised_w / 2.0, sc[2] + raised_h / 2.0], xr.pane[keys_at, s.turn + kp.turn, kp.lean, dp * th.keys_far, _keys_x[] + th.keys_w / 2.0, _keys_h[] / 2.0], xr.pane[bar_at, s.turn, lean, mm, _bar_x[] + th.main_w / 2.0, bar_h / 2.0]]
+    --- (each chart stood out: beside the page on its right, or where it
+    --- was left; its pixel `stand_k` of the page's)
+    smm = mm * th.stand_k
+    for slot in range[stands_most[]]
+        sp = _stand_place[s, slot]
+        placed = push[placed, xr.pane[_placed_at[s, sp], s.turn + sp.turn, sp.lean, smm, _stand_x[slot] + th.stand_w / 2.0, sc[4 + slot] + _stand_h[s, slot] / 2.0]]
+    r.placed = placed
+    side = [_side_x[], 0.0, _side_x[], 0.0]
+    if s.talls[1] gt 0.0
+        side = [_side_x[], sc[1], _side_x[] + th.side_w, sc[1] + side_h]
+    raised = [_raised_x[], 0.0, _raised_x[], 0.0]
+    if s.raised
+        raised = [_raised_x[], sc[2], _raised_x[] + th.raised_w, sc[2] + raised_h]
+    board = [_keys_x[], 0.0, _keys_x[], 0.0]
+    if typing[]
+        board = [_keys_x[], 0.0, _keys_x[] + th.keys_w, _keys_h[]]
+    live = [[_main_x[], sc[0], _main_x[] + th.main_w, sc[0] + main_h], side, raised, board, [_bar_x[], 0.0, _bar_x[] + th.main_w, bar_h]]
+    for slot in range[stands_most[]]
+        x0 = _stand_x[slot]
+        win = [x0, 0.0, x0, 0.0]
+        if _shown[s, 4 + slot]
+            win = [x0, sc[4 + slot], x0 + th.stand_w, sc[4 + slot] + _stand_h[s, slot]]
+        live = push[live, win]
+    r.live = live
+    r.dot = false
+    --- (on a screen the one eye looks at the page's middle)
+    r.nod = 0.0 - th.drop
+    r
+
+--- how tall the panel of a chart stood out is shown (its laid height, at
+--- most `_stand_most` of its pixels)
+fn _stand_h[s, slot]
+    _shown_h[s.talls[4 + slot], _stand_most[]]
+
+--- the most of a stood-out chart's panel shown: a grid of charts taller
+--- is scrolled, as the page is
+fn _stand_most[]
+    760.0
+
+fn _stand_tallest[s]
+    max[s.talls[4], max[s.talls[5], s.talls[6]]]
+
+--- where the panel of a chart stood out stands: where it was left, else
+--- beside the page on its right, turned toward the reader about its left
+--- edge as the side is about its right; the second under the first, the
+--- third beside them, turned further (as the page measures it: its
+--- right, up and toward the reader)
+fn _stand_place[s, slot]
+    sp = s.stand_places[slot]
+    if sp.set
+        return sp
+    th = vr.theme[]
+    mm = th.dp_m * th.far
+    smm = mm * th.stand_k
+    half = th.stand_w / 2.0 * smm
+    wide = th.stand_w * smm
+    gap = th.gap * mm
+    top = _shown_h[s.talls[0], th.main_h] / 2.0 * mm
+    turn = 0.3
+    edge_r = th.main_w / 2.0 * mm + gap
+    edge_o = 0.0
+    up = top - _stand_h[s, slot] / 2.0 * smm
+    if slot eq 1
+        up = top - (_stand_h[s, 0] + 30.0) * smm - _stand_h[s, 1] / 2.0 * smm
+    if slot eq 2
+        --- (beside the first: its far edge, a gap on, turned further)
+        edge_r = edge_r + cos[turn] * wide + gap
+        edge_o = sin[turn] * wide
+        turn = 0.6
+    Place[true, edge_r + cos[turn] * half, up, edge_o + sin[turn] * half, turn, s.lean]
+
+--- the page's upright frame: its right and the way toward its reader,
+--- level (up is the room's)
+fn _upright[turn]
+    [cos[turn], 0.0, sin[turn], 0.0 - sin[turn], 0.0, cos[turn]]
+
+--- a place in the page's upright frame, in the room
+fn _placed_at[s, p]
+    u = _upright[s.turn]
+    at = s.at
+    [at[0] + u[0] * p.right + u[3] * p.out, at[1] + p.up, at[2] + u[2] * p.right + u[5] * p.out]
+
+--- a place of the room in the page's upright frame, turned and leaned so
+--- (what a panel moved is left at)
+fn _place_of[s, at, turn, lean]
+    u = _upright[s.turn]
+    d = [at[0] - s.at[0], at[1] - s.at[1], at[2] - s.at[2]]
+    Place[true, d[0] * u[0] + d[2] * u[2], d[1], d[0] * u[3] + d[2] * u[5], turn - s.turn, lean]
+
+--- where the raised panel stands: where it was left, else on the
+--- reader's line to the page, nearer
+fn _raised_place[s]
+    if s.raised_place.set
+        return s.raised_place
+    th = vr.theme[]
+    ax = _axes[0.0, s.lean]
+    near = th.far - th.raised_far
+    Place[true, 0.0, ax[7] * near, ax[8] * near, 0.0, s.lean]
+
+--- where the keyboard stands: where it was left, else under the eye,
+--- near and leaned back
+fn _keys_place[s]
+    if s.keys_place.set
+        return s.keys_place
+    th = vr.theme[]
+    ax = _axes[0.0, s.lean]
+    Place[true, 0.0, -0.25, ax[8] * (th.far - th.keys_far), 0.0, th.keys_lean]
+
+--- the page stood before a head: `far` off, `drop` under the eyes,
+--- turned to face them
+fn _before[s, h]
+    th = vr.theme[]
+    --- (a head looking almost straight up or down — a headset lying face
+    --- down or up — has no way it faces along the ground: the page keeps
+    --- the turn it had)
+    turn = h[3]
+    if abs[h[4]] gt 1.2
+        turn = s.turn
+    s.at = [h[0] + sin[turn] * cos[th.drop] * th.far, h[1] - sin[th.drop] * th.far, h[2] - cos[turn] * cos[th.drop] * th.far]
+    s.turn = turn
+    s.lean = th.drop
+    s.stood = true
+    s
+
+--- how many frames with a real pose of the head the page follows it for,
+--- once a headset's session starts or comes back
+fn settle_frames[]
+    30.0
+
+--- the page stood where its reader is: the first time, when the room is
+--- entered or left (a headset's two eyes for a screen's one), for the
+--- first frames of a headset's session that hold a real pose of the head
+--- (counted, not timed: a headset's first frames come far apart) and
+--- again when frames come back after a pause (a headset taken off and
+--- put on), when the bar's Centre is pressed (it leaves `stood` false),
+--- and while a controller's B or Y is held. A frame of no real pose
+--- stands nothing: the page waits for the head
+fn stood[s, c]
+    eyes = len[c.frame.views]
+    again = not s.stood or s.eyes ne eyes
+    for name in ['left', 'right']
+        if xr.hand[c, name].second gt 0.5
+            again = true
+    at_ms = lory.time[c]
+    if s.eyes ne eyes or (eyes gt 1 and s.last_t gte 0.0 and at_ms - s.last_t gt 750.0)
+        s.settle = settle_frames[]
+        s.eyes = eyes
+    s.last_t = at_ms
+    posed = eyes lt 2 or xr.posed[c]
+    if s.settle gt 0.0 and posed
+        s.settle = s.settle - 1.0
+        again = true
+    if again and posed
+        s = _before[s, xr.head[c]]
+        if s.settle lte 0.0 and eyes gt 1
+            h = xr.head[c]
+            log['@stood `h[0]` `h[1]` `h[2]` `h[3]`']
+    s
+
+--- ---- a panel moved ----
+
+fn _level[v]
+    sqrt[v[0] * v[0] + v[2] * v[2]]
+
+--- where a hand's ray meets the shown panels, in the page's pixels, or
+--- (-1, -1)
+fn _hand_hit[c, hd]
+    xr.ray_met[c, hd.from, hd.way]
+
+--- what a ray met at a page's x moves: the page (its own panel, its side
+--- and its bar), what is raised, the keyboard, a chart stood out
+--- (`stand0` to `stand2`; '' none)
+fn _kind_at[x]
+    if x lt 0.0
+        return ''
+    k = int[floor[x / cell[]]]
+    if k eq 2
+        return 'raised'
+    if k eq 3
+        return 'keys'
+    if k gte 5
+        return 'stand`k - 5`'
+    'page'
+
+--- which panel of a chart stood out a grab's `what` names (-1 none)
+fn _stand_slot[what]
+    if not starts[what, 'stand']
+        return -1
+    drawing.whole_of[slice[what, 5, len[what]], -1]
+
+--- the handle of what a press at x, y would take ('' none): the bar's
+--- Move, the raised panel's, the keyboard's
+fn _handle_at[x, y]
+    boxes = recall['drawn.did', _no_did[]].boxes
+    for what in ['page', 'raised', 'stand0', 'stand1', 'stand2']
+        id = 'grab:`what`'
+        if id in boxes
+            b = boxes[id]
+            if len[b] eq 4 and x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+                return what
+    if typing[]
+        b = _keys_handle[]
+        if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+            return 'keys'
+    ''
+
+--- the keyboard's handle, under its keys
+fn _keys_handle[]
+    w = vr.theme[].keys_w
+    [_keys_x[] + w / 2.0 - 80.0, _keys_h[] - 50.0, 160.0, 40.0]
+
+--- where a panel that moves stands, the way it turns and its lean
+struct Stand [at, turn, lean]
+
+fn _stand_of[s, what]
+    if what eq 'page'
+        return Stand[s.at, s.turn, s.lean]
+    p = _keys_place[s]
+    if what eq 'raised'
+        p = _raised_place[s]
+    slot = _stand_slot[what]
+    if slot gte 0
+        p = _stand_place[s, slot]
+    Stand[_placed_at[s, p], s.turn + p.turn, p.lean]
+
+--- a panel taken in a hand: how its way from the head differs from the
+--- hand's ray's, and how far off it is
+fn _taken[s, c, what, name, by]
+    hd = xr.hand[c, name]
+    if not hd.there or what eq ''
+        return _no_grab[]
+    if what eq 'raised' and not s.raised
+        return _no_grab[]
+    slot = _stand_slot[what]
+    if slot gte 0 and not _shown[s, 4 + slot]
+        return _no_grab[]
+    h = xr.head[c]
+    st = _stand_of[s, what]
+    to = [st.at[0] - h[0], st.at[1] - h[1], st.at[2] - h[2]]
+    far = sqrt[to[0] * to[0] + to[1] * to[1] + to[2] * to[2]]
+    Grab[what, name, atan2[to[0], 0.0 - to[2]] - atan2[hd.way[0], 0.0 - hd.way[2]], atan2[to[1], _level[to]] - atan2[hd.way[1], _level[hd.way]], far, by]
+
+--- a panel moved, as Lory's window is (`window.moved`): a controller's
+--- grip squeezed while its ray is on a panel, or a press on a panel's
+--- handle (Move: the bar's, the raised panel's, the keyboard's; a hand's
+--- pinch is a press), takes that panel in that hand, and it goes where
+--- the hand's ray turns, as far from the head as it was — nearer or
+--- further as that hand's stick is pulled or pushed — upright, turned and
+--- leaned to face its reader; letting go leaves it there. The page takes
+--- its side, its bar and what stands by it along; the raised panel and
+--- the keyboard are left where they were put, as the page measures it,
+--- for the session (Centre forgets them). The events a grab takes are
+--- given no control (`eaten`): a grab presses nothing
+fn moved[s, c]
+    g = s.grab
+    eaten = slice[[0], 0, 0]
+    i = 0
+    for ev in lory.events[c]
+        name = 'right'
+        if ev.id eq 'left'
+            name = 'left'
+        hd = xr.hand[c, name]
+        if ev.on eq 'squeeze' or ev.on eq 'unsqueeze'
+            eaten = push[eaten, i]
+        if ev.on eq 'squeeze' and g.what eq '' and hd.there
+            g = _taken[s, c, _kind_at[_hand_hit[c, hd][0]], name, 'grip']
+        if ev.on eq 'down' and g.what eq '' and hd.there and ev.device eq 'ray'
+            hit = _hand_hit[c, hd]
+            what = _handle_at[hit[0], hit[1]]
+            if what ne ''
+                g = _taken[s, c, what, name, 'press']
+                eaten = push[eaten, i]
+        if ev.on eq 'up' and g.what ne '' and name eq g.hand and g.by eq 'press'
+            g = _no_grab[]
+            eaten = push[eaten, i]
+        if ev.on eq 'unsqueeze' and g.what ne '' and name eq g.hand and g.by eq 'grip'
+            g = _no_grab[]
+        i = i + 1
+    if g.what ne ''
+        hd = xr.hand[c, g.hand]
+        if not hd.there
+            g = _no_grab[]
+        else
+            h = xr.head[c]
+            if abs[hd.along] gt 0.2
+                g.far = max[0.3, min[5.0, g.far * (1.0 - hd.along * 0.9 * lory.dt[c])]]
+            yaw = atan2[hd.way[0], 0.0 - hd.way[2]] + g.yaw
+            pitch = max[-1.2, min[1.2, atan2[hd.way[1], _level[hd.way]] + g.pitch]]
+            at = [h[0] + sin[yaw] * cos[pitch] * g.far, h[1] + sin[pitch] * g.far, h[2] - cos[yaw] * cos[pitch] * g.far]
+            if g.what eq 'page'
+                s.at = at
+                s.turn = yaw
+                s.lean = 0.0 - pitch
+                s.stood = true
+            if g.what eq 'raised'
+                s.raised_place = _place_of[s, at, yaw, 0.0 - pitch]
+            if g.what eq 'keys'
+                s.keys_place = _place_of[s, at, yaw, 0.0 - pitch]
+            slot = _stand_slot[g.what]
+            if slot gte 0
+                places = s.stand_places
+                places[slot] = _place_of[s, at, yaw, 0.0 - pitch]
+                s.stand_places = places
+    s.grab = g
+    s.eaten = eaten
+    s
+
+--- the frame's events less those a grab took
+fn _uneaten[c, s]
+    if len[s.eaten] eq 0
+        return c
+    kept = slice[c.events, 0, 0]
+    i = 0
+    j = 0
+    for ev in c.events
+        if j lt len[s.eaten] and s.eaten[j] eq i
+            j = j + 1
+        else
+            kept = push[kept, ev]
+        i = i + 1
+    c.events = kept
+    c
+
+--- ---- what the host says ----
+
+--- the server's messages and the host's, taken in: a tree held whole, its
+--- values set by id, the page's path and title
+fn heard[s, c]
+    for ev in lory.events[c]
+        if ev.on eq 'told'
+            j = json[ev.words]
+            if j.ok
+                what = tree._shown_of[j, 'type']
+                if what eq 'tree' or what eq 'values' or what eq 'changes'
+                    s.heard_n = s.heard_n + 1
+                if what eq 'tree'
+                    h = _tree_read[tree_held[], j]
+                    _tree_kept[h]
+                    if h.title ne ''
+                        s.title = h.title
+                if what eq 'values'
+                    _tree_kept[_values_set[tree_held[], j]]
+                if what eq 'changes'
+                    h = tree_held[]
+                    flags = widgets.quiet_flags[h, j]
+                    if widgets.any_quiet[flags]
+                        --- (a change of a widget's props alone, its height
+                        --- the same: set, its widget drawn with its new
+                        --- props, and nothing made anew over it — where
+                        --- every change is so, nothing built or laid again)
+                        got = _quiet_made[h, j, flags]
+                        if widgets.quiet[h, j]
+                            got.version = h.version
+                            got.marks = h.marks
+                        _tree_kept[got]
+                        widgets.quietly_taken[got.root, j]
+                    else
+                        _tree_kept[_changes_made[h, j]]
+                if what eq 'host'
+                    path = tree._shown_of[j, 'path']
+                    if path ne s.path
+                        s.scrolls = [0.0, s.scrolls[1], 0.0, 0.0, 0.0, 0.0, 0.0]
+                    s.path = path
+                if what eq 'url'
+                    path = tree._shown_of[j, 'path']
+                    if path ne ''
+                        s.path = path
+                if what eq 'head'
+                    title = tree._shown_of[j, 'title']
+                    if title ne ''
+                        s.title = title
+                --- (the host's `drawn_press`: a press aimed at a point of
+                --- the room's page, made over the next two frames)
+                if what eq 'press'
+                    remember['drawn.aim', Aim[0.0 + j.x, 0.0 + j.y, 1]]
+                --- (the host's `drawn_reveal`: a control scrolled away
+                --- brought into view, its panel scrolled to it)
+                if what eq 'reveal'
+                    s = revealed[s, tree._shown_of[j, 'id']]
+                --- (the host's `drawn_audit`: every panel laid anew on the
+                --- next frame, what it drew written down and printed)
+                if what eq 'audit'
+                    remember['drawn.audit', Any[true]]
+    s
+
+--- a press the host aimed (`drawn_press`): where, and how far it is made
+--- (1: it goes down this frame, 2: it comes up, 0: none)
+struct Aim [x, y, stage]
+
+--- the host's aimed press made as a controller's trigger makes one: the
+--- pointer on that point, a ray's down this frame and its up the next
+fn aimed[c]
+    a = recall['drawn.aim', Aim[0.0, 0.0, 0]]
+    if a.stage eq 0
+        return c
+    c.px = a.x
+    c.py = a.y
+    c.there = true
+    on = 'down'
+    c.down = true
+    if a.stage eq 2
+        on = 'up'
+        c.down = false
+    c.events = push[c.events, lory.Ev[on, a.x, a.y, 0, 0.0, 0.0, '', '', '', false, false, false, false, 'ray', 'right']]
+    a.stage = (a.stage + 1) % 3
+    remember['drawn.aim', a]
+    c
+
+--- (each read so that what is held cannot fail: a message that could not
+--- be read leaves the tree as it was)
+fn _tree_read[h, j]
+    got = tree.read_tree[h, j]
+    if not got.ok
+        return h
+    got
+
+fn _changes_made[h, j]
+    got = tree.with_changes[h, j]
+    if not got.ok
+        return h
+    got
+
+fn _quiet_made[h, j, flags]
+    got = tree.with_changes_marked[h, j, flags]
+    if not got.ok
+        return h
+    got
+
+fn _values_set[h, j]
+    got = tree.with_values[h, j]
+    if not got.ok
+        return h
+    got
+
+--- ---- scrolling ----
+
+--- which panel a page's x scrolls: 0 main (the bar's and the keyboard's
+--- too), 1 side, 2 raised, -1 none
+fn panel_at[x]
+    k = int[floor[x / cell[]]]
+    if k eq 0 or k eq 1 or k eq 2
+        return k
+    --- (the bar and the keyboard scroll nothing of their own: the page's)
+    if k eq 3 or k eq 4
+        return 0
+    --- (a chart stood out: its own panel, 4 to 6)
+    if k gte 5 and k lte 7
+        return k - 1
+    -1
+
+--- how far each panel scrolls (by `panel_at`'s numbers; 3 none) and how
+--- much of it is shown
+fn _scroll_most[s, th]
+    [max[0.0, s.talls[0] - th.main_h], max[0.0, s.talls[1] - th.main_h], max[0.0, s.talls[2] - 600.0], 0.0, max[0.0, s.talls[4] - _stand_most[]], max[0.0, s.talls[5] - _stand_most[]], max[0.0, s.talls[6] - _stand_most[]]]
+
+fn _shown_hs[s, th]
+    [_shown_h[s.talls[0], th.main_h], _shown_h[s.talls[1], th.main_h], _shown_h[s.talls[2], 600.0], 0.0, _stand_h[s, 0], _stand_h[s, 1], _stand_h[s, 2]]
+
+--- a panel scrolled: a thumbstick pulled or pushed, or a wheel, over the
+--- panel the pointer is on; the keys of a desk scroll the page's own
+fn scrolled[s, c]
+    th = vr.theme[]
+    along = 0.0
+    for name in ['left', 'right']
+        hd = xr.hand[c, name]
+        if hd.there and abs[hd.along] gt 0.2 and name ne s.grab.hand
+            along = hd.along
+    dy = along * 1300.0 * lory.dt[c]
+    k = panel_at[lory.pointer_x[c]]
+    if not lory.pointing[c]
+        k = 0
+    typed = typing[]
+    for ev in lory.events[c]
+        if ev.on eq 'wheel'
+            dy = dy + ev.dy
+        if ev.on eq 'key' and not typed
+            if ev.key eq 'PageDown'
+                dy = dy + 600.0
+            if ev.key eq 'PageUp'
+                dy = dy - 600.0
+    if k lt 0 or dy eq 0.0
+        return s
+    --- (a widget's chart of candles under the pointer takes the stick and
+    --- the wheel itself: they zoom it, `widgets.handled`)
+    if widgets.takes_wheel[c, _widget_boxes[s]]
+        return s
+    sc = s.scrolls
+    most = _scroll_most[s, th]
+    sc[k] = max[0.0, min[most[k], sc[k] + dy]]
+    s.scrolls = sc
+    s
+
+--- ---- the controls ----
+
+--- the views built from the tree held, where it changed, each panel's by
+--- itself and only where its part of the tree changed (what its sig says,
+--- `PanelSigs`): the page split into its side and its main column where
+--- its root is a row, what is raised, and the bar (the page's title and
+--- its notices). Each is kept under its own name (`drawn.view/<k>`), so a
+--- frame lays one without reading the others
+fn built[s]
+    if recall['drawn.tree.version', Version[0]].n eq s.built
+        s.built_n = s.heard_n
+        return s
+    h = tree_held[]
+    root = h.root
+    m = h.marks
+    parted = _shell_of[root]
+    has_side = parted.split
+    raised_key = ''
+    for key in drawing.raised_paths[root]
+        raised_key = key
+    title = s.title
+    if title eq ''
+        title = s.path
+    notices = no_texts[]
+    for key in drawing.notice_paths[root]
+        notices = push[notices, drawing.words_in[tree.at_path[root, drawing.path_of[key]]]]
+    was = recall['drawn.panel_sigs', PanelSigs['', '', '', '']]
+    sigs = _panel_sigs[root, m, parted, raised_key, s.path, title, notices]
+    th = vr.theme[]
+    --- (the charts stood out of this page found by their places among its
+    --- widgets, before the page is built: each leaves a box in it)
+    on_now = _stand_resolved[root, s.path]
+    if sigs.main ne was.main
+        remember['drawn.view/0', PanelView[_ended[_main_view[root, s.path, m, parted, th]]]]
+    if sigs.side ne was.side
+        side = gui.column[_no_nodes[]]
+        if has_side
+            sx = drawing.Ctx[th, th.side_w / th.scale, s.path, m]
+            side_path = push[parted.path, parted.side]
+            side = drawing.node_of[sx, tree.at_path[root, side_path], _made_over[root, m, side_path]]
+        remember['drawn.view/1', PanelView[_ended[side]]]
+    if sigs.raised ne was.raised
+        raised = gui.column[_no_nodes[]]
+        if raised_key ne ''
+            path = drawing.path_of[raised_key]
+            d = tree.at_path[root, path]
+            rx = drawing.Ctx[th, th.raised_w / th.scale - 40.0, s.path, m]
+            raised = gui.column[push[slice[[gui.button['grab:raised', 'Move']], 0, 1], gui.column[drawing.kids_of[rx, d, _made_over[root, m, path]], gap = 12.0]], gap = 12.0]
+        remember['drawn.view/2', PanelView[_ended[raised]]]
+    if sigs.bar ne was.bar
+        remember['drawn.view/3', PanelView[_ended[_bar_view[title, notices]]]]
+    --- (each panel of a chart stood out, built where its widget changed)
+    stand_sigs = recall['drawn.stand_sigs', Texts[['', '', '']]].list
+    for slot in range[stands_most[]]
+        sig = _stand_sig[root, m, on_now, slot]
+        if sig ne tree.nth[stand_sigs, slot]
+            own = gui.column[_no_nodes[]]
+            if slot lt len[on_now.keys]
+                found = tree.path_to[root, on_now.keys[slot]]
+                if found.found
+                    own = widgets.stand_view[tree.at_path[root, found.path], (th.stand_w - 32.0) / th.scale, slot]
+            remember['drawn.view/`4 + slot`', PanelView[_ended[own]]]
+            stand_sigs[slot] = _stand_sig[root, m, on_now, slot]
+    remember['drawn.stand_sigs', Texts[stand_sigs]]
+    remember['drawn.panel_sigs', sigs]
+    s.built = h.version
+    s.raised = raised_key ne ''
+    s.side = has_side
+    s.built_n = s.heard_n
+    s
+
+--- what a panel is laid from, as words: where the tree last changed
+--- under it (the page's parts, its side, what is raised: their stamps,
+--- `tree.stamp_at`), the page's path (its link is shown chosen), and the
+--- bar's title and notices. A panel whose words did not change is neither
+--- built again nor laid
+struct PanelSigs [main, side, raised, bar]
+
+--- a panel's controls, as they were built
+struct PanelView [node]
+
+fn _panel_sigs[root, m, parted, raised_key, path, title, notices]
+    main = tree.stamp_at[root, m, slice[[0], 0, 0]]
+    side = ''
+    if parted.split
+        side = '`path`|`tree.stamp_at[root, m, push[parted.path, parted.side]]`'
+        parts = no_texts[]
+        row = tree.at_path[root, parted.path]
+        i = 0
+        for k in row.kids
+            if i ne parted.side
+                parts = push[parts, tree.stamp_at[root, m, push[parted.path, i]]]
+            i = i + 1
+        joined = join[parts, ',']
+        main = '`len[row.kids]`:`joined`'
+    raised = ''
+    if raised_key ne ''
+        raised = '`path`|`raised_key`@`tree.stamp_at[root, m, drawing.path_of[raised_key]]`'
+    words = join[notices, '|']
+    PanelSigs['`path`|`main`', side, raised, '`path`|`title`|`words`']
+
+--- a list of words held between frames
+struct Texts [list]
+
+--- what the panel of a chart stood out is built from, as words: the
+--- widget it shows, where the tree last changed at it (a tick that moves
+--- its props alone changes nothing here: its charts are drawn anew over
+--- the panel each frame), how tall its charts were laid and what its
+--- drawn form is ('' none stands there)
+fn _stand_sig[root, m, on_now, slot]
+    if slot gte len[on_now.keys]
+        return ''
+    key = on_now.keys[slot]
+    found = tree.path_to[root, key]
+    if not found.found
+        return ''
+    w = widgets.w_of[key]
+    '`tree.nth[on_now.idents, slot]`|`key`|`tree.stamp_at[root, m, found.path]`|`w.tall`|`widgets.said_of[w.mod_name].state`'
+
+--- ---- charts stood out ----
+
+--- the charts stood out, for the session: each by the page it is on and
+--- its widget's place among that page's widgets of its module (`chart#0`,
+--- what a tree read again, a tick and a route back to the page keep), in
+--- the order they were stood out. It is the surface's alone: nothing of
+--- it is sent
+struct Standing [paths, idents]
+
+fn standing[]
+    recall['drawn.standing', Standing[no_texts[], no_texts[]]]
+
+--- the idents stood out of a page, in their order
+fn _stood_on[path]
+    st = standing[]
+    out = no_texts[]
+    i = 0
+    for p in st.paths
+        if p eq path
+            out = push[out, st.idents[i]]
+        i = i + 1
+    out
+
+--- a widget's place among the page's widgets of its module, by its key
+--- ('' where no widget has it), found in one walk of the tree
+struct Idents [count, by]
+
+fn _idents_of[root]
+    _idents_walk[root, Idents[map['' = 0], map['' = '']]]
+
+fn _idents_walk[d, got]
+    if d.node eq 'widget'
+        n = 0
+        if d.tag in got.count
+            n = got.count[d.tag]
+        by = got.by
+        by['`d.key`'] = '`d.tag`#`n`'
+        got.by = by
+        count = got.count
+        count[d.tag] = n + 1
+        got.count = count
+    for k in d.kids
+        got = _idents_walk[k, got]
+    got
+
+--- the charts stood out of this page, by their widgets' keys in the tree
+--- held (each panel's in turn; a widget the page no longer has stands
+--- nowhere, but is kept: it stands again when the page has it again),
+--- kept for the drawing (`widgets.stand_now`)
+fn _stand_resolved[root, path]
+    want = _stood_on[path]
+    on_now = widgets.no_stand[]
+    if len[want] gt 0
+        by = _idents_of[root].by
+        for ident in want
+            for key in keys[by]
+                if by[key] eq ident and len[on_now.keys] lt stands_most[]
+                    on_now.keys = push[on_now.keys, drawing.whole_of[key, -1]]
+                    on_now.idents = push[on_now.idents, ident]
+    remember['drawn.stand_now', on_now]
+    on_now
+
+--- a widget's charts stood out of the page (`key`, its node's): kept by
+--- its place, the oldest put back where three already stand; its node
+--- drawn anew (its box left in the page) and its panel built
+fn _stood_out[s, key]
+    root = tree_held[].root
+    ident = ''
+    by = _idents_of[root].by
+    if '`key`' in by
+        ident = by['`key`']
+    if ident eq ''
+        return s
+    had = _stood_on[s.path]
+    if ident in had
+        return s
+    if len[had] gte stands_most[]
+        s = _put_back_ident[s, had[0]]
+    st = standing[]
+    st.paths = push[st.paths, s.path]
+    st.idents = push[st.idents, ident]
+    remember['drawn.standing', st]
+    --- (laid anew at the panel's width)
+    w = widgets.w_of[key]
+    w.wide = 0.0
+    remember['drawn.w.`key`', w]
+    _touched[key]
+    s
+
+--- a widget's charts put back in the page (`key`, its node's): its panel
+--- gone, the panels after it moved up one with where they were left
+fn _put_back[s, key]
+    on_now = widgets.stand_now[]
+    i = 0
+    for k in on_now.keys
+        if k eq key
+            s = _put_back_ident[s, on_now.idents[i]]
+        i = i + 1
+    w = widgets.w_of[key]
+    w.wide = 0.0
+    remember['drawn.w.`key`', w]
+    _touched[key]
+    s
+
+fn _put_back_ident[s, ident]
+    st = standing[]
+    paths = no_texts[]
+    idents = no_texts[]
+    slot = -1
+    n = 0
+    i = 0
+    for p in st.paths
+        if p eq s.path and st.idents[i] eq ident
+            slot = n
+        else
+            paths = push[paths, p]
+            idents = push[idents, st.idents[i]]
+        if p eq s.path
+            n = n + 1
+        i = i + 1
+    remember['drawn.standing', Standing[paths, idents]]
+    if slot gte 0
+        places = _no_places[]
+        j = 0
+        for k in range[stands_most[]]
+            if k ne slot
+                places[j] = s.stand_places[k]
+                j = j + 1
+        s.stand_places = places
+        --- (the panels after it move up a slot, their scrolls with them)
+        sc = s.scrolls
+        j = 0
+        for k in range[stands_most[]]
+            if k ne slot
+                sc[4 + j] = s.scrolls[4 + k]
+                j = j + 1
+        sc[4 + stands_most[] - 1] = 0.0
+        s.scrolls = sc
+        --- (a panel that went no longer holds a hand)
+        if _stand_slot[s.grab.what] gte 0
+            s.grab = _no_grab[]
+    s
+
+--- the latest version the nodes over the one a path leads to were made
+--- anew at (what its kept parts are kept by: `drawing.node_of`)
+fn _made_over[root, m, path]
+    over = tree.keys_along[root, path]
+    above = 0
+    i = 0
+    for k in over
+        if i lt len[over] - 1
+            above = max[above, tree.made_of[m, k]]
+        i = i + 1
+    above
+
+fn _sig_of_panel[k]
+    if k gte 4
+        return tree.nth[recall['drawn.stand_sigs', Texts[['', '', '']]].list, k - 4]
+    ps = recall['drawn.panel_sigs', PanelSigs['', '', '', '']]
+    if k eq 0
+        return ps.main
+    if k eq 1
+        return ps.side
+    if k eq 2
+        return ps.raised
+    ps.bar
+
+fn _no_nodes[]
+    slice[[gui.label['']], 0, 0]
+
+--- the page's own column: the root's children after its first where the
+--- root is a row (the first is the side's), else the root
+fn _main_view[root, path, marks, parted, th]
+    x = drawing.Ctx[th, th.main_w / th.scale, path, marks]
+    if not parted.split
+        return drawing.node_of[x, root, 0]
+    parts = _no_nodes[]
+    row = tree.at_path[root, parted.path]
+    above = max[_made_over[root, marks, parted.path], tree.made_of[marks, row.key]]
+    i = 0
+    for k in row.kids
+        if i ne parted.side
+            if not drawing._elsewhere[k]
+                parts = push[parts, drawing.node_of[x, k, above]]
+        i = i + 1
+    gui.column[parts, gap = 16.0]
+
+--- where the page splits into its side and its main column: the row that
+--- holds them (`path` from the root; the root itself, or under wrappers
+--- that each draw one thing here, as a page's stack over its shell and a
+--- dialog that is raised elsewhere), and which of its kids is the side
+--- (`side`: the first drawn here). `split` false where there is no such row
+struct Shell [split, path, side]
+
+fn _shell_of[root]
+    path = tree.no_ints[]
+    d = root
+    depth = 0
+    while depth lt 6
+        if d.node ne 'element'
+            return Shell[false, tree.no_ints[], 0]
+        here = tree.no_ints[]
+        i = 0
+        for k in d.kids
+            if not drawing._elsewhere[k]
+                here = push[here, i]
+            i = i + 1
+        if d.tag eq 'row'
+            if len[here] gt 1
+                return Shell[true, path, here[0]]
+        if len[here] ne 1
+            return Shell[false, tree.no_ints[], 0]
+        path = push[path, here[0]]
+        d = tree.at_path[root, path]
+        depth = depth + 1
+    Shell[false, tree.no_ints[], 0]
+
+--- the bar: Move (the page's handle), Back, the page's title, Again, Centre, and the notices
+fn _bar_view[title, notices]
+    controls = [gui.button['grab:page', 'Move'], gui.button['bar:back', '‹ Back'], gui.label[title], gui.button['bar:again', 'Again'], gui.button['bar:centre', 'Centre']]
+    bar_parts = [gui.row[controls, gap = 12.0, align = 'center']]
+    for words in notices
+        bar_parts = push[bar_parts, gui.text[words, 15.0, 'accent']]
+    gui.column[bar_parts, gap = 6.0]
+
+--- a panel's controls with a mark at their foot, whose box says how tall
+--- they were laid
+fn _ended[n]
+    gui.column[[n, gui.area['end', 1.0, 1.0]], gap = 0.0]
+
+fn _no_view[]
+    PanelView[gui.column[_no_nodes[]]]
+
+--- ---- laying ----
+
+--- what the panels are laid from: when it changes they are laid again,
+--- else the vertices they came to are put back
+fn sig_of[s, c]
+    '`s.path`|`s.raised`|`lory.lettering[c]`|`vr.theme[].name`'
+
+--- a panel as it was last laid: what from, its controls' boxes, the
+--- events its laying made and how tall it was laid
+struct Lay [sig, boxes, events, tall]
+
+fn _no_lay[]
+    Lay['', map['' = [0.0]], slice[[gui.Event['', '', '', 0.0]], 0, 0], 0.0]
+
+--- the panels gui lays (0 the page, 1 its side, 2 what is raised, 3 the
+--- bar, 4 to 6 the charts stood out) and the column each stands in
+fn _col_x[k]
+    if k eq 3
+        return _bar_x[]
+    if k gte 4
+        return _stand_x[k - 4]
+    (0.0 + k) * cell[]
+
+--- how many panels gui lays
+fn _panels[]
+    7
+
+--- the panel of the page's x (-1: the keyboard's column, or none)
+fn _panel_of_x[x]
+    k = int[floor[x / cell[]]]
+    if k eq 4
+        return 3
+    if k gte 5 and k lte 7
+        return k - 1
+    if k gte 0 and k lte 2
+        return k
+    -1
+
+--- whether the panel is shown: the side where the root is a row, what is
+--- raised where something is
+fn _shown[s, k]
+    if k eq 1
+        return s.side
+    if k eq 2
+        return s.raised
+    if k gte 4
+        return k - 4 lt len[widgets.stand_now[].keys]
+    true
+
+--- whether a panel must be laid this frame, not put back: what it shows
+--- changed, or the reader did something to it — a press in it (but a
+--- plain one: `plain`) or one anywhere while it holds the focus, which
+--- the press takes; a key or typing while it holds the focus (the page's
+--- own, where none does); the focus come to it or gone from it; a wheel
+--- over a part of it that scrolls itself; a slider of it held. Not for
+--- the pointer moving (what it is over is outlined over the panels:
+--- `ringed`), nor for a caret's blink: in a headset gui's caret is steady
+fn _again[s, c, k, under, focus_k, was_k]
+    x0 = _col_x[k]
+    keys_k = focus_k
+    if keys_k lt 0
+        keys_k = 0
+    for ev in lory.events[c]
+        if ev.on eq 'down' and not plain[under]
+            if (ev.x gte x0 and ev.x lt x0 + cell[]) or k eq focus_k
+                return true
+        if ev.on eq 'up' and not plain[under]
+            if (ev.x gte x0 and ev.x lt x0 + cell[]) or k eq s.down_panel
+                return true
+        if (ev.on eq 'key' or ev.on eq 'text') and k eq keys_k
+            return true
+        if ev.on eq 'wheel' and in_scroll[c] and _panel_of_x[lory.pointer_x[c]] eq k
+            return true
+    if focus_k ne was_k and (k eq focus_k or k eq was_k)
+        return true
+    lory.pressed[c] and starts[under, 'r:'] and _panel_of_x[lory.pointer_x[c]] eq k
+
+--- whether a control is pressed and nothing more — a button, a link, a
+--- table's own buttons, the bar's: its press is found from where the
+--- pointer went down and came up on the boxes last laid, and the panels
+--- are not laid again for it (a laying of a long page is most of a
+--- frame's time, the server's answer lays it again anyway)
+fn plain[id]
+    starts[id, 'x:'] or starts[id, 'i:'] or starts[id, 'p:'] or starts[id, 'g:'] or starts[id, 'a:'] or starts[id, 'o:'] or starts[id, 'n:'] or starts[id, 'k:'] or starts[id, 'bar:'] or starts[id, 'grab:'] or starts[id, 'so:'] or starts[id, 'pb:']
+
+--- a plain press made this frame: down and up on the same control
+fn plain_pressed[s, c, under]
+    for ev in lory.events[c]
+        if ev.on eq 'down'
+            s.down_id = under
+        if ev.on eq 'up'
+            if under ne '' and under eq s.down_id and plain[under]
+                s.lines = push[s.lines, under]
+            s.down_id = ''
+    s
+
+--- whether a field of the page has the focus (the keyboard is up)
+fn typing[]
+    f = gui.focused_id[]
+    starts[f, 'f:'] and not drawing.of_picker[f]
+
+--- whether the drawn keyboard is up: a field has the focus, and not a
+--- picker's (its day or time is chosen by pointing, and the keyboard
+--- would stand over its calendar)
+fn _keys_up[c]
+    gui.keys_up[c] and not drawing.of_picker[gui.focused_id[]]
+
+--- whether the pointer is over a part of the page that scrolls itself
+fn in_scroll[c]
+    x = lory.pointer_x[c]
+    y = lory.pointer_y[c]
+    did = recall['drawn.did', _no_did[]]
+    for id in keys[did.boxes]
+        if starts[id, 'v:'] or starts[id, 'w:']
+            b = did.boxes[id]
+            if len[b] eq 4
+                if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+                    return true
+    false
+
+--- what the pointer is over, outlined (filled while it is pressed): drawn
+--- each frame over the panels, as they were laid
+fn ringed[c, under, box]
+    if under eq '' or len[box] lt 4 or starts[under, 'x:'] or starts[under, 'i:']
+        return c
+    accent = vr.theme[].look.focus
+    if lory.pressed[c]
+        c = lory.round_rect[c, box[0] - 2.0, box[1] - 2.0, box[2] + 4.0, box[3] + 4.0, 8.0, lory.fade[accent, 0.3]]
+    lory.round_outline[c, box[0] - 2.0, box[1] - 2.0, box[2] + 4.0, box[3] + 4.0, 8.0, 2.5, accent]
+
+--- the control the pointer is over and its box, as the last laying placed
+--- them ('' none)
+struct Under [id, box]
+
+--- the id of the control the pointer is over, as the last laying placed
+--- them ('' none), and its box
+fn under_pointer[c]
+    none = Under['', [0.0]]
+    if not lory.pointing[c]
+        return none
+    x = lory.pointer_x[c]
+    y = lory.pointer_y[c]
+    did = recall['drawn.did', _no_did[]]
+    found = none
+    least = 0.0
+    --- (over a picker's open calendar or list, only that picker's parts:
+    --- not the controls it is drawn over)
+    only = ''
+    for id in keys[did.boxes]
+        b = did.boxes[id]
+        if len[b] eq 4 and ends[id, ':popup'] and gui.layer_open[id]
+            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+                only = slice[id, 0, len[id] - 5]
+    --- (the smallest box under it: a control, not what holds it; a table's
+    --- rows and a part that scrolls are not outlined whole)
+    for id in keys[did.boxes]
+        b = did.boxes[id]
+        if len[b] eq 4 and id ne 'end' and id ne '' and not starts[id, 'v:'] and not starts[id, 'w:'] and starts[id, only]
+            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+                area = b[2] * b[3]
+                if found.id eq '' or area lt least
+                    found = Under[id, b]
+                    least = area
+    found
+
+--- the room's ground, and the shapes the rays are drawn with
+fn _grounded[c]
+    c = lory.clear[c, lory.Color[0.0431, 0.0549, 0.0706, 1.0]]
+    if not space.made['unit']
+        c = space.mesh[c, 'unit', solid.shape[solid.block[solid.geo[], 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]]
+    space.scene[c, space.Orbit[0.0, 0.0, 3.0, [0.0, 0.0, 0.0], false, 0.0, 0.0, 0.0, 0.0], space.daylight[]]
+
+--- a frame's events as one panel is given them: a press made in another
+--- panel's column is not its (gui lets a press anywhere take the focus,
+--- and each panel is laid by itself: the bar, laid after the page, would
+--- take a field's focus as soon as the page gave it)
+fn _downs_in[given, x0]
+    out = slice[given, 0, 0]
+    for ev in given
+        if ev.on ne 'down' or (ev.x gte x0 and ev.x lt x0 + cell[])
+            out = push[out, ev]
+    out
+
+--- the panels laid by Lory's controls, each in its column and each by
+--- itself: one laid where it must be — what it is built from changed (but
+--- not in the frame it was built in, `wait`: a change's work is spread
+--- over frames), or the reader did something to it (`_again`) — and the
+--- vertices it came to last put back where not; the drawn keyboard laid
+--- once while it is up (its shift's state the same) and the key under the
+--- pointer drawn over it. What the panels' layings found is kept for
+--- `found` (`drawn.did`), whether any was laid (`drawn.any`) and whether
+--- each shown panel now stands as it was last built (`drawn.shown`)
+fn laid[c, s, under, wait]
+    c = _grounded[c]
+    th = vr.theme[]
+    look = th.look
+    c = xr.keys_at[c, _keys_x[], _keys_h[] - 60.0, th.keys_w]
+    --- (the drawn keyboard's presses made the typing they stand for, once
+    --- for all the panels: each is given the frame's events)
+    c = gui.keys_typed[c]
+    given = c.events
+    base = sig_of[s, c]
+    focus_k = -1
+    if gui.focused_id[] ne ''
+        focus_k = recall['drawn.focus_at', FocusAt[-1]].k
+    was_k = s.focus_k
+    laid_any = false
+    current = true
+    events = slice[[gui.Event['', '', '', 0.0]], 0, 0]
+    for k in range[_panels[]]
+        if _shown[s, k]
+            sig = '`base`|`_sig_of_panel[k]`|`k`|`s.talls[k]`'
+            name = 'drawn.panel.`k`'
+            last = recall['drawn.lay/`k`', _no_lay[]].sig
+            had = lory.kept_words[name, sig]
+            stale = len[had] eq 0 or last ne sig
+            if stale and wait and last ne ''
+                had = lory.kept_words[name, last]
+            if (stale and not (wait and len[had] gt 0)) or _again[s, c, k, under, focus_k, was_k]
+                c.events = _downs_in[given, _col_x[k]]
+                before = len[c.verts]
+                lacking = c.missing
+                c = _panel_laid[c, s, k, th, sig]
+                for ev in recall['drawn.lay/`k`', _no_lay[]].events
+                    events = push[events, ev]
+                c = lory.keep_words[c, name, sig, before, lacking]
+                laid_any = true
+            else
+                from = sig
+                if stale
+                    from = last
+                c = lory.put_kept[c, name, from, had]
+                if stale
+                    current = false
+            --- (the panel's widgets drawn over it, where it placed them)
+            c = _widgets_drawn[c, k]
+    c.events = given
+    if _keys_up[c]
+        scale = lory.px[c] * th.scale
+        c = _keys_laid[c, look, scale, s.grab.what eq 'keys']
+    if laid_any
+        boxes = map['' = [0.0]]
+        talls = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for k in range[_panels[]]
+            if _shown[s, k]
+                lay = recall['drawn.lay/`k`', _no_lay[]]
+                for id in keys[lay.boxes]
+                    if k eq 0 or id ne 'end'
+                        boxes[id] = lay.boxes[id]
+                talls[k] = lay.tall
+        --- (whether a box moved, came or went: what can be pressed is told
+        --- the host again)
+        remember['drawn.moved', Any[boxes ne recall['drawn.did', _no_did[]].boxes]]
+        remember['drawn.did', Did[boxes, events, talls]]
+    remember['drawn.did.events', Evs[events]]
+    remember['drawn.any', Any[laid_any]]
+    remember['drawn.shown', Any[current]]
+    c
+
+--- whether any panel was laid this frame
+struct Any [yes]
+
+--- a panel's widgets drawn over it where its laying placed them, within
+--- what the panel shows (its window in the room) and cut at its edges
+fn _widgets_drawn[c, k]
+    bx = recall['drawn.wboxes/`k`', widgets.no_boxes[]]
+    if len[bx.ids] eq 0
+        return c
+    col = k
+    if k eq 3
+        col = 4
+    if k gte 4
+        col = k + 1
+    w = xr.room_of[c].live[col]
+    --- (a sweep's frame draws them all, shown or scrolled away: what it
+    --- writes down is the whole panel's)
+    if recall['drawn.audit', Any[false]].yes
+        widgets.words_forgotten[bx]
+        return widgets.drawn_in[c, bx, [0.0, 1000000.0], xr.edges[c, col]]
+    widgets.drawn_in[c, bx, [w[1], w[3]], xr.edges[c, col]]
+
+--- the widgets' boxes of every panel shown, as last laid
+fn _widget_boxes[s]
+    out = widgets.no_boxes[]
+    for k in range[_panels[]]
+        if _shown[s, k]
+            out = widgets.boxes_and[out, recall['drawn.wboxes/`k`', widgets.no_boxes[]]]
+    out
+
+--- the panel the focus is in (-1 none)
+struct FocusAt [k]
+
+--- a panel laid: its ground, then its controls by gui, and what the
+--- laying found kept (`drawn.lay/<k>`)
+fn _panel_laid[c, s, k, th, sig]
+    look = th.look
+    pad = 16.0
+    x = _col_x[k] + 16.0
+    y = 16.0
+    w = th.main_w - 32.0
+    --- (its controls, as they were last built: read only as it is laid)
+    n = recall['drawn.view/`k`', _no_view[]].node
+    if k eq 0
+        pad = 24.0
+        x = _main_x[] + 24.0
+        y = 24.0
+        w = th.main_w - 48.0
+        c = _plate[c, _main_x[], th.main_w, s.talls[0], look]
+    if k eq 1
+        w = th.side_w - 32.0
+        c = _plate[c, _side_x[], th.side_w, s.talls[1], look]
+    if k eq 2
+        pad = 20.0
+        x = _raised_x[] + 20.0
+        y = 20.0
+        w = th.raised_w - 40.0
+        c = _plate[c, _raised_x[], th.raised_w, s.talls[2], look]
+    if k eq 3
+        pad = 12.0
+        y = 12.0
+        c = _plate[c, _bar_x[], th.main_w, max[th.bar_h, s.talls[3]], look]
+    if k gte 4
+        x = _col_x[k] + 16.0
+        w = th.stand_w - 32.0
+        c = _plate[c, _col_x[k], th.stand_w, s.talls[k], look]
+    --- (clipped to its own column's width: what a row lays past it is not
+    --- drawn on another panel, and the shader stands each vertex on the
+    --- panel its clip is in, so no box is torn between two)
+    kept = lory.clipped[c]
+    px = lory.px[c]
+    c = lory.clip[c, _col_x[k] * px, -1000000.0, _panel_w[th, k] * px, 2000000.0]
+    m = gui.show_at[c, n, x, y, w, look, scale = th.scale, board = false, least = _panel_least[th, k]]
+    m.canvas = lory.unclip[m.canvas, kept]
+    --- (a date's and a time's pickers answer here, where their panel is
+    --- laid: what they chose is among the panel's events)
+    evs = m.events
+    if drawing.any_field[m.boxes]
+        evs = drawing.picked[tree_held[].root, m]
+    remember['drawn.lay/`k`', Lay[sig, m.boxes, evs, _foot[m.boxes, s.talls[k]] + pad]]
+    remember['drawn.wboxes/`k`', widgets.boxes_of[m.boxes]]
+    --- (the panel the focus is in, found where it is laid: what the next
+    --- frames lay when a key is typed or the caret blinks)
+    f = gui.focused_id[]
+    if f ne '' and f in m.boxes
+        remember['drawn.focus_at', FocusAt[k]]
+    else
+        if recall['drawn.focus_at', FocusAt[-1]].k eq k
+            remember['drawn.focus_at', FocusAt[-1]]
+    m.canvas
+
+--- how wide each panel is: the page, its side, what is raised, the bar
+--- the least height of a control on panel `k`: the side panel stands
+--- turned beside the page, farther from the eye at its far edge, so its
+--- pixels read about 0.87 of the page's; its controls are made taller to
+--- read as tall
+fn _panel_least[th, k]
+    if k eq 1
+        return th.least * 1.17
+    th.least
+
+fn _panel_w[th, k]
+    if k gte 4
+        return th.stand_w
+    if k eq 1
+        return th.side_w
+    if k eq 2
+        return th.raised_w
+    th.main_w
+
+--- the drawn keyboard: its keys laid once while its shift and where it
+--- stands are the same, put back after; the key under the pointer drawn
+--- over them each frame
+fn _keys_laid[c, look, scale, held]
+    caps = gui.keys_caps[]
+    sig = '`caps`|`lory.lettering[c]`|`c.keys[0]`|`c.keys[1]`|`c.keys[2]`|`scale`|`held`|`vr.theme[].name`'
+    had = lory.kept_words['drawn.keys', sig]
+    if len[had] gt 0
+        c = lory.put_kept[c, 'drawn.keys', sig, had]
+    else
+        before = len[c.verts]
+        lacking = c.missing
+        c = gui.keys_drawn[c, look, scale, caps]
+        c = _handle_drawn[c, _keys_handle[], held, look]
+        c = lory.keep_words[c, 'drawn.keys', sig, before, lacking]
+    gui.key_hot[c, look, scale, caps]
+
+--- a handle drawn: a pill that says Move, lit while it is held
+fn _handle_drawn[c, b, held, look]
+    fill = look.press
+    ink = look.ink
+    if held
+        fill = look.accent
+        ink = look.on_accent
+    c = lory.round_rect[c, b[0], b[1], b[2], b[3], b[3] / 2.0, fill]
+    lory.text_centered[c, b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, 'Move', 15.0, ink]
+
+--- the events of this frame's laying (none where it was put back)
+struct Evs [list]
+
+--- the foot of a panel's controls, by the mark at their end
+fn _foot[boxes, otherwise]
+    if not ('end' in boxes)
+        return otherwise
+    b = boxes['end']
+    if len[b] lt 4
+        return otherwise
+    b[1] + b[3]
+
+--- a panel's ground: a raised surface a little past its controls
+fn _plate[c, x, w, tall, look]
+    lory.round_rect[c, x, 0.0, w, max[60.0, tall], 14.0, look.page]
+
+--- ---- what the reader did ----
+
+--- what the laying found taken in: each event of the page's controls as
+--- the lines that send it, the bar's controls done, the panels' heights,
+--- the control under the pointer and the focus (what
+--- the next frame's layings are measured against: `_again`). A field's
+--- typing is sent as the HTML page sends it, but not each key: a field of
+--- a form that submits sends its words when the form does, or the focus
+--- leaves it, and any other once its typing has rested 300 ms (or the
+--- focus leaves it, or anything else is sent: what the server is sent
+--- stays in the order the reader did it)
+fn found[s, c, under, again]
+    s.lines = no_texts[]
+    s = plain_pressed[s, c, under]
+    presses = s.lines
+    s.lines = no_texts[]
+    if again
+        did = recall['drawn.did', _no_did[]]
+        s.talls = did.talls
+        s.hover = under
+        s.sig = sig_of[s, c]
+    for ev in lory.events[c]
+        if ev.on eq 'down' and not plain[under]
+            s.down_panel = _panel_of_x[ev.x]
+    s.focus = gui.focused_id[]
+    s.focus_k = -1
+    if s.focus ne ''
+        s.focus_k = recall['drawn.focus_at', FocusAt[-1]].k
+    --- (the tree is read only where there is something to send: held, it
+    --- is copied whole)
+    if s.pend ne ''
+        root = tree_held[].root
+        if s.focus ne s.pend or (not _in_form[root, s.pend] and lory.time[c] - s.pend_at gte 300.0)
+            s = _flushed[s, root]
+    evs = recall['drawn.did.events', Evs[slice[[gui.Event['', '', '', 0.0]], 0, 0]]].list
+    --- (a plain press is found here, laid or not: the laying's own press
+    --- of such a control is let go, so it is sent once)
+    kept = slice[[gui.Event['', '', '', 0.0]], 0, 0]
+    for ev in evs
+        if not (ev.act eq 'press' and plain[ev.id])
+            kept = push[kept, ev]
+    for id in presses
+        kept = push[kept, gui.Event[id, 'press', '', 0.0]]
+    evs = kept
+    if len[evs] eq 0
+        return s
+    root = tree_held[].root
+    for ev in evs
+        if ev.id eq 'bar:centre' and ev.act eq 'press'
+            s.stood = false
+            s.grab = _no_grab[]
+            s.raised_place = _no_place[]
+            s.keys_place = _no_place[]
+            s.stand_places = _no_places[]
+        if ev.id eq 'bar:back' and ev.act eq 'press'
+            s.lines = push[s.lines, '@back']
+        if ev.id eq 'bar:again' and ev.act eq 'press'
+            s.lines = push[s.lines, '@send {"event": "__resync"}']
+        --- (a chart stood out of the page, or put back: the surface's own,
+        --- nothing sent)
+        if starts[ev.id, 'so:'] and ev.act eq 'press'
+            s = _stood_out[s, _key_in[ev.id]]
+        if starts[ev.id, 'pb:'] and ev.act eq 'press'
+            s = _put_back[s, _key_in[ev.id]]
+        --- (a table's row chosen or its columns moved is the drawn page's
+        --- own: its controls are built again)
+        --- (Enter in a field sends its form and lets the keyboard go, as
+        --- a phone's does: the keyboard stands between the hand and the
+        --- page's lower controls)
+        if starts[ev.id, 'f:'] and ev.act eq 'submit'
+            gone = gui.unfocus[]
+        if starts[ev.id, 'w:'] or starts[ev.id, 'k:'] or starts[ev.id, 'n:']
+            _touched[_key_in[ev.id]]
+        --- (a picker used: its calendar is built again as it now stands)
+        if starts[ev.id, 'f:'] and (ev.act eq 'pick' or ev.act eq 'turn')
+            _touched[_key_in[ev.id]]
+        if starts[ev.id, 'f:'] and ev.act eq 'edit'
+            s.pend = ev.id
+            s.pend_words = ev.words
+            s.pend_at = lory.time[c]
+        if not starts[ev.id, 'bar:'] and not starts[ev.id, 'grab:'] and not starts[ev.id, 'so:'] and not starts[ev.id, 'pb:'] and not (starts[ev.id, 'f:'] and ev.act eq 'edit')
+            s = _flushed[s, root]
+            out = drawing.sent[root, ev]
+            for one in out.sends
+                s.lines = push[s.lines, '@send `drawing.send_json[one]`']
+            if out.go ne ''
+                s.lines = push[s.lines, '@go `out.go`']
+    s
+
+--- whether the field of that id stands in a form that submits
+fn _in_form[root, id]
+    found = tree.path_to[root, _key_in[id]]
+    found.found and len[drawing.form_over[root, found.path]] gt 0
+
+--- the key of the node a control's id names (`p:41`, `n:41:0`: 41)
+fn _key_in[id]
+    drawing.whole_of[tree.nth[split[id, ':'], 1], -1]
+
+--- the node of that key changed by the drawing itself (a table's chosen
+--- row, its columns moved): its controls built and laid again
+fn _touched[key]
+    h = tree_held[]
+    found = tree.path_to[h.root, key]
+    if found.found
+        _tree_kept[tree.touch[h, found.path]]
+    key
+
+--- a field's words typed and not yet sent, sent
+fn _flushed[s, root]
+    if s.pend eq ''
+        return s
+    out = drawing.sent[root, gui.Event[s.pend, 'edit', s.pend_words, 0.0]]
+    for one in out.sends
+        s.lines = push[s.lines, '@send `drawing.send_json[one]`']
+    s.pend = ''
+    s
+
+--- ---- the rays and the pointer ----
+
+fn _beam[from, way, reach, thick]
+    ux = 0.0
+    uy = 1.0
+    if abs[way[1]] gt 0.99
+        ux = 1.0
+        uy = 0.0
+    xx = uy * way[2]
+    xy = 0.0 - ux * way[2]
+    xz = ux * way[1] - uy * way[0]
+    n = max[0.000001, sqrt[xx * xx + xy * xy + xz * xz]]
+    xx = xx / n
+    xy = xy / n
+    xz = xz / n
+    yx = way[1] * xz - way[2] * xy
+    yy = way[2] * xx - way[0] * xz
+    yz = way[0] * xy - way[1] * xx
+    half = thick / 2.0
+    [xx * thick, xy * thick, xz * thick, 0.0, yx * thick, yy * thick, yz * thick, 0.0, way[0] * reach, way[1] * reach, way[2] * reach, 0.0, from[0] - (xx + yx) * half, from[1] - (xy + yy) * half, from[2] - (xz + yz) * half, 1.0]
+
+--- a ray from each controller of a headset, to where it meets a panel or
+--- a short one, and a ring where the pointer is, filled while pressed
+fn rays[c]
+    there = lory.pointing[c]
+    x = lory.pointer_x[c]
+    y = lory.pointer_y[c]
+    accent = lory.Color[0.2314, 0.5098, 0.9647, 1.0]
+    tip = [0.0, 0.0, 0.0]
+    if there
+        at = xr.spot[c, x, y]
+        tip = [at[12], at[13], at[14]]
+    if len[c.frame.views] gt 1
+        for name in ['right', 'left']
+            hd = xr.hand[c, name]
+            if hd.there
+                reach = 0.3
+                if there
+                    to = [tip[0] - hd.from[0], tip[1] - hd.from[1], tip[2] - hd.from[2]]
+                    far = sqrt[to[0] * to[0] + to[1] * to[1] + to[2] * to[2]]
+                    if far gt 0.01
+                        if (to[0] * hd.way[0] + to[1] * hd.way[1] + to[2] * hd.way[2]) / far gt 0.9995
+                            reach = far
+                color = lory.Color[0.8588, 0.8941, 0.9333, 1.0]
+                if hd.trigger gt 0.5
+                    color = accent
+                c = space.draw[c, 'unit', _beam[hd.from, hd.way, reach, 0.0025], space.shown[color]]
+    if there
+        if lory.pressed[c]
+            c = lory.circle[c, x, y, 7.0, accent]
+            c = lory.ring[c, x, y, 7.0, 1.5, lory.white[]]
+        else
+            c = lory.ring[c, x, y, 7.0, 2.0, lory.rgba[1.0, 1.0, 1.0, 0.95]]
+            c = lory.circle[c, x, y, 2.0, lory.white[]]
+    c
+
+--- ---- what the host is told of the room ----
+
+--- a corner of the room's page as the room's metres
+fn _corner[c, x, y]
+    at = xr.spot[c, x, y]
+    px = 0.0 + at[12]
+    py = 0.0 + at[13]
+    pz = 0.0 + at[14]
+    '`px` `py` `pz`'
+
+--- where the panels hang, as words (the host measures by them)
+fn panels_said[c]
+    r = xr.room_of[c]
+    parts = no_texts[]
+    for k in range[r.cols]
+        left = (0.0 + k) * r.wide
+        parts = push[parts, _corner[c, left, 0.0]]
+        parts = push[parts, _corner[c, left + r.wide - 0.001, 0.0]]
+        parts = push[parts, _corner[c, left, r.tall]]
+    joined = join[parts, ' ']
+    '@panels `r.cols` `r.wide` `r.tall` `joined`'
+
+--- what can be pressed and is shown, each a name and its box: for Lory
+--- Studio, which sizes them from where the reader is, and for the host's
+--- `drawn_press`. The names are read from the tree once a version
+--- (`_names_for`)
+fn targets_said[c]
+    r = xr.room_of[c]
+    did = recall['drawn.did', _no_did[]]
+    shown = no_texts[]
+    hidden = no_texts[]
+    boxes = did.boxes
+    inside = _windows_of[did.boxes]
+    for id in keys[did.boxes]
+        b = did.boxes[id]
+        --- (a widget's charts and a picture are boxes to draw in, not to
+        --- press: each chart is a target of its own, below)
+        if len[b] eq 4 and id ne 'end' and id ne '' and not starts[id, 'x:'] and not starts[id, 'i:']
+            --- (a table's rows taller than the window: the part shown)
+            if starts[id, 'w:'] and not _in_window[r, b]
+                part = _window_part[r, b]
+                if part[3] gt 30.0
+                    boxes[id] = part
+                    b = part
+            if _in_window[r, b] and _in_columns[inside, id, b]
+                shown = push[shown, id]
+            else
+                --- (a control laid but not wholly in its panel's window — a
+                --- table's pager, sorts, actions and rows below what is
+                --- shown, a field above it — named all the same, hidden,
+                --- so that `drawn_press` scrolls it into view first; the
+                --- bar's and the room's own are always shown)
+                if _scrolls[id]
+                    hidden = push[hidden, id]
+    names = _names_for[push_all[shown, hidden]]
+    parts = no_texts[]
+    for id in hidden
+        b = did.boxes[id]
+        one = _no_named[]
+        if id in names
+            one = names[id]
+        called = encode[one.name]
+        idw = encode[id]
+        bx = b[0]
+        by = b[1]
+        bw = b[2]
+        bh = b[3]
+        parts = push[parts, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`, "hidden": true}']
+    --- (each chart of a widget's charts shown, a target of its own)
+    --- (one out of its panel's window named too, hidden, as a control
+    --- is: `drawn_press` and a walk's press scroll it in first)
+    for t in widgets.chart_targets[_widget_boxes[held[]]]
+        called = encode[t.name]
+        idw = encode[t.id]
+        bx = t.box[0]
+        by = t.box[1]
+        bw = t.box[2]
+        bh = t.box[3]
+        if _in_window[r, t.box]
+            parts = push[parts, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`}']
+        else
+            parts = push[parts, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`, "hidden": true}']
+    for id in shown
+        b = boxes[id]
+        one = _no_named[]
+        if id in names
+            one = names[id]
+        called = encode[one.name]
+        idw = encode[id]
+        bx = b[0]
+        by = b[1]
+        bw = b[2]
+        bh = b[3]
+        parts = push[parts, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`}']
+        for o in _options[c, one, id, b]
+            parts = push[parts, o]
+    --- (the drawn keyboard's keys, each `key` and its face)
+    if _keys_up[c]
+        px = lory.px[c]
+        for k in gui.keys_of[c, gui.keys_caps[]]
+            face = k.face
+            if face eq ' '
+                face = 'space'
+            called = encode['key `face`']
+            idw = encode['key:`face`']
+            bx = k.x / px
+            by = k.y / px
+            bw = k.w / px
+            bh = k.h / px
+            parts = push[parts, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`}']
+    --- (and the keyboard's handle)
+    if _keys_up[c]
+        g = _keys_handle[]
+        gx = g[0]
+        gy = g[1]
+        gw = g[2]
+        gh = g[3]
+        parts = push[parts, '{"name": "move keys", "id": "grab:keys", "x": `gx`, "y": `gy`, "w": `gw`, "h": `gh`}']
+    listed = join[parts, ', ']
+    '@targets [`listed`]'
+
+--- the scrolled columns' windows each control laid in one stands in (gui's
+--- `in:<column>|<control>` boxes), by the control's id: the column's id
+--- and its window, how far it is scrolled and how far it scrolls
+struct Inside [column, box]
+
+fn _no_wins[]
+    slice[[Inside['', [0.0]]], 0, 0]
+
+fn _windows_of[boxes]
+    out = map['' = _no_wins[]]
+    for key in keys[boxes]
+        if starts[key, 'in:']
+            rest = slice[key, 3, len[key]]
+            cut = split[rest, '|']
+            if len[cut] gt 1
+                column = cut[0]
+                id = join[slice[cut, 1, len[cut]], '|']
+                had = _no_wins[]
+                if id in out
+                    had = out[id]
+                out[id] = push[had, Inside[column, boxes[key]]]
+    out
+
+--- whether a box stands wholly within the window of every scrolled column
+--- it was laid in
+fn _in_columns[inside, id, b]
+    if not (id in inside)
+        return true
+    for one in inside[id]
+        w = one.box
+        --- (a table's rows taller than the column's window: the part
+        --- shown, as tall as a row at least)
+        if starts[id, 'w:']
+            if min[b[1] + b[3], w[1] + w[3]] - max[b[1], w[1]] lt 30.0
+                return false
+        else
+            if b[1] lt w[1] - 0.5 or b[1] + b[3] gt w[1] + w[3] + 0.5
+                return false
+    true
+
+--- whether a box of the page stands wholly within the window of the
+--- panel it is in
+fn _in_window[r, b]
+    k = int[floor[(b[0] + 1.0) / r.wide]]
+    if k lt 0 or k gte len[r.live]
+        return false
+    w = r.live[k]
+    b[1] gte w[1] and b[1] + b[3] lte w[3] + 0.5 and b[0] gte w[0] and b[0] + b[2] lte w[2] + 0.5
+
+--- the part of a box within the window of the panel it is in (as tall
+--- as 0 where none is)
+fn _window_part[r, b]
+    k = int[floor[(b[0] + 1.0) / r.wide]]
+    if k lt 0 or k gte len[r.live]
+        return [b[0], b[1], b[2], 0.0]
+    w = r.live[k]
+    top = max[b[1], w[1]]
+    foot = min[b[1] + b[3], w[3]]
+    [b[0], top, b[2], max[0.0, foot - top]]
+
+--- whether a control of that id stands on a panel that scrolls (not the
+--- bar's, the room's handles or the keyboard's)
+fn _scrolls[id]
+    not starts[id, 'bar:'] and not starts[id, 'grab:'] and not starts[id, 'key:'] and not starts[id, 'v:']
+
+--- where a widget's chart of this id is laid (none: an empty box)
+fn _chart_box[id]
+    --- (the box's numbers copied out of the loop: a target's box returned
+    --- from within it came back empty in the browser's build)
+    b = slice[[0.0], 0, 0]
+    if starts[id, 'x:']
+        for t in widgets.chart_targets[_widget_boxes[held[]]]
+            if t.id eq id
+                b = [t.box[0], t.box[1], t.box[2], t.box[3]]
+    b
+
+--- a list and another after it
+fn push_all[a, b]
+    for one in b
+        a = push[a, one]
+    a
+
+--- the host's `drawn_reveal`: the panel holding the control of this id
+--- scrolled so that the control stands in the middle of its window (as
+--- far as the panel scrolls), so a press aimed at it next lands on it
+fn revealed[s, id]
+    did = recall['drawn.did', _no_did[]]
+    b = _chart_box[id]
+    if id in did.boxes
+        b = did.boxes[id]
+    if len[b] ne 4
+        return s
+    --- (in a scrolled column: the column scrolled so the control stands
+    --- in the middle of its window, the panel then to the column)
+    inside = _windows_of[did.boxes]
+    if id in inside
+        for one in inside[id]
+            w = one.box
+            at = max[0.0, min[w[5], w[4] + (b[1] + b[3] / 2.0) - (w[1] + w[3] / 2.0)]]
+            gui.scrolled_to[one.column, at / vr.theme[].scale]
+            b = [b[0], b[1] + w[4] - at, b[2], b[3]]
+        for k in range[_panels[]]
+            remember['drawn.lay/`k`', _no_lay[]]
+    k = panel_at[b[0] + 1.0]
+    if k lt 0 or k eq 3
+        return s
+    th = vr.theme[]
+    shown = _shown_hs[s, th]
+    most = _scroll_most[s, th]
+    sc = s.scrolls
+    sc[k] = max[0.0, min[most[k], b[1] + b[3] / 2.0 - shown[k] / 2.0]]
+    s.scrolls = sc
+    s
+
+--- what a control is named by (the words of its node), and the node's
+--- kind and choices (radio buttons' and tabs')
+struct Named [name, tag, items]
+
+fn _no_named[]
+    Named['', '', no_texts[]]
+
+--- the names of the controls of these ids as the tree held says, read
+--- once a version: the nodes they name found in one walk of the tree
+struct Names [version, by]
+
+fn _names_for[ids]
+    v = recall['drawn.tree.version', Version[0]].n
+    held = recall['drawn.names', Names[-1, map['' = _no_named[]]]]
+    if held.version eq v
+        known = true
+        for id in ids
+            if not (id in held.by)
+                known = false
+        if known
+            return held.by
+    root = tree_held[].root
+    want = map['' = 0]
+    for id in ids
+        k = _key_in[id]
+        if k gt 0
+            want['`k`'] = 1
+    nodes = _wanted[root, want, map['' = tree.leaf['', '', tree.no_opts[]]]]
+    by = map['' = _no_named[]]
+    for id in ids
+        by[id] = _named[nodes, id]
+    remember['drawn.names', Names[v, by]]
+    by
+
+--- the nodes of the keys wanted, by key, found in one walk
+fn _wanted[d, want, out]
+    if d.key gt 0 and '`d.key`' in want
+        out['`d.key`'] = d
+    for k in d.kids
+        out = _wanted[k, want, out]
+    out
+
+--- a radio group's options and a tab strip's tabs, each a target of its
+--- own named by its words (gui stacks a radio's a row of 24 to a step of
+--- 30, scaled to the box, so the group's middle falls between two of
+--- them; it sets tabs side by side, each its words and 28 wide, from the
+--- strip's left)
+fn _options[c, d, id, b]
+    out = no_texts[]
+    if not starts[id, 'c:']
+        return out
+    if d.tag ne 'radio' and d.tag ne 'tabs'
+        return out
+    k = len[d.items]
+    if k eq 0
+        return out
+    if d.tag eq 'tabs'
+        sc = vr.theme[].scale
+        x = b[0]
+        i = 0
+        for item in d.items
+            called = encode[item]
+            idw = encode['`id`:`i`']
+            bw = lory.measure[c, item, 15.0 * sc] + 28.0 * sc
+            by = b[1]
+            bh = b[3]
+            out = push[out, '{"name": `called`, "id": `idw`, "x": `x`, "y": `by`, "w": `bw`, "h": `bh`}']
+            x = x + bw
+            i = i + 1
+        return out
+    --- (the options k to a box, 6 CSS pixels apart: each as tall as the
+    --- rest of it shares out)
+    gap = 6.0 * vr.theme[].scale
+    step = (b[3] + gap) / (0.0 + k)
+    i = 0
+    for item in d.items
+        called = encode[item]
+        idw = encode['`id`:`i`']
+        bx = b[0]
+        by = b[1] + step * i
+        bw = b[2]
+        bh = step - gap
+        out = push[out, '{"name": `called`, "id": `idw`, "x": `bx`, "y": `by`, "w": `bw`, "h": `bh`}']
+        i = i + 1
+    out
+
+--- a control's name: the words of the node its id leads to (found by
+--- its key among `nodes`), its kind and choices
+fn _named[nodes, id]
+    bits = split[id, ':']
+    if len[bits] lt 2
+        return Named[id, '', no_texts[]]
+    what = tree.nth[bits, 0]
+    if what eq 'bar'
+        return Named[tree.nth[bits, 1], '', no_texts[]]
+    if what eq 'grab'
+        return Named['move `tree.nth[bits, 1]`', '', no_texts[]]
+    --- (a table's own controls, by what they say)
+    last = tree.nth[bits, 2]
+    if what eq 'k'
+        return Named['columns `last`', '', no_texts[]]
+    if what eq 'n'
+        return Named['page `last`', '', no_texts[]]
+    if what eq 'w'
+        return Named['rows', '', no_texts[]]
+    key = tree.nth[bits, 1]
+    if not (key in nodes)
+        return Named[id, '', no_texts[]]
+    d = nodes[key]
+    --- (a widget: a table drawn of it is named as the drawing's tables
+    --- are, its other controls by its drawn form)
+    if d.node eq 'widget' and what ne 'o' and what ne 'a'
+        return Named[widgets.named_of[d, id], 'widget', no_texts[]]
+    if d.node eq 'widget'
+        d = widgets.table_rows[d]
+    r = tree.rows_in[d]
+    k = drawing.whole_of[last, 0]
+    if what eq 'o'
+        return Named['sort `tree.nth[r.sort_cols, k]`', d.tag, no_texts[]]
+    if what eq 'a'
+        return Named[tree.nth[r.actions, k], d.tag, no_texts[]]
+    words = drawing.words_in[d]
+    if words eq ''
+        words = tree.opt[d, 'label', tree.opt[d, 'bind', id]]
+    Named[slice[words, 0, min[40, len[words]]], d.tag, d.items]
+
+--- what was last said of where the panels hang and what is pressed, and
+--- whether the keyboard was up (and its shift on), and the tree's version
+--- they were told from
+struct Said [panels, targets, keys, built]
+
+--- ---- a frame ----
+
+--- a frame of the drawn page: what the host said taken in, the room stood
+--- and scrolled, the controls built where the tree changed and laid
+--- where anything asks (else put back as they were), what the reader did
+--- sent, the rays drawn, and the lines for the host printed
+fn frame[f]
+    s = held[]
+    c = xr.begin_room[f, room_of[s]]
+    --- (the theme the session asks for: ar where the room is seen through
+    --- the drawing, vr else; when it changes, what was drawn in the other
+    --- is laid anew — each panel's sig names its theme)
+    if vr.mode_set[lory.seen_through[c]]
+        gui.forget_kept[]
+    was_heard = s.heard_n
+    s = heard[s, c]
+    c = aimed[c]
+    s = stood[s, c]
+    s = moved[s, c]
+    c = _uneaten[c, s]
+    c = widgets.stepped[c, s.path]
+    s = scrolled[s, c]
+    --- (a change's work spread over frames: the frame that hears it takes
+    --- it in, the next builds the panels it touched, the one after lays
+    --- them; the first tree is built and laid at once)
+    was_built = s.built_n
+    if s.heard_n eq was_heard or s.built lt 0
+        s = built[s]
+    wait = s.built_n ne was_built and was_built gt 0
+    over = under_pointer[c]
+    under = over.id
+    auditing = recall['drawn.audit', Any[false]].yes
+    if auditing
+        c = _audit_begun[c]
+        wait = false
+    c = laid[c, s, under, wait]
+    if auditing
+        log[audit_said[c, s]]
+        c = lory.audited[c, false]
+        remember['drawn.audit', Any[false]]
+    again = recall['drawn.any', Any[false]].yes
+    s = found[s, c, under, again]
+    for line in widgets.handled[c, _widget_boxes[s]]
+        s.lines = push[s.lines, line]
+    for k in widgets.touched_now[]
+        _touched[drawing.whole_of[k, -1]]
+    c = ringed[c, under, over.box]
+    c = rays[c]
+    if recall['drawn.shown', Any[true]].yes and s.shown_n ne s.built_n
+        s.shown_n = s.built_n
+        s.lines = push[s.lines, '@shown `s.shown_n`']
+    said = recall['drawn.said', Said['', '', '', -1]]
+    p = panels_said[c]
+    t = said.targets
+    board = '`_keys_up[c]`|`gui.keys_caps[]`|`s.grab.what`'
+    moved_boxes = again and (recall['drawn.moved', Any[true]].yes or said.built ne s.built)
+    if (moved_boxes or p ne said.panels or board ne said.keys) and s.owed eq 0
+        s.owed = 1
+    --- (what can be pressed is told on a frame that laid nothing, or
+    --- once it has waited three)
+    if s.owed gt 0 and (not again or s.owed gt 3)
+        t = targets_said[c]
+        if t ne said.targets
+            s.lines = push[s.lines, t]
+        s.owed = 0
+    else
+        if s.owed gt 0
+            s.owed = s.owed + 1
+    if p ne said.panels
+        s.lines = push[s.lines, p]
+    remember['drawn.said', Said[p, t, board, s.built]]
+    remember['drawn.state', s]
+    for line in s.lines
+        log[line]
+    title = s.title
+    if title eq ''
+        title = 'Drawn'
+    lory.end[lory.title[c, title]]
+
+--- ---- a page's sweep: what was drawn, written down ----
+
+--- every panel laid anew this frame (nothing of it kept from before),
+--- each text and box it draws written down (`lory.audited`)
+fn _audit_begun[c]
+    gui.forget_kept[]
+    for k in range[_panels[]]
+        remember['drawn.lay/`k`', _no_lay[]]
+    lory.audited[c, true]
+
+--- what the frame drew, for a sweep of the page (`@audit {...}`): each
+--- text and box as the room's page measures it (`texts`, `boxes`: left,
+--- top, width, height, the box it is clipped to, its words, its colour,
+--- the order it was drawn in),
+--- each panel's window (`live`: left, top, right, foot), how wide each
+--- panel is, what can be pressed (`@targets`'s list) and the words of the
+--- tree held, node by node (`nodes`: key, kind, tag, words; a table's
+--- columns and cells), what is not drawn left out
+fn audit_said[c, s]
+    px = lory.px[c]
+    th = vr.theme[]
+    texts = no_texts[]
+    boxes = no_texts[]
+    i = 0
+    for one in lory.audits[c]
+        i = i + 1
+        j = json[one]
+        if j.ok
+            w = '`tree._shown_of[j, 0]`'
+            x = (0.0 + j[1]) / px
+            y = (0.0 + j[2]) / px
+            ww = (0.0 + j[3]) / px
+            hh = (0.0 + j[4]) / px
+            k0 = (0.0 + j[5]) / px
+            k1 = (0.0 + j[6]) / px
+            k2 = (0.0 + j[7]) / px
+            k3 = (0.0 + j[8]) / px
+            said = encode[tree._shown_of[j, 9]]
+            line = '[`x`, `y`, `ww`, `hh`, `k0`, `k1`, `k2`, `k3`, `said`, `j[10]`, `j[11]`, `j[12]`, `j[13]`, `i`]'
+            if w eq 't'
+                texts = push[texts, line]
+            else
+                boxes = push[boxes, line]
+    r = xr.room_of[c]
+    lives = no_texts[]
+    for w in r.live
+        lives = push[lives, '[`w[0]`, `w[1]`, `w[2]`, `w[3]`]']
+    widths = '[`th.main_w`, `th.side_w`, `th.raised_w`, `th.keys_w`, `th.main_w`, `th.stand_w`, `th.stand_w`, `th.stand_w`]'
+    nodes = _audit_nodes[tree_held[].root, no_texts[], -1]
+    t = targets_said[c]
+    listed = slice[t, 9, len[t]]
+    tj = join[texts, ', ']
+    bj = join[boxes, ', ']
+    lj = join[lives, ', ']
+    nj = join[nodes, ', ']
+    tall = s.talls
+    '@audit {"path": `encode[s.path]`, "theme": `encode[th.name]`, "cell": `cell[]`, "widths": `widths`, "talls": [`tall[0]`, `tall[1]`, `tall[2]`, `tall[3]`], "live": [`lj`], "texts": [`tj`], "boxes": [`bj`], "targets": `listed`, "nodes": [`nj`]}'
+
+--- the tree's nodes that are drawn, each its key, kind, tag and the words
+--- it shows (a table's: its columns, then its cells, as JSON lists)
+fn _audit_nodes[d, out, up]
+    if drawing.hidden_here[d]
+        return out
+    words = ''
+    if d.node eq 'text' or d.node eq 'failed'
+        words = tree.opt[d, 'text', '']
+    if d.node eq 'markup'
+        words = drawing.markup_words[tree.opt[d, 'html', '']]
+    if d.node eq 'control'
+        t = d.tag
+        words = tree.opt[d, 'label', '']
+        value = tree.opt[d, 'value', '']
+        if t eq 'field'
+            words = '`words` `value`'
+        if t eq 'select'
+            chosen = drawing.shown_choice[d.items, value]
+            words = '`words` `chosen`'
+        if t eq 'radio' or t eq 'tabs'
+            items = join[d.items, ' ']
+            words = '`words` `items`'
+    if d.node eq 'element' and d.tag eq 'button' and len[d.kids] eq 0
+        words = drawing.words_in[d]
+    cells = ''
+    if d.node eq 'rows' or (d.node eq 'widget' and widgets.draws_of[d] eq 'lory.table')
+        r = tree.rows_in[d]
+        if d.node eq 'widget'
+            r = tree.rows_in[widgets.table_rows[d]]
+        lines = no_texts[]
+        lines = push[lines, encode[r.cols]]
+        for row in r.cells
+            lines = push[lines, encode[row]]
+        joined = join[lines, ', ']
+        shown = encode[drawing.window_at['`d.key`']]
+        cells = ', "cells": [`joined`], "window": `shown`'
+    --- (a table written by hand: its lines' words, as a table's cells)
+    if d.node eq 'element' and d.tag eq 'table'
+        lines = no_texts[]
+        for row in drawing.table_words[d]
+            lines = push[lines, encode[row]]
+        joined = join[lines, ', ']
+        cells = ', "cells": [`joined`]'
+    --- (what a press of it sends, as the HTML page's click sends it)
+    click = ''
+    if d.node eq 'element'
+        for one in drawing.click_of[d]
+            click = ', "click": `drawing.send_json[one]`'
+        href = tree.opt[d, 'href', '']
+        if href ne ''
+            click = '`click`, "href": `encode[href]`'
+    if tree.opt[d, 'disabled', ''] eq 'true'
+        click = '`click`, "disabled": true'
+    kind = encode[d.node]
+    tag = encode[d.tag]
+    said = encode[trim[words]]
+    --- (its own id where the view gave it one, the kind of a field, and
+    --- the key of the node it is in: what a design is held against)
+    own = encode[tree.opt[d, 'id', '']]
+    of = encode[tree.opt[d, 'type', '']]
+    out = push[out, '{"key": `d.key`, "up": `up`, "id": `own`, "type": `of`, "node": `kind`, "tag": `tag`, "words": `said``cells``click`}']
+    if d.node eq 'element'
+        --- (a shut disclosure shows its summary alone)
+        shut = false
+        if d.tag eq 'details' or d.tag eq 'dropdown'
+            shut = not gui.details_open['d:`d.key`', tree.opt[d, 'open', ''] eq 'true']
+        for k in d.kids
+            if not shut or (k.node eq 'element' and k.tag eq 'summary')
+                out = _audit_nodes[k, out, d.key]
+    out
+
+--- ---- tests ----
+
+fn _screen[t, given]
+    json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 800, "projection": [], "camera": []}], "input": [`given`], "pointers": [], "controllers": [], "said": []}']
+
+fn _told[words]
+    '{"type": "told", "text": `encode[words]`}'
+
+fn _tree[]
+    '{"type": "tree", "head": {"title": "Small", "meta": []}, "tree": {"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "a", "options": {"href": "/"}, "events": [], "children": [{"node": "text", "text": "Home"}]}]}, {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "n 1"}], "binds": [{"child": 0, "id": 3}]}, {"node": "element", "kind": "button", "options": {}, "events": [{"on": "click", "handler": "inc", "value": "[]"}], "children": [{"node": "text", "text": "Add"}]}]}]}}'
+
+--- a tree told is drawn on its panels: the side and the page, the page's
+--- title on the bar; a value set by id changes the words and nothing else
+test a_tree_told_is_drawn_and_its_values_set[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    frame[_screen[0, _told[_tree[]]]]
+    s = held[]
+    s.title eq 'Small'
+    did = recall['drawn.did', _no_did[]]
+    root = tree_held[].root
+    side_link = 'g:`root.kids[0].kids[0].key`'
+    side_link in did.boxes
+    'p:`root.kids[1].kids[1].key`' in did.boxes
+    did.boxes[side_link][0] gte cell[]
+    s.talls[0] gt 40.0
+    frame[_screen[16, _told['{"type": "values", "ids": {"3": {"node": "text", "text": "n 2"}}, "ack": 1}']]]
+    tree.words_of[tree_held[].root] eq ['Home', 'n 2', 'Add']
+    --- (the change is built the frame after it is heard, and laid the
+    --- frame after that)
+    held[].built eq 1
+    frame[_screen[32, '']]
+    held[].built eq 2
+    held[].shown_n eq 1
+    frame[_screen[48, '']]
+    held[].shown_n eq 2
+
+--- a headset's frame at `t` ms, its two eyes at height `y` (0: the
+--- origin, the pose a headset's first frames may hold), looking ahead (a
+--- camera is the matrix from the room to the eye)
+fn _headset[t, y]
+    p = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0001, -1, 0, 0, -0.2, 0]'
+    down = 0.0 - y
+    cam = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, `down`, 0, 1]'
+    json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}, {"eye": "right", "x": 600, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}], "input": [], "pointers": [], "controllers": [], "said": []}']
+
+--- a headset's frame that shows the room through it (passthrough), its
+--- two eyes 1.6 m up looking ahead
+fn _seen_through[t]
+    p = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0001, -1, 0, 0, -0.2, 0]'
+    cam = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1.6, 0, 1]'
+    json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": true, "blend": "alpha-blend", "views": [{"eye": "left", "x": 0, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}, {"eye": "right", "x": 600, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}], "input": [], "pointers": [], "controllers": [], "said": []}']
+
+--- a headset's page waits for a real pose of the head to stand before it
+--- (none is stood from the origin), follows it for its first frames that
+--- hold one, counted, then stays; frames that come back after a pause
+--- (a headset taken off and put on) stand it before the head again
+test the_page_stands_before_a_real_pose_of_the_head[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    frame[_headset[0, 0.0]]
+    held[].stood eq false
+    frame[_headset[11, 1.6]]
+    held[].stood
+    first = held[].at[1]
+    first gt 1.0
+    t = 22
+    for i in range[40]
+        frame[_headset[t, 1.6 + 0.001 * i]]
+        t = t + 11
+    held[].settle lte 0.0
+    stayed = held[].at[1]
+    frame[_headset[t, 1.2]]
+    held[].at[1] eq stayed
+    frame[_headset[t + 2000, 1.2]]
+    held[].at[1] lt stayed - 0.3
+
+--- a page of a chart widget, its charts' spec as the app's widget gets it
+fn _chart_tree[]
+    spec = '{"min_w": 300, "max_cols": 2, "h": 200, "charts": [{"id": "pnl", "kind": "bars", "title": "P&L", "labels": ["a", "b"], "values": [1, -2]}]}'
+    props = encode[map[spec = spec]]
+    '{"type": "tree", "head": {"title": "Charts", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Daily"}]}, {"node": "widget", "module": "chart", "props": `props`, "on": {"pick": "picked"}}]}}'
+
+--- a press the host aims at the middle of a box laid, made over the next
+--- two frames (`drawn_press`)
+fn _pressed_at[t, id]
+    b = recall['drawn.did', _no_did[]].boxes[id]
+    frame[_screen[t, _told['{"type": "press", "x": `b[0] + b[2] / 2.0`, "y": `b[1] + b[3] / 2.0`}']]]
+    frame[_screen[t + 16, '']]
+    frame[_screen[t + 32, '']]
+    frame[_screen[t + 48, '']]
+    t + 64
+
+--- a chart widget's Stand out stands its charts on a panel of their own
+--- beside the page (the room's sixth column), leaving a box in the page
+--- that puts them back; nothing is sent. It stands out still when the
+--- page's tree comes again (a route back to the page), its
+--- panel can be taken by its Move, and Put back returns it to the page
+test a_chart_stood_out_stands_on_its_own_panel_and_is_put_back[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    remember['drawn.standing', Standing[no_texts[], no_texts[]]]
+    remember['drawn.stand_now', widgets.no_stand[]]
+    remember['drawn.stand_sigs', Texts[['', '', '']]]
+    remember['drawn.wsaid.chart', widgets.Said['ok', 'kite.charts', '/app/bars', '/app/candles', tree.no_texts[]]]
+    frame[_screen[0, _told['{"type": "host", "path": "/charts"}']]]
+    frame[_screen[16, _told[_chart_tree[]]]]
+    frame[_screen[32, '']]
+    key = tree_held[].root.kids[1].key
+    'so:`key`' in recall['drawn.did', _no_did[]].boxes
+    not ('grab:stand0' in recall['drawn.did', _no_did[]].boxes)
+    t = _pressed_at[48, 'so:`key`']
+    _stood_on['/charts'] eq ['chart#0']
+    boxes = recall['drawn.did', _no_did[]].boxes
+    'grab:stand0' in boxes
+    'pb:`key`:s' in boxes
+    'pb:`key`' in boxes
+    not ('so:`key`' in boxes)
+    --- (its charts on the panel of their own: the sixth column)
+    boxes['x:`key`'][0] gte _stand_x[0]
+    boxes['pb:`key`'][0] lt cell[]
+    for line in held[].lines
+        not starts[line, '@send']
+    --- (the page's tree read anew, as a route back to it brings: the
+    --- charts still stood out, found by their place, whatever their key)
+    frame[_screen[t, _told[_chart_tree[]]]]
+    frame[_screen[t + 16, '']]
+    frame[_screen[t + 32, '']]
+    again = tree_held[].root.kids[1].key
+    'pb:`again`:s' in recall['drawn.did', _no_did[]].boxes
+    --- (Move takes the panel: a press on its handle holds it)
+    _handle_at[recall['drawn.did', _no_did[]].boxes['grab:stand0'][0] + 4.0, recall['drawn.did', _no_did[]].boxes['grab:stand0'][1] + 4.0] eq 'stand0'
+    _kind_at[_stand_x[0] + 10.0] eq 'stand0'
+    t = _pressed_at[t + 48, 'pb:`again`:s']
+    len[_stood_on['/charts']] eq 0
+    boxes = recall['drawn.did', _no_did[]].boxes
+    not ('grab:stand0' in boxes)
+    'so:`again`' in boxes
+    boxes['x:`again`'][0] lt cell[]
+
+--- a panel of charts stood out taller than it shows scrolls, as the page
+--- does: the wheel over it is its own, as far as it is taller
+test a_tall_panel_of_charts_stood_out_scrolls[]
+    s = fresh[]
+    th = vr.theme[]
+    panel_at[_stand_x[0] + 10.0] eq 4
+    panel_at[_stand_x[2] + 10.0] eq 6
+    s.talls = [720.0, 0.0, 0.0, 76.0, 2000.0, 300.0, 0.0]
+    most = _scroll_most[s, th]
+    most[4] eq 2000.0 - _stand_most[]
+    most[5] eq 0.0
+    _stand_h[s, 0] eq _stand_most[]
+    _stand_h[s, 1] eq 300.0
+
+--- a headset's frame that shows the room through it draws in the ar
+--- theme, its panels laid anew in it; a frame of its own world, in vr
+test the_room_seen_through_draws_the_ar_theme[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    remember['drawn.mode', vr.Mode[false]]
+    frame[_screen[0, _told[_tree[]]]]
+    vr.theme[].name eq 'vr'
+    frame[_seen_through[16]]
+    vr.theme[].name eq 'ar'
+    '|ar|' in recall['drawn.lay/0', _no_lay[]].sig
+    frame[_headset[32, 1.6]]
+    vr.theme[].name eq 'vr'
+    remember['drawn.mode', vr.Mode[false]]

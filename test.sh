@@ -8,7 +8,8 @@
 # in this machine's Chrome where there is one; and Lory Studio's walks of
 # the scene example in a made-up headset and of the controls example in one
 # that shows the room through the drawing, their pictures held to the ones
-# kept beside each walk.
+# kept beside each walk; and the drawn page (packages/drawn) walked against
+# a small served app (tests/drawn/app.co), interpreted and compiled.
 # Usage: ./test.sh [path to crow]   (the crow on the PATH by default)
 set -u
 CROW=${1:-crow}
@@ -58,6 +59,7 @@ if [ -x "$CHROME" ] && command -v python3 >/dev/null; then
     step "icons in a browser: the whole sheet drawn, light and dark" python3 -I tests/icons/picture.py
     step "studio walk: scene in a headset" python3 -I studio/studio.py walk studio/walks/scene.json
     step "studio walk: controls in a headset that shows the room" python3 -I studio/studio.py walk studio/walks/controls_ar.json
+    step "drawn page: a served app's every control, drawn in a made-up headset, both modes" python3 -I tests/drawn/walk.py "$CROW"
 else
     echo "== browser checks skipped: no Chrome at $CHROME (LORY_CHROME names another)"
     echo

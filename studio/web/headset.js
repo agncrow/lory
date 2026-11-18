@@ -325,7 +325,7 @@
         for (const n of names) {
           const real = gl[n].bind(gl);
           st.counting[n] = 0;
-          gl[n] = function (...args) { st.counting[n]++; if (n === 'bufferData' && args[1] && args[1].byteLength) st.counting.bytes += args[1].byteLength; return real(...args); };
+          gl[n] = function (...args) { st.counting[n]++; if (n === 'bufferData' && args[1] && args[1].byteLength) st.counting.bytes += args[1].byteLength; if (n === 'bufferSubData' && args[2] && args[2].byteLength) st.counting.bytes += args[2].byteLength; return real(...args); };
         }
         return st.counting;
       },

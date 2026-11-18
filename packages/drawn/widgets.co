@@ -1,0 +1,1212 @@
+--- A widget drawn (Crow's one-view-design.md, phase 4). A widget is the
+--- app's own client code — a module of the page's, widgets/<name>.js,
+--- driven by its props — and a headset cannot run its DOM. So a widget
+--- says what it is drawn as beside its module, in widgets/<name>.drawn.json,
+--- which the app serves as GET /_widget<page>?m=<name>&drawn=1:
+---
+---     {"draws": "kite.charts", "bars": "/finch/bars", "candles": "/finch/candles"}
+---
+--- `draws` names a drawn form this page has, which reads the widget's own
+--- props (the tree's widget node carries them) and sends the widget's own
+--- events (its `on`, as the module sends them: `{event: on[name], value:
+--- JSON of [what]}`):
+---
+---   kite.charts  `spec`: a grid of charts as Kite's wall reads them
+---                (`wall.grid_read`: candles with their volume, VWAP,
+---                fills, levels and stretches held, a playing head; small
+---                charts of a grid; bars and lines), drawn by Kite's wall
+---                where the page's laying placed the widget. Its bars are
+---                asked of the app where the drawn form says (`bars`,
+---                `candles`), unless the spec says itself. The pointer on a
+---                chart reads its candle; a drag (the trigger held) or the
+---                stick across moves a chart of candles back in the day,
+---                the stick along or a wheel shows more or fewer candles;
+---                a press on a bar or a small chart that offers it sends
+---                `pick` with the chart's id and the bar's number.
+---   lory.table   `spec`: a table (`columns`, each an `id`, `header`,
+---                `kind`, `places`, `prefix`, `short`, `delta`; `data` by
+---                column; the `key` column; `actions`; `focus`), drawn as
+---                the page's own tables are, sorted and paged here: a row
+---                pressed sends `pick` with its key, an action the action's
+---                name in lower case (`Pin`: `pin`) with it.
+---   lory.text    `text`: words edited in a field of many lines, sent as
+---                `change` as a field's are (when the typing rests or the
+---                focus leaves), and a button for each the drawn form names
+---                (`"buttons": [["Save", "save"], ["Run", "run"]]`) sending
+---                its event with the words.
+---
+--- A widget that names none — no such file, or a form this page does not
+--- have — is drawn as a box that names it and says why. An image (`img`,
+--- and an `svg` the server read back with its own markup as its address)
+--- is drawn as itself, a texture of the picture.
+---
+--- What the drawing holds of a widget is by its node's key: its props as
+--- last given (`drawn.w.<key>`), and, of charts, the grid read from them
+--- (`drawn.wgrid.<key>`). A tick that changes only a widget's props, its
+--- height the same, sets them there and lays nothing (`quiet`).
+use math
+use memory
+use lory
+use lory.gui
+use lory.xr
+use lory.space
+use tree
+use vr
+use kite.wall
+
+--- ---- what a widget says it is drawn as ----
+
+--- how the asking for a widget's drawn form stands (`state`: '' not asked,
+--- `asked`, `ok`, or why there is none), the form it names, where its app
+--- answers bars and candles, and its buttons (label, event, label, …)
+struct Said [state, draws, bars, every, buttons]
+
+fn _unsaid[]
+    Said['', '', '', '', tree.no_texts[]]
+
+fn said_of[mod_name]
+    recall['drawn.wsaid.`mod_name`', _unsaid[]]
+
+--- a list of words held between frames
+struct Words [list]
+
+fn _no_words[]
+    Words[tree.no_texts[]]
+
+--- the drawn form the widget's module names ('' none known yet)
+fn draws_of[d]
+    s = said_of[d.tag]
+    if s.state ne 'ok'
+        return ''
+    s.draws
+
+--- a widget's module whose drawn form is not known yet, asked for by the
+--- next frame (`stepped`)
+fn _want[mod_name]
+    if said_of[mod_name].state eq ''
+        w = recall['drawn.wwant', _no_words[]]
+        if not (mod_name in w.list)
+            w.list = push[w.list, mod_name]
+            remember['drawn.wwant', w]
+    mod_name
+
+--- the keys of a module's widgets, as words (what a drawn form come in
+--- draws anew)
+fn _noted_key[mod_name, key]
+    name = 'drawn.wkeys.`mod_name`'
+    w = recall[name, _no_words[]]
+    if not ('`key`' in w.list)
+        w.list = push[w.list, '`key`']
+        remember[name, w]
+    key
+
+--- ---- a widget as it was last given ----
+
+--- a widget's module, its props (JSON, as text), its events and their
+--- handlers, how often its props changed (`version`), the height its
+--- drawn form was laid at (CSS pixels, 0 none) and the width it was read
+--- for
+struct W [mod_name, props, ons, handlers, version, tall, wide]
+
+fn _no_w[]
+    W['', '{}', tree.no_texts[], tree.no_texts[], 0, 0.0, 0.0]
+
+fn w_of[key]
+    recall['drawn.w.`key`', _no_w[]]
+
+--- the widget node's props and events kept by its key (its version moved
+--- where its props did)
+fn _kept_w[d]
+    w = w_of[d.key]
+    props = tree.opt[d, 'props', '{}']
+    if w.mod_name ne d.tag or w.props ne props
+        w.version = w.version + 1
+    w.mod_name = d.tag
+    w.props = props
+    ons = tree.no_texts[]
+    handlers = tree.no_texts[]
+    for one in d.evs
+        ons = push[ons, one.on]
+        handlers = push[handlers, one.handler]
+    w.ons = ons
+    w.handlers = handlers
+    remember['drawn.w.`d.key`', w]
+    w
+
+--- the handler a widget's event names ('' none)
+fn handler_of[w, on]
+    i = 0
+    for o in w.ons
+        if o eq on
+            return tree.nth[w.handlers, i]
+        i = i + 1
+    ''
+
+--- a prop of a widget's props as text ('' none)
+fn prop_text[props, name]
+    j = json[props]
+    if not j.ok
+        return ''
+    v = j[name]
+    if not v.ok
+        return ''
+    t = type[v]
+    if t eq 'str'
+        return '`v`'
+    encode[v]
+
+--- a box that names what it stands for, and why it is not drawn
+fn named[kind, why]
+    gui.panel[[gui.text[kind, 15.0, 'warning'], gui.note[why]], gap = 4.0, pad = 10.0]
+
+--- ---- a widget as the drawn page's controls ----
+
+--- a widget as controls (`wide`: the CSS pixels across its panel): its
+--- drawn form, or a box that names it — while its form is asked for, and
+--- where it has none (a table is drawn by the drawing's tables:
+--- `table_rows`)
+fn widget_of[d, wide]
+    mod_name = d.tag
+    w = _kept_w[d]
+    _noted_key[mod_name, d.key]
+    s = said_of[mod_name]
+    if s.state eq '' or s.state eq 'asked'
+        _want[mod_name]
+        return named['widget `mod_name`', 'reading what it is drawn as…']
+    if s.state ne 'ok'
+        return named['widget `mod_name`', s.state]
+    if s.draws eq 'kite.charts'
+        --- (stood out on a panel of its own: a small box here that names
+        --- it, and puts it back; else the charts, and the control that
+        --- stands them out)
+        if stood[d.key]
+            return _left_here[d, w, s]
+        area = _charts_of[d, w, s, wide]
+        if area.tag ne 'area'
+            return area
+        return gui.column[[gui.row[[gui.button['so:`d.key`', 'Stand out']], justify = 'end'], area], gap = 6.0]
+    if s.draws eq 'lory.text'
+        return _words_of[d, w, s]
+    named['widget `mod_name`', 'it is drawn as `s.draws`, which this page does not draw']
+
+--- the width a widget's charts are read for: as wide as they were last
+--- drawn, else the panel's
+fn _wide_for[w, wide]
+    if w.wide gt 0.0
+        return w.wide
+    wide
+
+--- a widget's charts: a box as tall as Kite's wall lays them, in which
+--- they are drawn after the panel is (`drawn_in`)
+fn _charts_of[d, w, s, wide]
+    sc = vr.theme[].scale
+    across = _wide_for[w, wide]
+    k = wall.grid_read[prop_text[w.props, 'spec'], d.key, 0.0, 0.0, across * sc, s.bars, s.every, '`d.key`/']
+    if len[k.cells] eq 0
+        return named['widget `d.tag`', 'its props name no charts']
+    w.tall = k.h / sc
+    w.wide = across
+    remember['drawn.w.`d.key`', w]
+    gui.area['x:`d.key`', 0.0, w.tall]
+
+--- ---- a widget's charts stood out on a panel of their own ----
+
+--- the keys of the widgets whose charts stand out of this page, in the
+--- order of the panels they stand on (main.co resolves them as the tree
+--- is built: `drawn.stand_now`)
+struct StandNow [keys, idents]
+
+fn no_stand[]
+    StandNow[tree.no_ints[], tree.no_texts[]]
+
+fn stand_now[]
+    recall['drawn.stand_now', no_stand[]]
+
+--- whether the widget of that key stands out of the page
+fn stood[key]
+    key in stand_now[].keys
+
+--- what the charts are called: their titles, else the widget's module
+fn charts_called[d]
+    names = tree.no_texts[]
+    j = json[prop_text[w_of[d.key].props, 'spec']]
+    if j.ok
+        cj = j['charts']
+        if cj.ok
+            for one in cj
+                title = wall.text_of[one, 'title', '']
+                if title ne '' and len[names] lt 3
+                    names = push[names, title]
+    if len[names] eq 0
+        return 'charts `d.tag`'
+    join[names, ' · ']
+
+--- the place a widget's charts left in the page: a small box that names
+--- them, says where they went and puts them back
+fn _left_here[d, w, s]
+    gui.panel[[gui.row[[gui.text['`charts_called[d]` stands on its own panel', 15.0, 'muted'], gui.button['pb:`d.key`', 'Put back']], gap = 12.0, align = 'center', justify = 'between', wrap = true]], gap = 0.0, pad = 10.0]
+
+--- the controls of a stood-out chart's panel (`slot`, which of them it
+--- is; `wide`, the CSS pixels across it): its Move (the panel's handle),
+--- what it is, its Put back, and the charts laid as wide as the panel
+fn stand_view[d, wide, slot]
+    w = _kept_w[d]
+    s = said_of[d.tag]
+    w.wide = wide
+    remember['drawn.w.`d.key`', w]
+    area = named['widget `d.tag`', 'reading what it is drawn as…']
+    if s.state eq 'ok' and s.draws eq 'kite.charts'
+        area = _charts_of[d, w_of[d.key], s, wide]
+    head = gui.row[[gui.button['grab:stand`slot`', 'Move'], gui.filling[gui.text[charts_called[d], 18.0, 'ink']], gui.button['pb:`d.key`:s', 'Put back']], gap = 12.0, align = 'center', wrap = true]
+    gui.column[[head, area], gap = 12.0]
+
+--- a widget's words edited: a field of many lines, and its buttons
+fn _words_of[d, w, s]
+    words = prop_text[w.props, 'text']
+    had = recall['drawn.wtext.`d.key`', Words[[words]]].list
+    if len[had] gt 0 and tree.nth[had, 0] ne ''
+        words = tree.nth[had, 0]
+    lines = max[4, min[16, len[split[words, '\n']] + 1]]
+    parts = [gui.field['f:`d.key`', words, lines = lines]]
+    acts = slice[parts, 0, 0]
+    i = 0
+    while 2 * i + 1 lt len[s.buttons]
+        acts = push[acts, gui.button['p:`d.key`:`i`', tree.nth[s.buttons, 2 * i]]]
+        i = i + 1
+    if len[acts] gt 0
+        parts = push[parts, gui.row[acts, gap = 8.0, align = 'center', wrap = true]]
+    gui.column[parts, gap = 8.0]
+
+--- ---- a widget's table ----
+
+--- how a widget's table is shown here: the column it is sorted by (-1:
+--- as given), downward or not, and its page
+struct Order [by, desc, page]
+
+fn order_of[key]
+    recall['drawn.worder.`key`', Order[-1, false, 0]]
+
+--- rows to a page of a widget's table
+fn _per_page[]
+    25
+
+--- a number as a column says it: its places, its prefix, short (1.23M, 45K)
+fn _fixed[v, places]
+    t = fmt[v, decimals = places, commas = true]
+    '`t`'
+
+fn _number_words[v, places, prefix, short]
+    if short
+        m = abs[v]
+        if m gte 1000000.0
+            return '`prefix``_fixed[v / 1000000.0, 2]`M'
+        if m gte 1000.0
+            return '`prefix``_fixed[floor[v / 1000.0], 0]`K'
+        return '`prefix``_fixed[v, 0]`'
+    '`prefix``_fixed[v, places]`'
+
+--- a cell's words: a number of a numeric column as its column says it
+fn _cell_words[item, numeric, places, prefix, short]
+    if not item.ok
+        return ''
+    words = '`item`'
+    if numeric
+        n = float[words]
+        if n.ok
+            return _number_words[0.0 + n, places, prefix, short]
+    words
+
+--- the rows of a widget's table as a table node of the tree, by the
+--- widget's key: each row what its press and its actions send (the
+--- widget's `pick` and its actions' events, the row's key), sorted and
+--- paged as here (a sort's and a page's values are this page's own:
+--- `local:`)
+fn table_rows[d]
+    w = _kept_w[d]
+    _noted_key[d.tag, d.key]
+    o = order_of[d.key]
+    j = json[prop_text[w.props, 'spec']]
+    r = tree.empty_rows[]
+    out = tree.leaf['rows', '', tree.no_opts[]]
+    out.key = d.key
+    if not j.ok
+        out.rows = [r]
+        return out
+    ids = tree.no_texts[]
+    heads = tree.no_texts[]
+    nums = tree.no_flags[]
+    places = slice[[0], 0, 0]
+    prefixes = tree.no_texts[]
+    shorts = tree.no_flags[]
+    deltas = tree.no_texts[]
+    cj = j['columns']
+    if cj.ok
+        for col in cj
+            id = wall.text_of[col, 'id', '']
+            head = wall.text_of[col, 'header', id]
+            ids = push[ids, id]
+            heads = push[heads, head]
+            nums = push[nums, wall.text_of[col, 'kind', 'text'] eq 'number']
+            p = 0
+            if col.places.ok
+                p = int[0.0 + col.places]
+            places = push[places, p]
+            prefixes = push[prefixes, wall.text_of[col, 'prefix', '']]
+            shorts = push[shorts, wall.flag_of[col, 'short']]
+            if wall.flag_of[col, 'delta']
+                deltas = push[deltas, head]
+    key_col = wall.text_of[j, 'key', tree.nth[ids, 0]]
+    data = j['data']
+    n = 0
+    if data.ok
+        kd = data[key_col]
+        if kd.ok
+            n = len[kd]
+    --- (each row's cells and key)
+    cells = slice[[tree.no_texts[]], 0, 0]
+    sortable = tree.no_numbers[]
+    keyed = tree.no_texts[]
+    i = 0
+    while i lt n
+        line = tree.no_texts[]
+        c = 0
+        for id in ids
+            item = data[id]
+            words = ''
+            if item.ok
+                words = _cell_words[item[i], nums[c], places[c], prefixes[c], shorts[c]]
+            line = push[line, words]
+            if c eq o.by
+                v = 0.0
+                if item.ok
+                    f = float['`item[i]`']
+                    if f.ok
+                        v = 0.0 + f
+                sortable = push[sortable, v]
+            c = c + 1
+        cells = push[cells, line]
+        kv = data[key_col]
+        keyed = push[keyed, '`kv[i]`']
+        i = i + 1
+    --- (sorted here: by a column's numbers, or its words)
+    order = slice[[0], 0, 0]
+    for i in range[n]
+        order = push[order, i]
+    if o.by gte 0 and o.by lt len[ids]
+        order = _sorted[order, cells, sortable, o.by, nums[o.by], o.desc]
+    --- (paged here)
+    per = _per_page[]
+    pages = max[1, (n + per - 1) / per]
+    page = max[0, min[pages - 1, o.page]]
+    lo = page * per
+    hi = min[n, lo + per]
+    pick = handler_of[w, 'pick']
+    acts = wall.texts_of[j, 'actions']
+    shown = slice[[tree.no_texts[]], 0, 0]
+    sends = slice[[tree.no_texts[]], 0, 0]
+    chosen = -1
+    focus = wall.text_of[j, 'focus', '']
+    i = lo
+    while i lt hi
+        at = order[i]
+        shown = push[shown, cells[at]]
+        said = encode[[keyed[at]]]
+        flat = tree.no_texts[]
+        if pick ne ''
+            flat = push[flat, pick]
+            flat = push[flat, said]
+        for a in acts
+            flat = push[flat, handler_of[w, lower[a]]]
+            flat = push[flat, said]
+        sends = push[sends, flat]
+        if focus ne '' and keyed[at] eq focus
+            chosen = i - lo
+        i = i + 1
+    r.cols = heads
+    r.numeric = nums
+    r.cells = shown
+    r.sends = sends
+    r.total = n
+    r.click = pick
+    r.key = key_col
+    r.actions = acts
+    handlers = tree.no_texts[]
+    for a in acts
+        handlers = push[handlers, handler_of[w, lower[a]]]
+    r.handlers = handlers
+    r.delta = deltas
+    r.sorted = true
+    r.sort_index = 0
+    if o.by gte 0
+        r.sort_by = tree.nth[heads, o.by]
+        r.desc = o.desc
+    r.sort_cols = heads
+    vals = tree.no_texts[]
+    for c in range[len[heads]]
+        vals = push[vals, 'local:`c`']
+    r.sort_vals = vals
+    if pages gt 1
+        r.paged = true
+        r.size = per
+        r.at = lo
+        if page gt 0
+            r.prev = 'local:`page - 1`'
+        if page lt pages - 1
+            r.next = 'local:`page + 1`'
+    out.rows = [r]
+    --- (the row the widget's `focus` names shown chosen, where the reader
+    --- chose none here)
+    remember['drawn.wfocus.`d.key`', Order[chosen, false, 0]]
+    out
+
+--- the row the widget's focus names on the page shown (-1 none)
+fn focus_row[key]
+    recall['drawn.wfocus.`key`', Order[-1, false, 0]].by
+
+--- rows sorted by a column (an insertion sort: a widget's table is a few
+--- hundred rows, and it is sorted only when its reader asks)
+fn _sorted[order, cells, nums_of, by, numeric, desc]
+    out = slice[order, 0, 0]
+    for at in order
+        placed = false
+        merged = slice[order, 0, 0]
+        for b in out
+            if not placed and _before[at, b, cells, nums_of, by, numeric, desc]
+                merged = push[merged, at]
+                placed = true
+            merged = push[merged, b]
+        if not placed
+            merged = push[merged, at]
+        out = merged
+    out
+
+fn _before[a, b, cells, nums_of, by, numeric, desc]
+    if numeric
+        x = nums_of[a]
+        y = nums_of[b]
+        if desc
+            return x gt y
+        return x lt y
+    x = tree.nth[cells[a], by]
+    y = tree.nth[cells[b], by]
+    if desc
+        return x gt y
+    x lt y
+
+--- a widget table's own sort or page (`local:` values) taken here: the
+--- order kept, and its node drawn anew (`touched`); answers whether it was
+fn local_moved[key, event, value]
+    if not starts[value, 'local:']
+        return false
+    n = int[slice[value, 6, len[value]]]
+    if not n.ok
+        return false
+    o = order_of[key]
+    if event eq '__sort'
+        if o.by eq n
+            o.desc = not o.desc
+        else
+            o.by = 0 + n
+            o.desc = true
+        o.page = 0
+    if event eq '__page'
+        o.page = 0 + n
+    remember['drawn.worder.`key`', o]
+    _touch_later['`key`']
+    true
+
+--- ---- what a widget sends ----
+
+--- a send, as drawing.co's `Send` holds one: the event, its value as the
+--- page sends it (a widget's: JSON of a list of what it says)
+struct Out [event, value]
+
+fn no_outs[]
+    slice[[Out['', '']], 0, 0]
+
+--- what an event of a widget's controls sends: a field of its words
+--- edited (`change`), a button of its words pressed
+fn widget_sent[d, what, act, words, k]
+    w = w_of[d.key]
+    out = no_outs[]
+    s = said_of[d.tag]
+    if what eq 'f' and act eq 'edit'
+        remember['drawn.wtext.`d.key`', Words[[words]]]
+        h = handler_of[w, 'change']
+        if h ne ''
+            out = push[out, Out[h, encode[[words]]]]
+        return out
+    if what eq 'p' and act eq 'press' and k gte 0 and 2 * k + 1 lt len[s.buttons]
+        had = recall['drawn.wtext.`d.key`', Words[[prop_text[w.props, 'text']]]].list
+        h = handler_of[w, tree.nth[s.buttons, 2 * k + 1]]
+        if h ne ''
+            out = push[out, Out[h, encode[[tree.nth[had, 0]]]]]
+    out
+
+--- what a control of a widget is named by (for Lory Studio and the
+--- host's presses): a button by its words, a field as the widget's words
+fn named_of[d, id]
+    bits = split[id, ':']
+    s = said_of[d.tag]
+    if tree.nth[bits, 0] eq 'p'
+        k = int[tree.nth[bits, 2]]
+        if k.ok
+            return tree.nth[s.buttons, 2 * (0 + k)]
+    if tree.nth[bits, 0] eq 'x'
+        return 'charts `d.tag`'
+    if tree.nth[bits, 0] eq 'so'
+        return 'stand out `charts_called[d]`'
+    if tree.nth[bits, 0] eq 'pb'
+        return 'put back `charts_called[d]`'
+    '`d.tag`'
+
+--- ---- a tick that changes a widget's props alone ----
+
+--- the path a change is at
+fn _path_of[ch]
+    path = tree.no_ints[]
+    if ch.at.ok
+        for i in ch.at
+            path = push[path, 0 + int[i]]
+    path
+
+--- which changes of a `changes` message change a widget's props alone
+--- (by their place among the changes) — a widget put in a widget's place,
+--- of the same module, drawn as charts, as tall as its charts were laid
+--- — so that what is drawn of the page need not be built nor laid again
+--- for them: their widgets are drawn with their new props
+--- (`quietly_taken`), a playing chart's head and its trades moved. The
+--- message's other changes are taken as any are
+fn quiet_flags[h, j]
+    out = tree.no_flags[]
+    if not j.changes.ok
+        return out
+    for ch in j.changes
+        out = push[out, _quiet_one[h, ch]]
+    out
+
+--- whether every change of the message is so (none to build or lay)
+fn quiet[h, j]
+    flags = quiet_flags[h, j]
+    for f in flags
+        if not f
+            return false
+    len[flags] gt 0
+
+--- whether any is
+fn any_quiet[flags]
+    for f in flags
+        if f
+            return true
+    false
+
+fn _quiet_one[h, ch]
+    sc = vr.theme[].scale
+    if not ch.node.ok
+        return false
+    if tree._shown_of[ch.node, 'node'] ne 'widget'
+        return false
+    path = _path_of[ch]
+    if len[tree.keys_along[h.root, path]] ne len[path] + 1
+        return false
+    d = tree.at_path[h.root, path]
+    if d.node ne 'widget' or d.tag ne tree._shown_of[ch.node, 'module']
+        return false
+    s = said_of[d.tag]
+    if s.state ne 'ok' or s.draws ne 'kite.charts'
+        return false
+    w = w_of[d.key]
+    if w.tall lte 0.0 or w.wide lte 0.0
+        return false
+    props = tree._encoded_of[ch.node, 'props']
+    k = wall.grid_read[prop_text[props, 'spec'], d.key, 0.0, 0.0, w.wide * sc, s.bars, s.every, '`d.key`/']
+    len[k.cells] gt 0 and abs[k.h / sc - w.tall] lte 0.5
+
+--- a quiet change taken (the tree held changed by it, `root`): each
+--- widget it changed kept with its new props
+fn quietly_taken[root, j]
+    n = 0
+    for ch in j.changes
+        d = tree.at_path[root, _path_of[ch]]
+        if d.node eq 'widget'
+            w = _kept_w[d]
+            n = n + 1
+    n
+
+--- ---- pictures ----
+
+--- a picture: its number on the page (a texture's), its size once it has
+--- loaded, and how its loading stands (`asked`, `ok`, or why it failed;
+--- '' not asked)
+struct Pic [n, wide, tall, state]
+
+fn pic_of[src]
+    recall['drawn.pic.`src`', Pic[0, 0.0, 0.0, '']]
+
+--- an image (`img`, or an `svg` read back with its address): a box its
+--- size — as the view says it, else as the picture is — in which the
+--- picture is drawn after the panel is (`drawn_in`)
+fn picture_of[d, wide]
+    src = tree.opt[d, 'src', '']
+    if src eq ''
+        return named['`d.tag`', tree.opt[d, 'alt', 'a picture with no address']]
+    remember['drawn.wsrc.`d.key`', Words[[src]]]
+    p = pic_of[src]
+    if p.state eq ''
+        w = recall['drawn.pwant', _no_words[]]
+        if not (src in w.list)
+            w.list = push[w.list, src]
+            remember['drawn.pwant', w]
+        held_keys = recall['drawn.pkeys.`src`', _no_words[]]
+        if not ('`d.key`' in held_keys.list)
+            held_keys.list = push[held_keys.list, '`d.key`']
+            remember['drawn.pkeys.`src`', held_keys]
+    th = vr.theme[]
+    w = vr.space_of[th, tree.opt[d, 'width', ''], 0.0]
+    h = vr.space_of[th, tree.opt[d, 'height', ''], 0.0]
+    if w lte 0.0 and h lte 0.0 and p.wide gt 0.0
+        w = p.wide
+        h = p.tall
+    if w lte 0.0 and h gt 0.0 and p.tall gt 0.0
+        w = h * p.wide / p.tall
+    if h lte 0.0 and w gt 0.0 and p.wide gt 0.0
+        h = w * p.tall / p.wide
+    if w lte 0.0
+        w = 160.0
+    if h lte 0.0
+        h = 90.0
+    --- (no wider than its panel)
+    if w gt wide
+        h = h * wide / w
+        w = wide
+    gui.area['i:`d.key`', w, h]
+
+--- ---- each frame ----
+
+--- the keys of nodes to be drawn anew, the frame after (a drawn form or a
+--- picture come in, a widget's own table sorted, charts that need
+--- another height)
+fn _touch_later[key]
+    w = recall['drawn.wtouch', _no_words[]]
+    if not (key in w.list)
+        w.list = push[w.list, key]
+        remember['drawn.wtouch', w]
+    key
+
+--- the keys to draw anew, taken (main.co touches them)
+fn touched_now[]
+    w = recall['drawn.wtouch', _no_words[]]
+    if len[w.list] gt 0
+        remember['drawn.wtouch', _no_words[]]
+    w.list
+
+--- the page's answers taken in — a widget's drawn form, a picture loaded,
+--- the bars a chart asked for — and what is wanted asked: the drawn forms
+--- of widgets met (of the page `path`), the pictures. Before the panels
+--- are laid
+fn stepped[c, path]
+    st = recall['drawn.wall', wall.fresh[]]
+    st = wall.answered[st, c]
+    remember['drawn.wall', st]
+    for back in lory.said[c]
+        what = '`back.what`'
+        id = '`back.id`'
+        if what eq 'answer' and starts[id, 'widget:']
+            mod_name = slice[id, 7, len[id]]
+            remember['drawn.wsaid.`mod_name`', _said_read[back, mod_name]]
+            for k in recall['drawn.wkeys.`mod_name`', _no_words[]].list
+                _touch_later[k]
+        if what eq 'image'
+            src = '`back.url`'
+            p = pic_of[src]
+            if 'failed' in back
+                p.state = 'the picture did not load'
+            else
+                p.wide = 0.0 + back.width
+                p.tall = 0.0 + back.height
+                p.state = 'ok'
+            remember['drawn.pic.`src`', p]
+            for k in recall['drawn.pkeys.`src`', _no_words[]].list
+                _touch_later[k]
+    want = recall['drawn.wwant', _no_words[]]
+    if len[want.list] gt 0
+        for mod_name in want.list
+            s = said_of[mod_name]
+            if s.state eq ''
+                s.state = 'asked'
+                remember['drawn.wsaid.`mod_name`', s]
+                c = lory.request[c, 'widget:`mod_name`', 'GET', '/_widget`path`?m=`mod_name`&drawn=1', '']
+        remember['drawn.wwant', _no_words[]]
+    pics = recall['drawn.pwant', _no_words[]]
+    if len[pics.list] gt 0
+        for src in pics.list
+            p = pic_of[src]
+            if p.state eq ''
+                n = recall['drawn.pics', Order[1000, false, 0]].by
+                remember['drawn.pics', Order[n + 1, false, 0]]
+                p.n = n
+                p.state = 'asked'
+                remember['drawn.pic.`src`', p]
+                c = lory.load_image[c, n, src]
+        remember['drawn.pwant', _no_words[]]
+    c
+
+--- a widget's drawn form as its app answered it
+fn _said_read[back, mod_name]
+    status = int[0.0 + back.status]
+    if 'failed' in back or status ne 200
+        return Said['no drawn form: the app names none (widgets/`mod_name`.drawn.json); its module draws it in the HTML page', '', '', '', tree.no_texts[]]
+    j = json['`back.body`']
+    if not j.ok
+        return Said['its drawn form is no JSON', '', '', '', tree.no_texts[]]
+    buttons = tree.no_texts[]
+    v = j['buttons']
+    if v.ok
+        for pair in v
+            buttons = push[buttons, '`pair[0]`']
+            buttons = push[buttons, '`pair[1]`']
+    Said['ok', wall.text_of[j, 'draws', ''], wall.text_of[j, 'bars', ''], wall.text_of[j, 'candles', ''], buttons]
+
+--- when a widget's props were last given: its version and the frame's
+--- time then (a playing chart's head moves on from there)
+struct Given [version, at]
+
+fn _given_at[key, version, t]
+    g = recall['drawn.wgiven.`key`', Given[-1, t]]
+    if g.version ne version
+        g = Given[version, t]
+        remember['drawn.wgiven.`key`', g]
+    g.at
+
+--- a widget's charts as they stand: read from its props once a version
+--- and a box
+struct Held [sig, k]
+
+fn grid_held[key]
+    recall['drawn.wgrid.`key`', Held['', wall.no_grids[]]]
+
+fn _grids_at[key, w, s, b]
+    sig = '`w.version`|`b[0]`|`b[1]`|`b[2]`'
+    held = grid_held[key]
+    if held.sig eq sig and len[held.k] gt 0
+        return held.k
+    k = wall.grid_read[prop_text[w.props, 'spec'], _whole[key], b[0], b[1], b[2], s.bars, s.every, '`key`/']
+    grids = push[wall.no_grids[], k]
+    remember['drawn.wgrid.`key`', Held[sig, grids]]
+    grids
+
+--- a widget's key as a whole number (0 where it is none)
+fn _whole[key]
+    n = int[key]
+    if n.ok
+        return 0 + n
+    0
+
+--- the widgets' boxes of a panel's laying (its charts', `x:`, and its
+--- pictures', `i:`): what is drawn over the panel, and met by the hand,
+--- found without the panel's other boxes
+struct Boxes [ids, boxes]
+
+fn no_boxes[]
+    Boxes[tree.no_texts[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]]
+
+fn boxes_of[boxes]
+    out = no_boxes[]
+    for id in keys[boxes]
+        if starts[id, 'x:'] or starts[id, 'i:']
+            b = boxes[id]
+            if len[b] eq 4
+                out.ids = push[out.ids, id]
+                out.boxes = push[out.boxes, b]
+    out
+
+--- boxes of two panels together
+fn boxes_and[a, b]
+    i = 0
+    for id in b.ids
+        a.ids = push[a.ids, id]
+        a.boxes = push[a.boxes, b.boxes[i]]
+        i = i + 1
+    a
+
+--- the widgets of a panel drawn where its laying placed them (`bx`;
+--- `shows`, the top and foot of the panel shown; `edges`, the planes its
+--- window cuts what stands out of it by): a widget's charts by Kite's
+--- wall, a picture as itself
+fn drawn_in[c, bx, shows, edges]
+    i = 0
+    for id in bx.ids
+        b = bx.boxes[i]
+        i = i + 1
+        --- (charts laid for another width than they stand in are drawn
+        --- anew, shown or not: the page is laid as tall as they are before
+        --- the reader scrolls to them)
+        if starts[id, 'x:']
+            _charts_fit[slice[id, 2, len[id]], b]
+        if b[1] + b[3] gt shows[0] and b[1] lt shows[1]
+            key = slice[id, 2, len[id]]
+            --- (what is drawn on the panel clipped to the part shown, and
+            --- what stands out of it cut at the window's edges)
+            kept = lory.clipped[c]
+            c = lory.clip[c, b[0], shows[0], b[2], shows[1] - shows[0]]
+            if len[edges] eq 16
+                c = space.cut[c, edges]
+            if starts[id, 'x:']
+                c = _charts_drawn[c, key, b, shows, edges]
+            else
+                c = _picture_drawn[c, key, b]
+            if len[edges] eq 16
+                c = space.uncut[c]
+            c = lory.unclip[c, kept]
+    c
+
+--- the words a widget's charts keep (Kite's wall keeps each chart's words
+--- laid: `cell:<id>`, and a chart of candles' head, prices, clocks and
+--- note, `head:<id>` …) forgotten, so the next drawing lays them anew: a
+--- sweep's frame writes down what it draws, and words put back as kept
+--- are not written down
+fn words_forgotten[bx]
+    for id in bx.ids
+        if starts[id, 'x:']
+            for k in grid_held[slice[id, 2, len[id]]].k
+                for cell in k.cells
+                    for kind in ['cell', 'head', 'prices', 'clocks', 'said']
+                        remember['lory.words.from.`kind`:`cell.id`', lory.LaidFrom['']]
+    len[bx.ids]
+
+--- a widget's charts laid for another width than they stand in (`b`):
+--- what they need at the width they stand, drawn anew
+fn _charts_fit[key, b]
+    w = w_of[key]
+    s = said_of[w.mod_name]
+    if s.state ne 'ok'
+        return key
+    grids = _grids_at[key, w, s, b]
+    tall = 0.0
+    for one in grids
+        tall = one.h
+    sc = vr.theme[].scale
+    if abs[tall - b[3]] gt 2.0 and abs[w.wide - b[2] / sc] gt 0.5
+        w.wide = b[2] / sc
+        remember['drawn.w.`key`', w]
+        _touch_later[key]
+    key
+
+fn _charts_drawn[c, key, b, shows, edges]
+    w = w_of[key]
+    s = said_of[w.mod_name]
+    grids = _grids_at[key, w, s, b]
+    --- (a panel's pixel reads as a dp: the charts' words no smaller than
+    --- words may be)
+    wall.letters_least[vr.theme[].letters]
+    st = recall['drawn.wall', wall.fresh[]]
+    c = wall.asked[c, st, grids]
+    st = wall.noted[st]
+    st.given = _given_at[key, w.version, lory.time[c]]
+    x = lory.pointer_x[c]
+    y = lory.pointer_y[c]
+    there = lory.pointing[c] and x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+    c = wall.drawn[c, st, grids, there, shows, edges]
+    if there and wall.picked[].n gte 0
+        remember['drawn.wpick', Pick[key, wall.picked[].id, wall.picked[].at]]
+    remember['drawn.wall', st]
+    c
+
+fn _picture_drawn[c, key, b]
+    src = tree.nth[recall['drawn.wsrc.`key`', _no_words[]].list, 0]
+    p = pic_of[src]
+    if p.state eq 'ok'
+        return lory.image[c, p.n, b[0], b[1], b[2], b[3]]
+    c = lory.round_rect[c, b[0], b[1], b[2], b[3], 6.0, lory.Color[0.1333, 0.1686, 0.2078, 1.0]]
+    words = 'loading the picture…'
+    if p.state ne 'asked' and p.state ne ''
+        words = p.state
+    lory.text[c, b[0] + 10.0, b[1] + 24.0, words, 13.0, lory.Color[0.6118, 0.6392, 0.6863, 1.0]]
+
+--- the charts of the widgets laid (`bx`), each a target to press: named
+--- `chart <its title>`, its id `x:<key>:<i>`, its box where it was last
+--- drawn (for Lory Studio's sizes and the host's `drawn_press`)
+struct Target [name, id, box]
+
+fn chart_targets[bx]
+    out = slice[[Target['', '', [0.0, 0.0, 0.0, 0.0]]], 0, 0]
+    for id in bx.ids
+        if starts[id, 'x:']
+            key = slice[id, 2, len[id]]
+            held = grid_held[key]
+            for k in held.k
+                lay = wall.laid[k]
+                for i in range[len[k.cells]]
+                    cell = k.cells[i]
+                    title = cell.title
+                    if title eq ''
+                        title = _own_id[key, cell.id]
+                    out = push[out, Target['chart `title`', '`id`:`i`', wall.cell_box[k, lay, i]]]
+    out
+
+--- ---- the reader's hand on a widget's charts ----
+
+--- the bar a chart offered that the pointer was on as it was drawn: the
+--- widget's key, the chart's id (led by the key) and the bar's number
+struct Pick [key, id, at]
+
+fn _no_pick[]
+    Pick['', '', -1]
+
+--- a chart held by the trigger: the widget's key, the chart's id and
+--- kind, where the pointer was, and whether it has been dragged
+struct Hold [key, id, form, x, moved]
+
+fn _no_hold[]
+    Hold['', '', '', 0.0, false]
+
+--- the chart of a widget at a point of the page, as it was last drawn
+--- (its widget's key '' none)
+struct Hit [key, id, form]
+
+fn _hit_at[bx, x, y]
+    i = 0
+    for id in bx.ids
+        b = bx.boxes[i]
+        i = i + 1
+        if starts[id, 'x:']
+            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+                key = slice[id, 2, len[id]]
+                held = grid_held[key]
+                if len[held.k] gt 0
+                    at = wall.chart_at[held.k, x, y]
+                    if at.n gte 0
+                        return Hit[key, at.id, at.form]
+                return Hit[key, '', '']
+    Hit['', '', '']
+
+--- whether the pointer is on a widget's chart of candles (`bx`: the
+--- panels' widgets' boxes as last laid): a wheel or a thumbstick there is
+--- the chart's, not the panel's
+fn takes_wheel[c, bx]
+    if not lory.pointing[c] or len[bx.ids] eq 0
+        return false
+    _hit_at[bx, lory.pointer_x[c], lory.pointer_y[c]].form eq 'candles'
+
+--- the chart's id as the page named it (the widget's key led it)
+fn _own_id[key, id]
+    lead = '`key`/'
+    if starts[id, lead]
+        return slice[id, len[lead], len[id]]
+    id
+
+--- what the reader's hand did to a widget's charts this frame (`boxes`:
+--- the panels' boxes as last laid): a chart of candles dragged by the
+--- trigger or moved by the stick across (back in the day), shown nearer
+--- or farther by the stick along or a wheel; a press that did not drag,
+--- on a bar or a small chart that offers it, sent as the widget's `pick`
+--- (its words the chart's id and the bar's number, as the module sends
+--- them). Answers the lines for the host (`@send …`)
+fn handled[c, bx]
+    out = tree.no_texts[]
+    if len[bx.ids] eq 0
+        return out
+    boxes = bx
+    hold = recall['drawn.whold', _no_hold[]]
+    x = lory.pointer_x[c]
+    for ev in lory.events[c]
+        if ev.on eq 'down'
+            hit = _hit_at[boxes, ev.x, ev.y]
+            hold = _no_hold[]
+            if hit.key ne ''
+                hold = Hold[hit.key, hit.id, hit.form, ev.x, false]
+        if ev.on eq 'up' and hold.key ne ''
+            if not hold.moved
+                p = recall['drawn.wpick', _no_pick[]]
+                if p.key eq hold.key and p.id ne ''
+                    w = w_of[hold.key]
+                    h = handler_of[w, 'pick']
+                    if h ne ''
+                        said = encode[['`_own_id[p.key, p.id]` `p.at`']]
+                        out = push[out, '@send {"event": `encode[h]`, "value": `encode[said]`}']
+            hold = _no_hold[]
+    if hold.key ne '' and hold.form eq 'candles' and lory.pressed[c]
+        dx = x - hold.x
+        if hold.moved or abs[dx] gt 6.0
+            v = wall.viewed[hold.id, dx, 0.0]
+            hold.x = x
+            hold.moved = true
+    remember['drawn.whold', hold]
+    remember['drawn.wpick', _no_pick[]]
+    --- (the stick, and a wheel, over a chart of candles)
+    if lory.pointing[c]
+        hit = _hit_at[boxes, x, lory.pointer_y[c]]
+        if hit.form eq 'candles'
+            across = 0.0
+            along = 0.0
+            for name in ['left', 'right']
+                hd = xr.hand[c, name]
+                if hd.there and abs[hd.across] gt 0.2
+                    across = hd.across
+                if hd.there and abs[hd.along] gt 0.2
+                    along = hd.along
+            turn = along * 1300.0 * lory.dt[c]
+            for ev in lory.events[c]
+                if ev.on eq 'wheel'
+                    turn = turn + ev.dy
+            dx = 0.0 - across * 900.0 * lory.dt[c]
+            if turn ne 0.0 or dx ne 0.0
+                v = wall.viewed[hit.id, dx, turn]
+    out
+
+--- ---- tests ----
+
+fn _chart_props[]
+    spec = '{"min_w": 300, "max_cols": 2, "h": 200, "charts": [{"id": "pnl", "kind": "bars", "title": "P&L", "labels": ["a", "b"], "values": [1, -2], "pick": true}, {"id": "g-AA", "kind": "mini", "title": "AA", "day": "2026-11-06", "symbol": "AA", "span": 60, "base": 10, "from": 14400, "to": 34200, "head": 14500, "pick": true}]}'
+    encode[map[spec = spec]]
+
+fn _widget[mod_name, props]
+    o = tree.no_opts[]
+    o['props'] = props
+    d = tree.leaf['widget', mod_name, o]
+    d.evs = [tree.Ev['pick', 'grid_pick', '', false], tree.Ev['pin', 'pin_row', '', false]]
+    d.key = 41
+    d
+
+--- a widget whose drawn form is not known is asked for, and drawn as a
+--- box that names it until it is; a widget whose app names none says so
+test a_widgets_drawn_form_is_asked_for_and_named_until_it_comes[]
+    _laid[named['widget x', 'why']]
+    remember['drawn.wsaid.chart', _unsaid[]]
+    remember['drawn.wwant', _no_words[]]
+    d = _widget['chart', _chart_props[]]
+    n = widget_of[d, 700.0]
+    n.tag eq 'panel'
+    recall['drawn.wwant', _no_words[]].list eq ['chart']
+    remember['drawn.wsaid.orrery', Said['no drawn form', '', '', '', tree.no_texts[]]]
+    none = widget_of[_widget['orrery', '{}'], 700.0]
+    none.tag eq 'panel'
+    remember['drawn.wsaid.chart', Said['ok', 'kite.charts', '/app/bars', '/app/candles', tree.no_texts[]]]
+    remember['drawn.stand_now', no_stand[]]
+    got = widget_of[d, 700.0]
+    --- (the charts under the control that stands them out of the page)
+    got.tag eq 'column'
+    got.kids[0].kids[0].id eq 'so:41'
+    area = got.kids[1]
+    area.tag eq 'area'
+    area.id eq 'x:41'
+    --- (two charts of 300 across 700 CSS pixels drawn 1.45 dp to one: two
+    --- columns, a row, its height in CSS pixels)
+    abs[area.tall - 200.0 / 1.45] lt 0.01
+    w_of[41].props eq _chart_props[]
+    handler_of[w_of[41], 'pick'] eq 'grid_pick'
+    handler_of[w_of[41], 'none'] eq ''
+
+--- a widget's charts stood out leave a box in the page that names them
+--- and puts them back; their own panel's controls are its Move, what they
+--- are, its Put back and the charts laid as wide as it, which are bigger
+test a_widgets_charts_stood_out_leave_a_box_and_stand_on_a_panel[]
+    _laid[named['widget x', 'why']]
+    remember['drawn.wsaid.chart', Said['ok', 'kite.charts', '/app/bars', '/app/candles', tree.no_texts[]]]
+    remember['drawn.w.41', _no_w[]]
+    d = _widget['chart', _chart_props[]]
+    remember['drawn.stand_now', StandNow[[41], ['chart#0']]]
+    stood[41]
+    not stood[42]
+    left = widget_of[d, 700.0]
+    left.tag eq 'panel'
+    shown = gui.show_at[_frame[], left, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'pb:41' in shown.boxes
+    not ('x:41' in shown.boxes)
+    charts_called[d] eq 'P&L · AA'
+    named_of[d, 'pb:41'] eq 'put back P&L · AA'
+    named_of[d, 'so:41'] eq 'stand out P&L · AA'
+    own = stand_view[d, 900.0, 0]
+    laid = gui.show_at[_frame[], own, 0.0, 0.0, 900.0, gui.dark[], scale = 1.45]
+    'grab:stand0' in laid.boxes
+    'pb:41:s' in laid.boxes
+    'x:41' in laid.boxes
+    w_of[41].wide eq 900.0
+    --- (its charts laid at the panel's width, their height kept)
+    w_of[41].tall gt 0.0
+    remember['drawn.stand_now', no_stand[]]
+
+--- a widget's table is the tree's own table: its rows' presses and its
+--- actions send the widget's events with the row's key, and it is sorted
+--- and paged here
+test a_widgets_table_is_drawn_as_a_table_of_the_page[]
+    _laid[named['widget x', 'why']]
+    remember['drawn.wsaid.grid', Said['ok', 'lory.table', '', '', tree.no_texts[]]]
+    remember['drawn.worder.41', Order[-1, false, 0]]
+    spec = '{"key": "symbol", "actions": ["Pin"], "focus": "BB", "columns": [{"id": "symbol", "kind": "text"}, {"id": "price", "kind": "number", "places": 2}, {"id": "vol", "header": "volume", "kind": "number", "short": true}], "data": {"symbol": ["AA", "BB", "CC"], "price": [1.5, 22.25, 3], "vol": [1500, 2500000, 30]}}'
+    d = _widget['grid', encode[map[spec = spec]]]
+    draws_of[d] eq 'lory.table'
+    t = table_rows[d]
+    r = tree.rows_in[t]
+    t.key eq 41
+    r.cols eq ['symbol', 'price', 'volume']
+    r.cells eq [['AA', '1.50', '1K'], ['BB', '22.25', '2.50M'], ['CC', '3.00', '30']]
+    r.sends[0] eq ['grid_pick', '["AA"]', 'pin_row', '["AA"]']
+    r.click eq 'grid_pick'
+    r.actions eq ['Pin']
+    focus_row[41] eq 1
+    --- (sorted here by its prices, downward)
+    local_moved['41', '__sort', 'local:1']
+    order_of[41].by eq 1
+    order_of[41].desc
+    tree.rows_in[table_rows[d]].cells[0][0] eq 'BB'
+    local_moved['41', '__sort', 'local:1']
+    tree.rows_in[table_rows[d]].cells[0][0] eq 'AA'
+    not local_moved['41', '__sort', '["x"]']
+    touched_now[] eq ['41']
+    len[touched_now[]] eq 0
+
+--- a picture is asked for once, drawn as big as the view says (or as it
+--- is, once it has loaded), and no wider than its panel
+test a_picture_is_asked_for_and_sized[]
+    _laid[named['widget x', 'why']]
+    o = tree.no_opts[]
+    o['src'] = '/logo.png'
+    o['width'] = '200px'
+    d = tree.leaf['element', 'img', o]
+    d.key = 7
+    remember['drawn.pic./logo.png', Pic[0, 0.0, 0.0, '']]
+    remember['drawn.pwant', _no_words[]]
+    n = picture_of[d, 700.0]
+    n.id eq 'i:7'
+    n.wide eq 200.0
+    recall['drawn.pwant', _no_words[]].list eq ['/logo.png']
+    remember['drawn.pic./logo.png', Pic[1000, 400.0, 100.0, 'ok']]
+    picture_of[d, 700.0].tall eq 50.0
+    picture_of[d, 100.0].wide eq 100.0
+
+--- (controls laid, as a test does before it builds others: Crow types
+--- a painter held in a control by the laying that calls it)
+fn _laid[n]
+    gui.show_at[_frame[], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+
+fn _frame[]
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+
+--- a widget's words are edited in a field of many lines, its buttons
+--- under it, laid with a box each; its field's edit sends `change` with
+--- the words, a button its event with them
+test a_widgets_words_are_a_field_and_its_buttons[]
+    remember['drawn.wsaid.editor', Said['ok', 'lory.text', '', '', ['Save', 'save', 'Run', 'run']]]
+    remember['drawn.wtext.43', Words[tree.no_texts[]]]
+    o = tree.no_opts[]
+    o['props'] = encode[map[text = 'fn main[]', mode = 'cell']]
+    d = tree.leaf['widget', 'editor', o]
+    d.evs = [tree.Ev['change', 'edited', '', false], tree.Ev['save', 'saved', '', false]]
+    d.key = 43
+    n = widget_of[d, 700.0]
+    shown = gui.show_at[_frame[], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'f:43' in shown.boxes
+    'p:43:0' in shown.boxes
+    'p:43:1' in shown.boxes
+    sent = widget_sent[d, 'f', 'edit', 'fn main[]\n    1', -1]
+    sent[0].event eq 'edited'
+    sent[0].value eq encode[['fn main[]\n    1']]
+    saved = widget_sent[d, 'p', 'press', '', 0]
+    saved[0].event eq 'saved'
+    saved[0].value eq encode[['fn main[]\n    1']]
+    --- (Run names `run`, which the widget does not handle: nothing sent)
+    len[widget_sent[d, 'p', 'press', '', 1]] eq 0
+    named_of[d, 'p:43:1'] eq 'Run'
+    --- (a box that names a widget is laid as any control is)
+    gui.show_at[_frame[], named['widget x', 'why'], 0.0, 0.0, 700.0, gui.dark[], scale = 1.45].canvas.verts ne []

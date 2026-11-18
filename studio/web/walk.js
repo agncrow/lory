@@ -17,6 +17,8 @@
 //                                                    the one of that name nearest where the head faces
 //     {"do": "look", "on": "Catalog"},               the head turned to face it (or "at": a point)
 //     {"do": "drag", "through": [0.3, 0.5], "to": {"through": [0.6, 0.5]}, "frames": 24},
+//                                                    (with "grip": true the grip is held, not the trigger;
+//                                                    "stick": y pushes the stick halfway along)
 //     {"do": "squeeze"}, {"do": "stick", "y": 1, "frames": 12}, {"do": "button", "which": "a"},
 //     {"do": "check", "js": "…", "says": "what should be so"},
 //     {"do": "shot", "name": "first"},               an eye's picture, held to the one kept
@@ -60,7 +62,8 @@
   // counted small too where its panel is seen too far from square on
   // (`askew`: its reader more than 53 degrees off its face).
   function sized(things, head) {
-    return (things || []).map((t) => {
+    // (a thing `hidden` is laid but scrolled out of view: nothing to size)
+    return (things || []).filter((t) => !t.hidden).map((t) => {
       const [a, b, c, d] = t.quad;
       const centre = mid(mid(a, b), mid(c, d)), way = off(head, centre), far = Math.hypot(way[0], way[1], way[2]);
       const left = mid(a, d), right = mid(b, c), top = mid(a, b), foot = mid(d, c);
@@ -149,7 +152,7 @@
       if (typeof win.lory_targets !== 'function') throw new Error('the page names nothing to find by name (it has no `lory_targets()`)');
       const m = sim.pose().head, head = [m[12], m[13], m[14]], ahead = [-m[8], -m[9], -m[10]];
       const middle = (q) => mid(mid(q[0], q[1]), mid(q[2], q[3]));
-      const all = (win.lory_targets() || []).filter((t) => (t.kind === 'text' ? 'text' : 'target') === (s.kind || 'target') && (t.name === s.on || (s.loose && String(t.name).indexOf(s.on) >= 0)));
+      const all = (win.lory_targets() || []).filter((t) => !t.hidden && (t.kind === 'text' ? 'text' : 'target') === (s.kind || 'target') && (t.name === s.on || (s.loose && String(t.name).indexOf(s.on) >= 0)));
       if (!all.length) throw new Error('nothing named `' + s.on + '` is on show');
       all.sort((a, b) => angle(off(head, middle(a.quad)), ahead) - angle(off(head, middle(b.quad)), ahead));
       return middle(all[Math.min(s.nth || 0, all.length - 1)].quad);
@@ -192,6 +195,17 @@
       async hand(s) { sim.hand(s.hand || 'right', pick(s, ['x', 'y', 'z', 'turn', 'nod', 'shown'])); await pump(frames_of(s, 1), 0); },
       async aim(s) { aimed(s); await pump(frames_of(s, 2), 0); },
       async press(s) {
+        // (a thing the page names but has scrolled out of view, `hidden`:
+        // brought into it first, as `drawn_press` does)
+        if (s.on && typeof win.drawn_reveal === 'function' && typeof win.lory_targets === 'function') {
+          const like = (t) => t.name === s.on || (s.loose && String(t.name).indexOf(s.on) >= 0);
+          const listed = win.lory_targets() || [];
+          if (!listed.some((t) => !t.hidden && like(t)) && listed.some((t) => t.hidden && like(t))) {
+            win.drawn_reveal(listed.find((t) => t.hidden && like(t)).id);
+            for (let i = 0; i < 30 && !(win.lory_targets() || []).some((t) => !t.hidden && like(t)); i++) await pump(1, 2);
+            await pump(2, 0);
+          }
+        }
         const hand = aimed(s);
         await pump(2, 0);
         sim.press(hand, true);
@@ -203,16 +217,18 @@
       async up(s) { const hand = aimed(s); await pump(1, 0); sim.press(hand, false); await pump(frames_of(s, 2), 2); },
       async drag(s) {
         const hand = aimed(s), n = Math.max(2, frames_of(s, 24)), to = s.to || {};
+        const hold = (down) => (s.grip ? sim.squeeze(hand, down) : sim.press(hand, down));
         await pump(2, 0);
-        sim.press(hand, true);
+        hold(true);
         await pump(2, 0);
         for (let i = 1; i <= n; i++) {
           const k = i / n;
           if (s.through && to.through) sim.aim_through(hand, s.eye || 'left', s.through[0] + (to.through[0] - s.through[0]) * k, s.through[1] + (to.through[1] - s.through[1]) * k);
           else if (s.at && to.at) sim.aim_at(hand, [0, 1, 2].map((j) => s.at[j] + (to.at[j] - s.at[j]) * k));
+          if (s.stick !== undefined) sim.stick(hand, 0, i <= n / 2 ? s.stick : 0);
           await pump(1, 0);
         }
-        sim.press(hand, false);
+        hold(false);
         await pump(2, 2);
       },
       async squeeze(s) {

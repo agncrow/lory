@@ -6,7 +6,8 @@
                                            page's "real headset" panel speaks to
     python3 studio.py walk WALK.json       a walk taken in a headless browser's made-up headset: its
                                            steps told, its pictures held to the ones kept beside it
-                                           (WALK.shots/), `--update` to keep the new ones instead
+                                           (WALK.shots/), `--update` to keep the new ones instead,
+                                           `--throttle 4` its CPU slowed four times (a headset's)
     python3 studio.py profile WALK.json    where a frame's time goes once the walk is taken: by kind
                                            (memory, JSON, Crow's runtime, the program) and by function
     python3 studio.py device state         the headset on the cable: what it is, what it shows
@@ -372,7 +373,7 @@ def local(origin):
     return u.scheme in ('http', 'https') and u.hostname in ('localhost', '127.0.0.1', '[::1]', '::1')
 
 
-def handler(build, headset):
+def handler(build, headset, spec=()):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = 'LoryStudio'
         protocol_version = 'HTTP/1.1'
@@ -438,6 +439,50 @@ def handler(build, headset):
                 return self.send(500, str(e))
             self.send(200, json.dumps(out), 'application/json')
 
+        # (applications' designs: the YAML files of the folders `serve
+        # --spec` named, read and written by the Studio's Design page)
+        def spec(self, path, query, body):
+            if not self.allowed():
+                return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
+            if not spec:
+                return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application)')
+            def inside(at, name):
+                try:
+                    root = os.path.realpath(spec[int(at)])
+                except (ValueError, IndexError):
+                    raise Refused('there is no design folder ' + str(at))
+                full = os.path.realpath(os.path.join(root, name))
+                if not full.startswith(root + os.sep) or not full.endswith('.yaml'):
+                    raise Refused('a design\'s file is a .yaml inside ' + root)
+                return root, full
+            try:
+                if path == '/spec/list':
+                    out = {'folders': []}
+                    for one in spec:
+                        names = []
+                        for root, dirs, files in os.walk(one):
+                            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+                            names += [os.path.relpath(os.path.join(root, f), one) for f in sorted(files) if f.endswith('.yaml')]
+                        out['folders'].append({'folder': one, 'files': names})
+                elif path == '/spec/read':
+                    return self.send(200, read(inside(query.get('at', ['0'])[0], query.get('name', [''])[0])[1]))
+                elif self.command != 'POST':
+                    return self.send(405, 'that is asked with POST')
+                elif path == '/spec/write':
+                    root, full = inside(body.get('at', 0), str(body.get('name', '')))
+                    os.makedirs(os.path.dirname(full), exist_ok=True)
+                    with open(full + '.part', 'w', encoding='utf-8') as f:
+                        f.write(str(body.get('text', '')))
+                    os.replace(full + '.part', full)
+                    out = {'written': os.path.relpath(full, root)}
+                else:
+                    return self.send(404, 'the helper has no ' + path)
+            except Refused as e:
+                return self.send(409, str(e))
+            except (OSError, ValueError) as e:
+                return self.send(500, str(e))
+            self.send(200, json.dumps(out), 'application/json')
+
         def file(self, path):
             if path == '/studio':
                 return self.send(301, '', more={'Location': '/studio/'})
@@ -459,6 +504,8 @@ def handler(build, headset):
             u = urllib.parse.urlparse(self.path)
             if u.path.startswith('/device/'):
                 return self.device(u.path, urllib.parse.parse_qs(u.query), {})
+            if u.path.startswith('/spec/'):
+                return self.spec(u.path, urllib.parse.parse_qs(u.query), {})
             self.file(u.path)
 
         do_HEAD = do_GET
@@ -467,23 +514,24 @@ def handler(build, headset):
             u = urllib.parse.urlparse(self.path)
             n = int(self.headers.get('Content-Length') or 0)
             raw = self.rfile.read(n) if n else b''
-            if not u.path.startswith('/device/'):
+            if not (u.path.startswith('/device/') or u.path.startswith('/spec/')):
                 return self.send(404, 'nothing takes a POST at ' + u.path)
             try:
                 body = json.loads(raw.decode('utf-8')) if raw else {}
             except ValueError:
                 return self.send(400, 'the body is not JSON')
-            self.device(u.path, urllib.parse.parse_qs(u.query), body if isinstance(body, dict) else {})
+            ask = self.spec if u.path.startswith('/spec/') else self.device
+            ask(u.path, urllib.parse.parse_qs(u.query), body if isinstance(body, dict) else {})
 
     return Handler
 
 
-def serving(build, port, headset):
+def serving(build, port, headset, spec=()):
     class Server(http.server.ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
     try:
-        return Server(('127.0.0.1', port), handler(build, headset))
+        return Server(('127.0.0.1', port), handler(build, headset, spec))
     except OSError as e:
         raise Refused('port %d cannot be listened on: %s' % (port, e))
 
@@ -492,8 +540,14 @@ def serve(args):
     build = os.path.abspath(args.build) if args.build else ''
     if build and not os.path.isdir(build):
         raise Refused('there is no folder ' + build)
-    server = serving(build, args.port, Headset())
+    spec = [os.path.abspath(one) for one in args.spec or []]
+    for one in spec:
+        if not os.path.isdir(one):
+            raise Refused('there is no folder ' + one)
+    server = serving(build, args.port, Headset(), spec)
     print('Lory Studio: http://localhost:%d/studio/%s' % (args.port, '?at=/index.html' if build else ''))
+    if spec:
+        print('  the design%s in %s: http://localhost:%d/studio/design.html' % ('s' if len(spec) > 1 else '', ', '.join(spec), args.port))
     print('  ' + ('the build %s at /' % build if build else 'no build beside it: open the Studio a site serves (its /studio/), and this is its helper'))
     print('  the helper speaks to a headset on the cable, where there is one (Ctrl-C ends it)')
     try:
@@ -545,8 +599,12 @@ class Walked:
             self.tab.ask('Page.enable')
             self.tab.ask('Runtime.enable')
             self.tab.ask('Page.addScriptToEvaluateOnNewDocument', {'source': read(os.path.join(WEB, 'headset.js')) + '\n' + read(os.path.join(WEB, 'walk.js')) + '\nLoryHeadset.simulate();'})
+            # (a slower machine's frames on this one: a headset's CPU is
+            # several times slower than a desk's)
+            if getattr(args, 'throttle', 1.0) and args.throttle > 1.0:
+                self.tab.ask('Emulation.setCPUThrottlingRate', {'rate': args.throttle})
             self.tab.ask('Page.navigate', {'url': at})
-            till = time.time() + 30
+            till = time.time() + 30 * max(1.0, getattr(args, 'throttle', 1.0) or 1.0)
             while self.tab.evaluate('document.readyState') != 'complete':
                 if time.time() > till:
                     raise Refused('the page did not finish loading: ' + at)
@@ -785,7 +843,8 @@ def profile(args):
         told_steps(got, page.w)
         if not page.tab.evaluate('!!(LoryHeadset.now && LoryHeadset.now.inside)'):
             raise Refused('the walk did not end in the headset: a profile is of its frames (no `leave` at the walk\'s end)')
-        cost, spent = profiled(page.tab, '(() => { const s = LoryHeadset.now; s.state.cost.length = 0; for (let i = 0; i < %d; i++) s.pump(); return s.cost(); })()' % args.frames)
+        each = (args.each + ';') if args.each else ''
+        cost, spent = profiled(page.tab, '(() => { const s = LoryHeadset.now; s.state.cost.length = 0; for (let i = 0; i < %d; i++) { %s s.pump(); } return s.cost(); })()' % (args.frames, each))
     finally:
         page.close()
     print('%d frames profiled where the walk ended: a frame costs %s ms here (95 in 100 under %s)' % (args.frames, cost.get('median'), cost.get('p95')))
@@ -863,6 +922,7 @@ def main():
     s = sub.add_parser('serve', help='the Studio\'s page, a build beside it, and the helper')
     s.add_argument('build', nargs='?', default='', help='a web build\'s folder (crow build --target web …) served at /')
     s.add_argument('--port', type=int, default=PORT)
+    s.add_argument('--spec', action='append', help='an application\'s design folder (app.yaml, pages/, flows/), for the Design page; said again for each application, a host and the apps shown in it')
     w = sub.add_parser('walk', help='a walk taken in a headless browser')
     w.add_argument('walk', help='the walk, a JSON file')
     w.add_argument('--at', default='', help='the page to walk, in place of the walk\'s own')
@@ -871,6 +931,7 @@ def main():
     w.add_argument('--show', action='store_true', help='a browser window, not a headless one')
     w.add_argument('--json', action='store_true', help='the whole result as JSON')
     w.add_argument('--most', type=int, default=600, help='seconds the walk may take')
+    w.add_argument('--throttle', type=float, default=1.0, help='the page\'s CPU slowed this many times (Chrome\'s own throttling: a Quest 3 is about 4 to 6 times slower than a desk)')
     d = sub.add_parser('device', help='the headset on the cable')
     d.add_argument('what', choices=['state', 'open', 'shot', 'eval', 'record', 'take', 'cost', 'profile', 'awake', 'rest', 'serve'])
     d.add_argument('rest', nargs='*')
@@ -886,6 +947,8 @@ def main():
     f.add_argument('--top', type=int, default=24, help='how many functions are named')
     f.add_argument('--show', action='store_true', help='a browser window, not a headless one')
     f.add_argument('--most', type=int, default=600, help='seconds the walk may take')
+    f.add_argument('--throttle', type=float, default=1.0, help='the page\'s CPU slowed this many times, as for `walk`')
+    f.add_argument('--each', default='', help='JavaScript run before each frame profiled (what each frame is to take in)')
     args = p.parse_args()
     try:
         if args.command == 'device' and args.what in ('open', 'shot', 'eval', 'take') and not args.rest:

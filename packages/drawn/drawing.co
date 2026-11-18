@@ -1,0 +1,1338 @@
+--- The page's tree (`tree.D`) as Lory's controls (`lory.gui`), in the vr
+--- theme (`vr.Theme`): what each node of a Crow view is drawn as in a
+--- headset, and what each control sends back to the page's server when
+--- it is used — the page's own events, as the HTML page sends them.
+---
+--- A control's gui id says what it is and which node it is: `what:key`,
+--- the node's key (`tree.D.key`: `p:41` the element of key 41, pressed).
+--- So nothing is kept beside the controls: an event's id leads back to the
+--- node (`tree.path_to`), and the node holds what it sends (`sends`). A
+--- key stays while its node does, whatever a value changes in it or is
+--- spliced in before it, so a field keeps its focus and its caret through
+--- a tick, and what was laid of a part is kept by its name.
+---
+---   p    an element pressed: its click (or `__ask`, a click that asks
+---        first), else a button of a form submitting the form
+---   g    a link: the page it names (`href`)
+---   f    a field: `__field:<bind>` as it is typed; Enter submits its form
+---        (a field of a date or a time is Lory's picker, `picker_of`: its
+---        calendar or its list of times under it, `__field:<bind>` sent
+---        when a day or a time is chosen, written as an HTML input writes it)
+---   s    a select: `__select:<bind>`
+---   t    a checkbox or a toggle: `__field:<bind>`, "true" or "false"
+---   c    radio buttons or tabs: `__field:<bind>`, the choice
+---   r    a slider: `__field:<bind>`, its number
+---   w    a table's rows: the row chosen (its actions shown) and its click
+---   a    a table's action, for the chosen row (`a:key:k`)
+---   o    a table's sorted header (`o:key:k`)
+---   n    a table's pager (`n:key:0` the page before, `n:key:1` after)
+---   k    a table's columns shown (`k:key:0` the ones before, `:1` after)
+---   d    a disclosure (`details`, `dropdown`)
+use lory
+use lory.gui
+use lory.icons
+use lory.calendar
+use lory.pickers
+use tree
+use vr
+use widgets
+
+--- what drawing a tree needs besides the tree: the theme, the CSS pixels
+--- across the panel it is drawn on (for a table's columns), the current
+--- page's path (its link is shown chosen), and where the tree last changed
+--- (`tree.Marks`: each element, table and chart is kept by gui as it was
+--- laid while it has not, `gui.kept_as`; none where `gen` is 0)
+struct Ctx [th, wide, path, marks]
+
+--- a context of no kept parts
+fn ctx[th, wide, path]
+    Ctx[th, wide, path, tree.no_marks[]]
+
+--- a send: the event, its value as the page sends it ('' none: `given`),
+--- and for a form's submit, that it is one
+struct Send [event, value, given, form]
+
+fn no_sends[]
+    slice[[Send['', '', false, false]], 0, 0]
+
+fn _no_nodes[]
+    slice[[gui.label['']], 0, 0]
+
+fn key_of[path]
+    parts = no_texts_of[]
+    for i in path
+        parts = push[parts, '`i`']
+    join[parts, '.']
+
+fn no_texts_of[]
+    slice[[''], 0, 0]
+
+--- the path a key names (`0.3.1`; '' the root)
+fn path_of[key]
+    out = slice[[0], 0, 0]
+    if key eq ''
+        return out
+    for part in split[key, '.']
+        out = push[out, whole_of[part, 0]]
+    out
+
+--- a number written as text, `otherwise` where it is not one
+fn number_of[t, otherwise]
+    v = float[t]
+    if not v.ok
+        return otherwise
+    0.0 + v
+
+fn whole_of[t, otherwise]
+    v = int[t]
+    if not v.ok
+        return otherwise
+    0 + v
+
+--- ---- kinds ----
+
+fn _inline[t]
+    t eq 'span' or t eq 'strong' or t eq 'b' or t eq 'em' or t eq 'i' or t eq 'small' or t eq 'code' or t eq 'label' or t eq 'kbd' or t eq 'mark' or t eq 'abbr' or t eq 'time'
+
+fn _wordy[t]
+    t eq 'p' or t eq 'h1' or t eq 'h2' or t eq 'h3' or t eq 'h4' or t eq 'h5' or t eq 'h6' or t eq 'li' or t eq 'pre' or t eq 'blockquote' or t eq 'figcaption' or t eq 'legend' or t eq 'summary' or t eq 'td' or t eq 'th' or t eq 'caption' or _inline[t]
+
+--- the containers drawn as a column of their children
+fn _columnar[t]
+    t eq 'stack' or t eq 'div' or t eq 'section' or t eq 'main' or t eq 'header' or t eq 'footer' or t eq 'nav' or t eq 'aside' or t eq 'article' or t eq 'ul' or t eq 'ol' or t eq 'form' or t eq 'fieldset' or t eq 'table' or t eq 'thead' or t eq 'tbody' or t eq 'tfoot' or t eq 'figure' or t eq 'dl' or t eq 'dd' or t eq 'dt' or t eq 'menu' or t eq 'hgroup' or t eq 'search' or t eq 'overlay' or t eq 'modal' or t eq 'drawer' or t eq 'toast'
+
+fn _flag[d, name]
+    v = tree.opt[d, name, '']
+    v eq 'true'
+
+--- whether the node stands raised over the page, on a panel of its own:
+--- a modal or a drawer open, or a dialog (the runtime's question is one)
+fn raised[d]
+    if d.node ne 'element'
+        return false
+    if (d.tag eq 'modal' or d.tag eq 'drawer') and _flag[d, 'open']
+        return true
+    tree.opt[d, 'role', ''] eq 'dialog'
+
+--- whether the node is a notice: a toast open, or a status (the
+--- runtime's notice is one), drawn on the bar
+fn notice[d]
+    if d.node ne 'element'
+        return false
+    if d.tag eq 'toast' and _flag[d, 'open']
+        return true
+    tree.opt[d, 'role', ''] eq 'status'
+
+--- whether the node is not drawn where it stands: hidden, a layer that is
+--- not open, or one that stands elsewhere (raised, a notice)
+fn _elsewhere[d]
+    if d.node ne 'element'
+        return false
+    if _flag[d, 'hidden']
+        return true
+    if (d.tag eq 'modal' or d.tag eq 'drawer' or d.tag eq 'toast') and not _flag[d, 'open']
+        return true
+    raised[d] or notice[d]
+
+--- whether the node is drawn nowhere: hidden, a layer that is not open,
+--- or what a closed disclosure holds (its summary aside)
+fn hidden_here[d]
+    if d.node ne 'element'
+        return false
+    if _flag[d, 'hidden']
+        return true
+    (d.tag eq 'modal' or d.tag eq 'drawer' or d.tag eq 'toast') and not _flag[d, 'open']
+
+--- the paths of what is raised and of the notices, in the tree's order
+--- (each as its key: the path's indices joined by dots)
+fn raised_paths[root]
+    _found[root, slice[[0], 0, 0], no_texts_of[], true]
+
+fn notice_paths[root]
+    _found[root, slice[[0], 0, 0], no_texts_of[], false]
+
+fn _found[d, path, out, up]
+    if up and raised[d]
+        return push[out, key_of[path]]
+    if not up and notice[d]
+        return push[out, key_of[path]]
+    if d.node ne 'element' or _flag[d, 'hidden']
+        return out
+    i = 0
+    for k in d.kids
+        out = _found[k, push[path, i], out, up]
+        i = i + 1
+    out
+
+--- ---- words ----
+
+--- the words a node shows, joined (a button's, a link's, a heading's)
+fn words_in[d]
+    trim[join[tree.words_of[d], ' ']]
+
+--- the text a markup node shows: its tags taken away, its entities read
+fn markup_words[html]
+    out = no_texts_of[]
+    i = 0
+    for part in split[html, '<']
+        if i eq 0
+            out = push[out, part]
+        else
+            bits = split[part, '>']
+            if len[bits] gt 1
+                out = push[out, join[slice[bits, 1, len[bits]], '>']]
+        i = i + 1
+    t = join[out, ' ']
+    t = replace[replace[replace[replace[replace[t, '&lt;', '<'], '&gt;', '>'], '&quot;', '"'], '&#39;', '\''], '&amp;', '&']
+    trim[join[split_spaces[t], ' ']]
+
+fn split_spaces[t]
+    out = no_texts_of[]
+    for w in split[replace[replace[t, '\n', ' '], '\t', ' '], ' ']
+        if w ne ''
+            out = push[out, w]
+    out
+
+--- ---- what a control sends ----
+
+--- the event an element sends for a click, as the page sends it: a click
+--- that asks first sends `__ask` with its question
+fn click_of[d]
+    for e in d.evs
+        if e.on eq 'click'
+            if d.ask ne ''
+                return [Send['__ask', d.ask, true, false]]
+            return [Send[e.handler, e.value, e.given, false]]
+    no_sends[]
+
+--- what a form at that element sends when it is submitted ([] where the
+--- element is not a form that submits)
+fn submit_of[d]
+    for e in d.evs
+        if e.on eq 'submit'
+            return [Send[e.handler, '{}', true, true]]
+    no_sends[]
+
+--- the nearest form over the node at `path` that submits, and what it sends
+fn form_over[root, path]
+    found = no_sends[]
+    d = root
+    got = submit_of[d]
+    if len[got] gt 0
+        found = got
+    for i in path
+        if i lt len[d.kids]
+            d = d.kids[i]
+            got = submit_of[d]
+            if len[got] gt 0
+                found = got
+    found
+
+--- ---- the tree as controls ----
+
+--- the node as Lory's controls (`above`: the latest version a node over
+--- it was made anew at, `tree.made_of`, which its kept parts are kept by)
+fn node_of[x, d, above]
+    k = d.node
+    if k eq 'text'
+        return gui.text[tree.opt[d, 'text', ''], 15.0, 'ink']
+    if k eq 'element'
+        return _kept[x, d, above, _element_of[x, d, above], len[d.kids] gt 0]
+    if k eq 'control'
+        return _control_of[x, d, above]
+    if k eq 'rows'
+        return _kept[x, d, above, rows_of[x, d, above], true]
+    if k eq 'chart'
+        return _kept[x, d, above, _chart_of[x, d, above], true]
+    if k eq 'markup'
+        return gui.text[markup_words[tree.opt[d, 'html', '']], 15.0, 'ink']
+    if k eq 'failed'
+        return gui.text[tree.opt[d, 'text', ''], 15.0, 'danger']
+    --- (a widget: what its module's `.drawn.json` says it is drawn as,
+    --- `widgets.co`; a table of it drawn as the tree's tables are)
+    if k eq 'widget'
+        if widgets.draws_of[d] eq 'lory.table'
+            return _kept[x, d, above, rows_of[x, widgets.table_rows[d], above], true]
+        return widgets.widget_of[d, x.wide]
+    placeholder['`d.tag`', 'a node this renderer does not know']
+
+--- what an element, a table or a chart is drawn as, kept by gui as it
+--- was laid until the tree changes there or the reader does something to
+--- it (its name the node's key, what it is made from where the tree last
+--- changed there and how wide its panel is)
+fn _kept[x, d, above, n, worth]
+    if x.marks.gen eq 0 or not worth or d.key eq 0
+        return n
+    gui.kept_as[n, 'k:`d.key`', '`tree.stamp[x.marks, d.key, above]`|`x.wide`|`x.path`']
+
+--- what a node's children are drawn by: the latest version it or a node
+--- over it was made anew at
+fn _under[x, d, above]
+    max[above, tree.made_of[x.marks, d.key]]
+
+--- a node drawn as what it is, named: a box with its kind and a word on it
+fn placeholder[kind, why]
+    gui.panel[[gui.text[kind, 15.0, 'warning'], gui.note[why]], gap = 4.0, pad = 10.0]
+
+--- the children of an element, each as controls (what stands elsewhere
+--- left out)
+fn kids_of[x, d, above]
+    out = _no_nodes[]
+    under = _under[x, d, above]
+    for k in d.kids
+        if not _elsewhere[k]
+            out = push[out, node_of[x, k, under]]
+    out
+
+--- whether every child of the element is words (text, or a wordy
+--- element of words alone)
+fn _all_words[d]
+    for k in d.kids
+        if k.node eq 'element'
+            if not (_inline[k.tag] and _all_words[k]) or len[k.evs] gt 0 or tree.opt[k, 'href', ''] ne ''
+                return false
+        else
+            if k.node ne 'text' and k.node ne 'markup'
+                return false
+    true
+
+fn _words_tone[x, d, words]
+    size = vr.size_of[x.th, tree.opt[d, 'size', 'm']]
+    if not ('size' in d.opts)
+        size = 15.0
+    t = d.tag
+    if t eq 'h1'
+        size = 28.0
+    if t eq 'h2'
+        size = 22.0
+    if t eq 'h3'
+        size = 18.0
+    if t eq 'small'
+        size = 13.0
+    tone = vr.tone_of[tree.opt[d, 'color', 'text']]
+    gui.text[words, size, tone]
+
+fn _all_words_of[d]
+    out = no_texts_of[]
+    for k in d.kids
+        if k.node eq 'text'
+            out = push[out, tree.opt[k, 'text', '']]
+        if k.node eq 'markup'
+            out = push[out, markup_words[tree.opt[k, 'html', '']]]
+        if k.node eq 'element'
+            out = push[out, join[_all_words_of[k], '']]
+    out
+
+--- ---- a table written by hand ----
+
+--- the lines (`tr`) of a table written cell by cell (`table[thead[tr[th…]],
+--- tbody[tr[td…]…]]`), through its head, its body and what a loop made
+fn table_lines[d, out]
+    for k in d.kids
+        if k.node eq 'element' and not _elsewhere[k]
+            if k.tag eq 'tr'
+                out = push[out, k]
+            else
+                if k.tag eq 'thead' or k.tag eq 'tbody' or k.tag eq 'tfoot' or k.tag eq 'div'
+                    out = table_lines[k, out]
+    out
+
+--- a line's cells (`th`, `td`), through what a loop made
+fn line_cells[d, out]
+    for k in d.kids
+        if k.node eq 'element' and not _elsewhere[k]
+            if k.tag eq 'th' or k.tag eq 'td'
+                out = push[out, k]
+            else
+                if k.tag eq 'div'
+                    out = line_cells[k, out]
+    out
+
+--- whether a cell holds words alone, however deep: nothing pressed, no
+--- link, no control, nothing drawn by a program
+fn _plain[d]
+    for k in d.kids
+        if k.node eq 'element'
+            if len[k.evs] gt 0 or tree.opt[k, 'href', ''] ne '' or k.tag eq 'button' or k.tag eq 'a' or not _plain[k]
+                return false
+        else
+            if k.node ne 'text' and k.node ne 'markup'
+                return false
+    true
+
+--- whether every cell of the table's lines holds words alone
+fn plain_table[lines]
+    for l in lines
+        for c in line_cells[l, slice[[l], 0, 0]]
+            if not _plain[c]
+                return false
+    true
+
+--- a hand-written table's words: its lines, each its cells' words (its
+--- heading's line among them, the first where its cells are `th`)
+fn table_words[d]
+    out = slice[[no_texts_of[]], 0, 0]
+    for l in table_lines[d, slice[[d], 0, 0]]
+        line = no_texts_of[]
+        for c in line_cells[l, slice[[l], 0, 0]]
+            line = push[line, trim[join[_all_words_of[c], ' ']]]
+        out = push[out, line]
+    out
+
+--- whether a line is a heading's: its first cell a `th`
+fn _heads[l]
+    for c in line_cells[l, slice[[l], 0, 0]]
+        return c.tag eq 'th'
+    false
+
+--- what is pressed in a node, outermost first: a button, a link, an
+--- element with a click
+fn _pressed_in[d, out]
+    for k in d.kids
+        if k.node eq 'element' and not _elsewhere[k]
+            if len[k.evs] gt 0 or tree.opt[k, 'href', ''] ne '' or k.tag eq 'button' or k.tag eq 'a'
+                out = push[out, k]
+            else
+                out = _pressed_in[k, out]
+    out
+
+--- whether the node is a table written by hand
+fn hand_table[d]
+    d.node eq 'element' and d.tag eq 'table'
+
+--- a hand-written table as a table's rows: its heading's line its columns,
+--- every other line a row of its cells' words
+fn hand_rows[d]
+    lines = table_lines[d, slice[[d], 0, 0]]
+    words = table_words[d]
+    many = 1
+    for w in words
+        many = max[many, len[w]]
+    header = no_texts_of[]
+    from = 0
+    if len[lines] gt 0 and _heads[lines[0]]
+        header = words[0]
+        from = 1
+    while len[header] lt many
+        header = push[header, '']
+    rows = slice[[no_texts_of[]], 0, 0]
+    i = from
+    while i lt len[words]
+        line = words[i]
+        while len[line] lt many
+            line = push[line, '']
+        rows = push[rows, line]
+        i = i + 1
+    flags = tree.no_flags[]
+    for _h in header
+        flags = push[flags, false]
+    r = tree.empty_rows[]
+    r.cols = header
+    r.numeric = flags
+    r.cells = rows
+    r.total = len[rows]
+    --- (no column is the one sorted by: a column without a name is not)
+    r.sort_by = '\n'
+    r
+
+--- a table's rows: a data table's own, a hand-written table's read of it
+fn rows_for[d]
+    if hand_table[d]
+        return hand_rows[d]
+    tree.rows_in[d]
+
+--- a hand-written table drawn: Lory's table of its cells' words (its
+--- columns in line and windowed where they do not fit, a row chosen by a
+--- press, as a data table's), then what its heading holds to press (its
+--- sorts), then what the chosen row holds to press (a link, a button),
+--- each drawn as its own view draws it
+fn _hand_table[x, d, above]
+    lines = table_lines[d, slice[[d], 0, 0]]
+    if len[lines] eq 0
+        return gui.column[kids_of[x, d, above], gap = _gap[x, d, 10.0]]
+    under = _under[x, d, above]
+    parts = [rows_of[x, d, above]]
+    from = 0
+    if _heads[lines[0]]
+        from = 1
+        heads = _no_nodes[]
+        for k in _pressed_in[lines[0], slice[[d], 0, 0]]
+            heads = push[heads, node_of[x, k, under]]
+        if len[heads] gt 0
+            parts = push[parts, gui.row[concat[[gui.note['Sort by']], heads], gap = 8.0, align = 'center', wrap = true]]
+    t = tab_of['`d.key`']
+    at = from + t.chosen
+    if t.chosen gte 0 and at lt len[lines]
+        acts = _no_nodes[]
+        for k in _pressed_in[lines[at], slice[[d], 0, 0]]
+            acts = push[acts, node_of[x, k, under]]
+        if len[acts] gt 0
+            parts = push[parts, gui.row[concat[[gui.note['Row `t.chosen + 1`:']], acts], gap = 8.0, align = 'center', wrap = true]]
+    gui.column[parts, gap = 8.0]
+
+--- an element as controls: its kind's form, then the options any element
+--- takes (a width, disabled, a tip)
+fn _element_of[x, d, above]
+    n = _element_form[x, d, above]
+    w = tree.opt[d, 'width', '']
+    if ends[w, 'px']
+        px = number_of[slice[w, 0, len[w] - 2], 0.0]
+        if px gt 0.0
+            n = gui.sized[n, px]
+    --- (what fills its row: given the room the row's line has left)
+    if _flag[d, 'fill']
+        n = gui.filling[n]
+    if _flag[d, 'disabled']
+        n = gui.disabled[n]
+    tip = tree.opt[d, 'tip', '']
+    if tip ne '' and n.id ne ''
+        n = gui.tip[n, tip]
+    n
+
+fn _gap[x, d, otherwise]
+    vr.space_of[x.th, tree.opt[d, 'gap', ''], otherwise]
+
+fn _element_form[x, d, above]
+    t = d.tag
+    key = '`d.key`'
+    href = tree.opt[d, 'href', '']
+    clicks = click_of[d]
+    --- (a link: an entry that goes to the page it names)
+    if href ne ''
+        kids = kids_of[x, d, above]
+        if len[kids] eq 0
+            kids = [gui.text[href, 15.0, 'accent']]
+        --- (an entry 34 CSS pixels tall at least: 49 dp, over a target's least)
+        return gui.item['g:`key`', [gui.row[kids, gap = 8.0, align = 'center', pad = 4.0, wrap = true]], href eq x.path, href]
+    if t eq 'button'
+        words = words_in[d]
+        if words eq ''
+            words = _icon_words[d]
+        --- (as the HTML page's: the one of class `primary` filled with the
+        --- accent, one drawn bold lit as the one that is on, any other quiet)
+        b = gui.button['p:`key`', words]
+        if len[split[tree.opt[d, 'class', ''], 'primary']] gt 1
+            return b
+        if tree.opt[d, 'weight', ''] eq 'bold'
+            return gui.lit[b]
+        return gui.quiet[b]
+    if t eq 'details' or t eq 'dropdown'
+        summary = ''
+        rest = _no_nodes[]
+        under = _under[x, d, above]
+        for k in d.kids
+            if k.node eq 'element' and k.tag eq 'summary' and summary eq ''
+                summary = words_in[k]
+            else
+                if not _elsewhere[k]
+                    rest = push[rest, node_of[x, k, under]]
+        if summary eq ''
+            summary = 'More'
+        return gui.details['d:`key`', summary, rest, expanded = _flag[d, 'open'], held = true]
+    if t eq 'divider' or t eq 'hr'
+        return gui.divider[]
+    if t eq 'br'
+        return gui.space[4.0]
+    --- (a picture, and markup's own drawing, by its address: a texture)
+    if t eq 'img' or (t eq 'svg' and tree.opt[d, 'src', ''] ne '')
+        return widgets.picture_of[d, x.wide]
+    if t eq 'input' or t eq 'select' or t eq 'textarea' or t eq 'iframe' or t eq 'video' or t eq 'audio' or t eq 'canvas' or t eq 'svg'
+        return placeholder[t, 'an HTML element of its own, not a Crow control']
+    --- (anything else pressed: an element with a click is an entry)
+    if len[clicks] gt 0
+        return gui.item['p:`key`', [gui.row[kids_of[x, d, above], gap = 8.0, align = 'center', pad = 4.0, wrap = true]], false, words_in[d]]
+    if _wordy[t] and _all_words[d]
+        return _words_tone[x, d, trim[join[_all_words_of[d], '']]]
+    if _wordy[t]
+        return gui.row[kids_of[x, d, above], gap = 6.0, align = 'center', wrap = true]
+    --- (a row: what does not fit the panel's width goes on to the next
+    --- line, whether the HTML row wraps or not — a headset's panel is
+    --- narrower than a desk's window — and one that fits is one line)
+    if t eq 'row'
+        return _padded[x, d, gui.row[kids_of[x, d, above], gap = _gap[x, d, 10.0], align = _align[tree.opt[d, 'align', '']], justify = tree.opt[d, 'justify', ''], wrap = true]]
+    if t eq 'grid'
+        --- (a grid's cells one under another where the panel is too narrow
+        --- for its columns: a headset's panel is a narrow page)
+        many = max[1, whole_of[tree.opt[d, 'columns', '1'], 1]]
+        fit = max[1, int[x.wide / 460.0]]
+        if min[many, fit] gt 1
+            return _padded[x, d, gui.grid[kids_of[x, d, above], columns = min[many, fit], gap = _gap[x, d, 10.0]]]
+        return _padded[x, d, gui.column[kids_of[x, d, above], gap = _gap[x, d, 10.0]]]
+    if t eq 'scroll'
+        tall = vr.space_of[x.th, tree.opt[d, 'height', ''], 0.0]
+        if tall gt 0.0
+            return gui.scroll['v:`key`', tall, kids_of[x, d, above]]
+        return gui.column[kids_of[x, d, above], gap = _gap[x, d, 10.0]]
+    if t eq 'table'
+        return _padded[x, d, _hand_table[x, d, above]]
+    if _columnar[t] or t eq 'tr' or t eq 'li'
+        return _padded[x, d, gui.column[kids_of[x, d, above], gap = _gap[x, d, 10.0]]]
+    --- (an element of a kind this renderer does not know: named)
+    placeholder['element `t`', 'its children:']
+
+fn _align[a]
+    if a eq 'start' or a eq 'center' or a eq 'end'
+        return a
+    ''
+
+--- an element on a card where it asks for one (a card's surface or an
+--- edge), padded where it says
+fn _padded[x, d, n]
+    card = tree.opt[d, 'surface', ''] eq 'card' or _flag[d, 'border']
+    pad = vr.space_of[x.th, tree.opt[d, 'pad', ''], -1.0]
+    if card
+        if pad lt 0.0
+            pad = 16.0
+        return gui.panel[[n], gap = 0.0, pad = pad]
+    if pad gt 0.0
+        return gui.column[[n], gap = 0.0, pad = pad]
+    n
+
+--- the words a button of icons alone is named by: its tip, else its
+--- icons' names
+fn _icon_words[d]
+    tip = tree.opt[d, 'tip', '']
+    if tip ne ''
+        words = split[tip, ' ']
+        return join[slice[words, 0, min[3, len[words]]], ' ']
+    names = no_texts_of[]
+    for k in d.kids
+        if k.node eq 'control' and k.tag eq 'icon'
+            names = push[names, tree.opt[k, 'name', '']]
+    if len[names] gt 0
+        return join[names, ' ']
+    '·'
+
+--- ---- controls ----
+
+fn _labelled[label, n]
+    if label eq ''
+        return n
+    gui.column[[gui.label[label], n], gap = 4.0]
+
+--- ---- a date's and a time's pickers ----
+
+--- whether a field chooses a day or a time (an HTML input of type `date`
+--- or `time`): Lory's picker stands for it
+fn picks[d]
+    if d.node ne 'control' or d.tag ne 'field'
+        return false
+    kind = tree.opt[d, 'type', 'text']
+    kind eq 'date' or kind eq 'time'
+
+--- the picker of such a field, under the field's own id (`f:key`; its
+--- calendar's parts `f:key:days`, …), writing what an HTML input sends:
+--- a day yyyy-MM-dd, a time HH:mm
+fn picker_of[d]
+    id = 'f:`d.key`'
+    if tree.opt[d, 'type', 'text'] eq 'time'
+        p = pickers.time_picker[id]
+        p.format = 'HH:mm'
+        return pickers.hinted[p, 'HH:mm']
+    p = pickers.with_icon[pickers.date_picker[id]]
+    p.format = 'yyyy-MM-dd'
+    pickers.hinted[p, 'yyyy-MM-dd']
+
+--- what a picker's field holds, as the picker's choice (none where the
+--- words are no day or time)
+fn chosen_of[p, words]
+    pickers.read_words[p, words, moment[0]].chosen
+
+--- whether the field laid under an id is a picker's, as its panel's last
+--- laying found it
+struct Picks [yes]
+
+--- whether a gui id is a picker's field or a part of one (`f:41`,
+--- `f:41:days`): its day or time is chosen by pointing, so the drawn
+--- keyboard is not raised over its calendar
+fn of_picker[id]
+    parts = split[id, ':']
+    if len[parts] lt 2 or parts[0] ne 'f'
+        return false
+    recall['drawn.picker/f:`parts[1]`', Picks[false]].yes
+
+--- whether any field was laid among these boxes
+fn any_field[boxes]
+    for id in keys[boxes]
+        if starts[id, 'f:']
+            return true
+    false
+
+--- a panel's events once its pickers have answered them (`shown`: what
+--- `gui.show_at` answered for the panel): a picker's own typing and Enter
+--- left out, `pick` with the words to send where a day or a time was
+--- chosen, and `turn` where the picker was used at all (its calendar
+--- opened, its month turned: its controls are built again)
+fn picked[root, shown]
+    out = slice[[gui.Event['', '', '', 0.0]], 0, 0]
+    held = no_texts_of[]
+    for id in keys[shown.boxes]
+        if starts[id, 'f:'] and len[split[id, ':']] eq 2
+            found = tree.path_to[root, whole_of[tree.nth[split[id, ':'], 1], -1]]
+            if found.found
+                d = tree.at_path[root, found.path]
+                remember['drawn.picker/`id`', Picks[picks[d]]]
+                if picks[d]
+                    p = picker_of[d]
+                    was = chosen_of[p, tree.opt[d, 'value', '']]
+                    open_was = pickers.is_open[p]
+                    got = pickers.answered[p, was, shown]
+                    held = push[held, id]
+                    --- (opened or closed by a press the field's own, which is
+                    --- no event of the frame's)
+                    if pickers.is_open[p] ne open_was
+                        out = push[out, gui.Event[id, 'turn', '', 0.0]]
+                    words = pickers.written[p, got]
+                    if words ne pickers.written[p, was]
+                        out = push[out, gui.Event[id, 'pick', words, 0.0]]
+    if len[held] eq 0
+        return shown.events
+    for ev in shown.events
+        own = ''
+        for id in held
+            if ev.id eq id or starts[ev.id, '`id`:']
+                own = id
+        if own eq ''
+            out = push[out, ev]
+        else
+            out = push[out, gui.Event[own, 'turn', '', 0.0]]
+    out
+
+fn _control_of[x, d, _above]
+    t = d.tag
+    key = '`d.key`'
+    label = tree.opt[d, 'label', '']
+    if t eq 'field' and picks[d]
+        p = picker_of[d]
+        return _labelled[label, pickers.control[p, chosen_of[p, tree.opt[d, 'value', '']]]]
+    if t eq 'field'
+        kind = tree.opt[d, 'type', 'text']
+        if kind ne 'number' and kind ne 'password'
+            kind = 'text'
+        lines = max[1, whole_of[tree.opt[d, 'lines', '1'], 1]]
+        return _labelled[label, gui.field['f:`key`', tree.opt[d, 'value', ''], kind = kind, hint = label, lines = lines]]
+    if t eq 'select'
+        return gui.select['s:`key`', d.items, shown_choice[d.items, tree.opt[d, 'value', '']]]
+    if t eq 'checkbox'
+        return gui.checkbox['t:`key`', label, tree.opt[d, 'value', ''] eq 'true']
+    if t eq 'toggle'
+        return gui.toggle['t:`key`', label, tree.opt[d, 'value', ''] eq 'true']
+    if t eq 'radio'
+        return gui.radio['c:`key`', d.items, tree.opt[d, 'value', '']]
+    if t eq 'tabs'
+        return gui.tabs['c:`key`', d.items, tree.opt[d, 'value', '']]
+    if t eq 'slider'
+        v = number_of[tree.opt[d, 'value', '0'], 0.0]
+        lo = number_of[tree.opt[d, 'min', '0'], 0.0]
+        hi = number_of[tree.opt[d, 'max', '1'], 1.0]
+        step = number_of[tree.opt[d, 'step', '0'], 0.0]
+        return _labelled[label, gui.slider['r:`key`', v, lo, hi, step = step]]
+    if t eq 'progress'
+        return gui.progress[number_of[tree.opt[d, 'value', '-1'], -1.0], most = number_of[tree.opt[d, 'max', '1'], 1.0]]
+    if t eq 'icon'
+        size = 18.0
+        s = tree.opt[d, 'size', 'm']
+        if s eq 'xs' or s eq 's'
+            size = 15.0
+        if s eq 'l' or s eq 'xl'
+            size = 24.0
+        name = tree.opt[d, 'name', '']
+        tone = vr.tone_of[tree.opt[d, 'color', 'text']]
+        return gui.drawn['', tone_number[tone], size, size, icon_painter, words = name]
+    placeholder['control `t`', 'a control this renderer does not know']
+
+--- a tone of the look as the number an icon's node carries it by
+fn tone_number[tone]
+    if tone eq 'muted'
+        return 1.0
+    if tone eq 'accent'
+        return 2.0
+    if tone eq 'success'
+        return 3.0
+    if tone eq 'danger'
+        return 4.0
+    if tone eq 'warning'
+        return 5.0
+    0.0
+
+--- the choice a select shows: its value, or (a value it does not offer,
+--- as a browser shows one) its first
+fn shown_choice[items, value]
+    for one in items
+        if one eq value
+            return value
+    tree.nth[items, 0]
+
+--- an icon drawn where gui stands it (its name its node's words), in its
+--- tone of the look (its node's number)
+fn icon_painter[d]
+    look = d.look
+    color = look.ink
+    if d.num eq 1.0
+        color = look.muted
+    if d.num eq 2.0
+        color = look.accent
+    if d.num eq 3.0
+        color = look.success
+    if d.num eq 4.0
+        color = look.danger
+    if d.num eq 5.0
+        color = look.warning
+    d.c = icons.draw[d.c, d.words, d.x, d.y, min[d.w, d.h], color]
+    d
+
+--- ---- tables ----
+
+--- what the drawn page holds for a table between trees: the row chosen
+--- (-1 none) and the first of its columns shown after the first
+struct Tab [chosen, first]
+
+fn tab_of[key]
+    recall['drawn.tab.`key`', Tab[-1, 1]]
+
+fn keep_tab[key, t]
+    remember['drawn.tab.`key`', t]
+    key
+
+--- a cell of a `delta` column: `u` where its number is over zero, `d`
+--- where under, `.` otherwise and for any other column (the HTML table's
+--- `up` and `down`)
+fn _rose_fell[r, col, cell]
+    named = false
+    for d in r.delta
+        if d eq col
+            named = true
+    if not named
+        return '.'
+    under = false
+    some = false
+    for ch in split[cell, '']
+        if ch eq '-' or ch eq '−'
+            under = true
+        if ch eq '1' or ch eq '2' or ch eq '3' or ch eq '4' or ch eq '5' or ch eq '6' or ch eq '7' or ch eq '8' or ch eq '9'
+            some = true
+    if not some
+        return '.'
+    if under
+        return 'd'
+    'u'
+
+--- the columns a table shows (not those it hides)
+fn shown_cols[r]
+    out = slice[[0], 0, 0]
+    i = 0
+    for name in r.cols
+        hidden = false
+        for h in r.hide
+            if h eq name
+                hidden = true
+        if not hidden
+            out = push[out, i]
+        i = i + 1
+    out
+
+--- about how many CSS pixels a column takes: its widest words
+fn _col_w[r, i]
+    w = len[split[upper[tree.nth[r.cols, i]], '']] * 8.5
+    for row in r.cells
+        w = max[w, len[split[tree.nth[row, i], '']] * 7.8]
+    w + 24.0
+
+--- the columns of the window shown: the first always, then from `first`
+--- as many as fit across `wide`
+fn window_of[r, first, wide]
+    cols = shown_cols[r]
+    out = slice[[0], 0, 0]
+    if len[cols] eq 0
+        return out
+    head = tree.nth_int[cols, 0]
+    out = push[out, head]
+    used = _col_w[r, head]
+    i = max[1, first]
+    while i lt len[cols]
+        at = tree.nth_int[cols, i]
+        w = _col_w[r, at]
+        if used + w gt wide and len[out] gt 1
+            return out
+        out = push[out, at]
+        used = used + w
+        i = i + 1
+    out
+
+--- the columns a table shows now (its window), by its key: what a sweep
+--- of the page reads
+struct Win [cols]
+
+fn window_at[key]
+    recall['drawn.window.`key`', Win[slice[[0], 0, 0]]].cols
+
+--- a table's rows as controls: its column window, its header marked where
+--- it is sorted, its rows (a row pressed is chosen and sends its click),
+--- the chosen row's actions, its sorts, and its pager
+fn rows_of[x, d, _above]
+    r = rows_for[d]
+    key = '`d.key`'
+    if r.refused
+        return gui.text['This table is too large to draw here: the view pages it, or it cannot be shown.', 15.0, 'danger']
+    t = tab_of[key]
+    --- (a widget's table: the row its focus names chosen, where the
+    --- reader chose none)
+    if t.chosen lt 0 and widgets.w_of[key].mod_name ne ''
+        t.chosen = widgets.focus_row[key]
+    cols = shown_cols[r]
+    first = max[1, min[t.first, len[cols] - 1]]
+    win = window_of[r, first, x.wide - 90.0]
+    remember['drawn.window.`key`', Win[win]]
+    header = no_texts_of[]
+    for i in win
+        name = tree.nth[r.cols, i]
+        if r.sort_by eq name
+            if r.desc
+                name = '`name` ▼'
+            else
+                name = '`name` ▲'
+        header = push[header, name]
+    rows = slice[[no_texts_of[]], 0, 0]
+    tones = no_texts_of[]
+    tints = split[r.marked, '']
+    at = 0
+    for cells in r.cells
+        line = no_texts_of[]
+        tone = ['.']
+        if at lt len[tints] and tints[at] eq 'm'
+            tone = ['m']
+        for i in win
+            cell = tree.nth[cells, i]
+            line = push[line, cell]
+            tone = push[tone, _rose_fell[r, tree.nth[r.cols, i], cell]]
+        rows = push[rows, line]
+        tones = push[tones, join[tone, '']]
+        at = at + 1
+    parts = _no_nodes[]
+    --- (the columns shown, where they do not all fit)
+    if len[win] lt len[cols]
+        last = tree.nth_int[win, len[win] - 1]
+        one = tree.nth[r.cols, tree.nth_int[win, 0]]
+        two = tree.nth[r.cols, tree.nth_int[win, 1]]
+        end = tree.nth[r.cols, last]
+        words = 'columns `one`, `two`–`end` of `len[cols]`'
+        if len[win] lt 2
+            words = 'column `one` of `len[cols]`'
+        before = gui.button['k:`key`:0', '◀ columns']
+        after = gui.button['k:`key`:1', 'columns ▶']
+        if first lte 1
+            before = gui.disabled[before]
+        if last eq tree.nth_int[cols, len[cols] - 1]
+            after = gui.disabled[after]
+        parts = push[parts, gui.row[[before, gui.note[words], after], gap = 8.0, align = 'center', wrap = true]]
+    n = gui.toned[gui.table['w:`key`', header, rows, 0.0], tones]
+    if t.chosen gte 0 and t.chosen lt len[rows]
+        n = gui.chosen[n, t.chosen]
+    if len[rows] eq 0
+        parts = push[parts, gui.note['No rows.']]
+    else
+        parts = push[parts, n]
+    --- (the chosen row's actions: what its buttons in the HTML page send)
+    if len[r.actions] gt 0 and t.chosen gte 0 and t.chosen lt len[r.sends]
+        acts = _no_nodes[]
+        acts = push[acts, gui.note['Row `t.chosen + 1`:'] ]
+        k = 0
+        for label in r.actions
+            acts = push[acts, gui.button['a:`key`:`k`', label]]
+            k = k + 1
+        parts = push[parts, gui.row[acts, gap = 8.0, align = 'center', wrap = true]]
+    --- (its sorts: a button a column of the window)
+    if len[r.sort_cols] gt 0
+        sorts = [gui.note['Sort by']]
+        k = 0
+        for name in r.sort_cols
+            for i in win
+                if tree.nth[r.cols, i] eq name
+                    sorts = push[sorts, gui.button['o:`key`:`k`', name]]
+            k = k + 1
+        parts = push[parts, gui.row[sorts, gap = 6.0, align = 'center', wrap = true]]
+    --- (its pager)
+    if r.paged
+        lo = r.at + 1
+        hi = min[r.total, r.at + len[r.cells]]
+        before = gui.button['n:`key`:0', '‹ Previous']
+        after = gui.button['n:`key`:1', 'Next ›']
+        if r.prev eq ''
+            before = gui.disabled[before]
+        if r.next eq ''
+            after = gui.disabled[after]
+        parts = push[parts, gui.row[[before, gui.note['`lo`–`hi` of `r.total`'], after], gap = 10.0, align = 'center', wrap = true]]
+    gui.column[parts, gap = 8.0]
+
+--- ---- charts ----
+
+--- a chart: its lines (and its candles' closes, its bars) over its x
+--- column, drawn by Kite's charts in the tree
+fn _chart_of[x, d, _above]
+    r = tree.rows_in[d]
+    labels = no_texts_of[]
+    ys = slice[[tree.no_numbers[]], 0, 0]
+    names = no_texts_of[]
+    wanted = no_texts_of[]
+    for l in d.items
+        wanted = push[wanted, l]
+    candles = split[tree.opt[d, 'candles', ''], ',']
+    if len[candles] eq 4
+        wanted = push[wanted, tree.nth[candles, 3]]
+    i = 0
+    for name in r.cols
+        for w in wanted
+            if name eq w and w ne ''
+                vals = tree.no_numbers[]
+                for row in r.cells
+                    vals = push[vals, number_of[tree.nth[row, i], 0.0]]
+                ys = push[ys, vals]
+                names = push[names, w]
+        i = i + 1
+    tall = vr.space_of[x.th, tree.opt[d, 'height', ''], 220.0]
+    if len[ys] eq 0
+        return placeholder['chart', 'no line of it is a column of its frame']
+    key = '`d.key`'
+    remember['drawn.lines.`key`', Lines[ys]]
+    words = '`len[ys]` lines, `len[r.cells]` points'
+    gui.column[[gui.note[words], gui.drawn['', 0.0, 0.0, tall, line_painter, words = key]], gap = 4.0]
+
+--- a chart's lines, kept for its painter under the chart's path
+struct Lines [ys]
+
+--- a chart's lines drawn in its box: each scaled to the box's height
+fn line_painter[d]
+    held = recall['drawn.lines.`d.words`', Lines[slice[[tree.no_numbers[]], 0, 0]]]
+    ys = held.ys
+    look = d.look
+    c = d.c
+    c = lory.round_rect[c, d.x, d.y, d.w, d.h, 6.0 * d.s, look.panel]
+    lo = 0.0
+    hi = 0.0
+    seen = false
+    for line in ys
+        for v in line
+            if not seen
+                lo = v
+                hi = v
+                seen = true
+            lo = min[lo, v]
+            hi = max[hi, v]
+    if hi - lo lt 0.000001
+        hi = lo + 1.0
+    k = 0
+    for line in ys
+        n = len[line]
+        if n gt 1
+            i = 1
+            while i lt n
+                x0 = d.x + d.w * (i - 1) / (n - 1)
+                x1 = d.x + d.w * i / (n - 1)
+                y0 = d.y + d.h - d.h * (line[i - 1] - lo) / (hi - lo)
+                y1 = d.y + d.h - d.h * (line[i] - lo) / (hi - lo)
+                c = lory.line[c, x0, y0, x1, y1, 2.0 * d.s, _tone_at[look, k]]
+                i = i + 1
+        k = k + 1
+    d.c = c
+    d
+
+--- a line's colour, by its place
+fn _tone_at[look, k]
+    m = k % 4
+    if m eq 1
+        return look.success
+    if m eq 2
+        return look.warning
+    if m eq 3
+        return look.danger
+    look.accent
+
+--- ---- events ----
+
+--- what a gui event of the drawn page sends: the sends for the server
+--- (in order) and a page to go to ('' none)
+struct Out [sends, go]
+
+fn _no_out[]
+    Out[no_sends[], '']
+
+--- the sends an event of these controls makes, read from the node its id
+--- leads to in the tree held
+fn sent[root, ev]
+    parts = split[ev.id, ':']
+    if len[parts] lt 2
+        return _no_out[]
+    what = parts[0]
+    key = parts[1]
+    found = tree.path_to[root, whole_of[key, -1]]
+    out = _no_out[]
+    if not found.found
+        return out
+    path = found.path
+    d = tree.at_path[root, path]
+    --- (a widget's controls: what its drawn form sends; its table's as the
+    --- tree's tables, its own sort and pages kept here)
+    if d.node eq 'widget'
+        if widgets.draws_of[d] ne 'lory.table'
+            for o in widgets.widget_sent[d, what, ev.act, ev.words, whole_of[tree.nth[parts, 2], -1]]
+                out.sends = push[out.sends, Send[o.event, o.value, true, false]]
+            return out
+        d = widgets.table_rows[d]
+    if what eq 'g' and ev.act eq 'press'
+        out.go = tree.opt[d, 'href', '']
+        return out
+    if what eq 'p' and ev.act eq 'press'
+        got = click_of[d]
+        if len[got] eq 0 and d.tag eq 'button'
+            got = form_over[root, path]
+        out.sends = got
+        return out
+    if what eq 'd' and ev.act eq 'toggle'
+        return out
+    bind = tree.opt[d, 'bind', '']
+    if what eq 'f'
+        if ev.act eq 'pick'
+            out.sends = [Send['__field:`bind`', ev.words, true, false]]
+        if ev.act eq 'edit'
+            out.sends = [Send['__field:`bind`', ev.words, true, false]]
+        if ev.act eq 'submit'
+            out.sends = form_over[root, path]
+        return out
+    if what eq 's' and ev.act eq 'choose'
+        out.sends = [Send['__select:`bind`', ev.words, true, false]]
+        return out
+    if what eq 't' and ev.act eq 'toggle'
+        v = 'false'
+        if ev.num gt 0.5
+            v = 'true'
+        out.sends = [Send['__field:`bind`', v, true, false]]
+        return out
+    if what eq 'c' and ev.act eq 'choose'
+        out.sends = [Send['__field:`bind`', ev.words, true, false]]
+        return out
+    if what eq 'r' and ev.act eq 'change'
+        out.sends = [Send['__field:`bind`', number_words[ev.num], true, false]]
+        return out
+    if d.node ne 'rows' and not hand_table[d]
+        return out
+    r = rows_for[d]
+    t = tab_of[key]
+    --- (a widget's table: the row its focus names chosen, where the
+    --- reader chose none, as it is drawn)
+    if t.chosen lt 0 and widgets.w_of[key].mod_name ne ''
+        t.chosen = widgets.focus_row[key]
+    if what eq 'w' and ev.act eq 'choose'
+        i = int[ev.num]
+        t.chosen = i
+        keep_tab[key, t]
+        if r.click ne '' and i lt len[r.sends] and len[r.sends[i]] gt 1
+            out.sends = [Send[r.sends[i][0], r.sends[i][1], true, false]]
+        return out
+    if len[parts] lt 3 or ev.act ne 'press'
+        return out
+    k = whole_of[parts[2], -1]
+    if k lt 0
+        return out
+    if what eq 'a' and t.chosen gte 0 and t.chosen lt len[r.sends]
+        at = k
+        if r.click ne ''
+            at = k + 1
+        pairs = r.sends[t.chosen]
+        if 2 * at + 1 lt len[pairs]
+            out.sends = [Send[pairs[2 * at], pairs[2 * at + 1], true, false]]
+        return out
+    if what eq 'o' and k lt len[r.sort_vals]
+        if not widgets.local_moved[key, '__sort', r.sort_vals[k]]
+            out.sends = [Send['__sort', r.sort_vals[k], true, false]]
+        return out
+    if what eq 'n'
+        v = r.prev
+        if k eq 1
+            v = r.next
+        if v ne ''
+            t.chosen = -1
+            keep_tab[key, t]
+            if not widgets.local_moved[key, '__page', v]
+                out.sends = [Send['__page', v, true, false]]
+        return out
+    if what eq 'k'
+        cols = shown_cols[r]
+        if k eq 0
+            t.first = max[1, t.first - 3]
+        else
+            t.first = min[max[1, len[cols] - 1], t.first + 3]
+        keep_tab[key, t]
+        return out
+    out
+
+--- a number as an HTML input of a range writes it: a whole one without
+--- its point
+fn number_words[v]
+    if v eq floor[v] and abs[v] lt 1000000000000000.0
+        return '`int[v]`'
+    '`v`'
+
+--- a send as the line the host sends on the socket (the host adds `seq`)
+fn send_json[s]
+    if s.form
+        return '{"event": `encode[s.event]`, "form": {}}'
+    if s.given
+        return '{"event": `encode[s.event]`, "value": `encode[s.value]`}'
+    '{"event": `encode[s.event]`}'
+
+--- ---- tests ----
+
+fn _ctx[]
+    ctx[vr.vr[], 700.0, '/execution']
+
+fn _page[]
+    '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "a", "options": {"href": "/execution"}, "events": [], "children": [{"node": "text", "text": "Execution"}]}, {"node": "element", "kind": "form", "options": {}, "events": [{"on": "submit", "handler": "quote", "value": "[]"}], "children": [{"node": "control", "kind": "field", "label": "Symbol", "bind": "sym", "value": "AAPL", "type": "text", "lines": 1}, {"node": "element", "kind": "button", "options": {}, "events": [], "children": [{"node": "text", "text": "Quote"}]}]}, {"node": "element", "kind": "button", "options": {}, "events": [{"on": "click", "handler": "drop", "args": [3], "value": "[3]"}], "confirm": "Drop it?", "ask": "[\\"drop\\",\\"[3]\\",\\"Drop it?\\"]", "children": [{"node": "text", "text": "Drop"}]}, {"node": "control", "kind": "select", "options": ["BUY", "SELL"], "bind": "side", "value": "BUY"}, {"node": "control", "kind": "toggle", "label": "Live", "bind": "live", "value": false}, {"node": "element", "kind": "modal", "options": {"open": false}, "events": [], "children": []}, {"node": "element", "kind": "div", "options": {"role": "status"}, "events": [], "children": [{"node": "text", "text": "Saved"}]}, {"node": "control", "kind": "icon", "name": "home", "size": "m", "color": ""}, {"node": "mystery"}]}'
+
+fn _ev[id, act, words, num]
+    gui.Event[id, act, words, num]
+
+--- each control sends what the HTML page's would: a link goes, a field's
+--- words and its form's submit, a button of a form submitting it, a click
+--- that asks first asking, a select, a toggle
+test each_control_sends_what_the_page_sends[]
+    root = tree.node_sure[json[_page[]]]
+    link = root.kids[0].key
+    field = root.kids[1].kids[0].key
+    quote = root.kids[1].kids[1].key
+    drop = root.kids[2].key
+    sent[root, _ev['g:`link`', 'press', '', 0.0]].go eq '/execution'
+    f = sent[root, _ev['f:`field`', 'edit', 'MSFT', 0.0]]
+    send_json[f.sends[0]] eq '{"event": "__field:sym", "value": "MSFT"}'
+    send_json[sent[root, _ev['f:`field`', 'submit', 'MSFT', 0.0]].sends[0]] eq '{"event": "quote", "form": {}}'
+    send_json[sent[root, _ev['p:`quote`', 'press', '', 0.0]].sends[0]] eq '{"event": "quote", "form": {}}'
+    send_json[sent[root, _ev['p:`drop`', 'press', '', 0.0]].sends[0]] eq '{"event": "__ask", "value": "[\\"drop\\",\\"[3]\\",\\"Drop it?\\"]"}'
+    send_json[sent[root, _ev['s:`root.kids[3].key`', 'choose', 'SELL', 1.0]].sends[0]] eq '{"event": "__select:side", "value": "SELL"}'
+    send_json[sent[root, _ev['t:`root.kids[4].key`', 'toggle', '', 1.0]].sends[0]] eq '{"event": "__field:live", "value": "true"}'
+    len[sent[root, _ev['p:9999', 'press', '', 0.0]].sends] eq 0
+    number_words[5.0] eq '5'
+    number_words[2.5] eq '2.5'
+
+--- a field of a date and one of a time are Lory's pickers: the field
+--- under the field's id with a calendar's button beside it, what they
+--- hold read as an HTML input writes it, a day or a time chosen sending
+--- the field's bind, and a picker's own typing kept from the page
+test a_date_and_a_time_are_lorys_pickers[]
+    page = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "control", "kind": "field", "label": "Date", "bind": "day", "value": "2026-11-06", "type": "date", "lines": 1}, {"node": "control", "kind": "field", "label": "From", "bind": "from", "value": "09:30", "type": "time", "lines": 1}, {"node": "control", "kind": "field", "label": "Symbol", "bind": "sym", "value": "", "type": "text", "lines": 1}]}'
+    root = tree.node_sure[json[page]]
+    day = root.kids[0]
+    at = root.kids[1]
+    picks[day]
+    picks[at]
+    not picks[root.kids[2]]
+    p = picker_of[day]
+    chosen_of[p, '2026-11-06'] eq [calendar.day[2026, 11, 6]]
+    len[chosen_of[p, 'soon']] eq 0
+    pickers.written[p, chosen_of[p, '2026-11-06']] eq '2026-11-06'
+    q = picker_of[at]
+    pickers.written[q, chosen_of[q, '09:30']] eq '09:30'
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'f:`day.key`' in shown.boxes
+    'f:`day.key`:icon' in shown.boxes
+    'f:`at.key`' in shown.boxes
+    any_field[shown.boxes]
+    not of_picker['f:`day.key`']
+    --- (nothing done: nothing chosen, the frame's events as they were)
+    len[picked[root, shown]] eq len[shown.events]
+    --- (typed whole, the day is chosen and sent once; the typing is not)
+    shown.events = [_ev['f:`day.key`', 'edit', '2026-11-09', 0.0], _ev['f:`root.kids[2].key`', 'edit', 'GP', 0.0]]
+    got = picked[root, shown]
+    len[got] eq 3
+    got[0].act eq 'pick'
+    got[0].words eq '2026-11-09'
+    got[1].act eq 'turn'
+    got[2].act eq 'edit'
+    got[2].words eq 'GP'
+    send_json[sent[root, got[0]].sends[0]] eq '{"event": "__field:day", "value": "2026-11-09"}'
+    len[sent[root, got[1]].sends] eq 0
+    of_picker['f:`day.key`']
+    of_picker['f:`at.key`:times']
+    not of_picker['f:`root.kids[2].key`']
+
+--- a frame as a screen hands it, 900 by 700, with the input given
+fn _frame[given]
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [`given`], "pointers": [], "controllers": [], "said": []}']]
+
+--- the page drawn: every node has a drawn form (a closed layer and a
+--- notice stand elsewhere, a kind not known is named), its controls
+--- stand, each with its box, and an icon and a chart's lines are drawn by
+--- their painters
+test the_page_is_drawn_and_each_control_has_its_box[]
+    root = tree.node_sure[json[_page[]]]
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    len[n.kids] eq 7
+    n.kids[0].tag eq 'item'
+    n.kids[0].id eq 'g:`root.kids[0].key`'
+    n.kids[0].num eq 1.0
+    n.kids[2].tag eq 'button'
+    n.kids[3].tag eq 'select'
+    n.kids[5].tag eq 'drawn'
+    n.kids[6].tag eq 'panel'
+    n.kids[6].kids[0].words eq 'mystery'
+    len[notice_paths[root]] eq 1
+    len[raised_paths[root]] eq 0
+    markup_words['<p>a &amp; <b>b</b></p>'] eq 'a & b'
+    'g:`root.kids[0].key`' in shown.boxes
+    'f:`root.kids[1].kids[0].key`' in shown.boxes
+    's:`root.kids[3].key`' in shown.boxes
+    len[shown.canvas.verts] gt 1000
+    --- (a painter called by its name once, as Crow asks of a function handed as a value)
+    c = _frame['']
+    d = gui.Drawn[c, '', 0.0, 0.0, 1.0, 'home', 0.0, 0.0, 20.0, 20.0, 1.0, gui.dark[], false, false, false, false, 0.0, 0.0, slice[[''], 0, 0], slice[[gui.Event['', '', '', 0.0]], 0, 0]]
+    len[icon_painter[d].c.verts] gt 0
+    remember['drawn.lines.t', Lines[[[1.0, 2.0, 3.0]]]]
+    d.words = 't'
+    len[line_painter[d].c.verts] gt 0
+
+--- a widget's table drawn as the tree's tables are: the row its focus
+--- names chosen and that row's actions shown, its sort and its pages kept
+--- here (nothing sent), its row and its action sending what the widget's
+--- module sends
+test a_widgets_table_is_drawn_and_sends_as_its_module_does[]
+    remember['drawn.wsaid.grid', widgets.Said['ok', 'lory.table', '', '', tree.no_texts[]]]
+    spec = '{"key": "sym", "actions": ["Pin"], "focus": "BB", "columns": [{"id": "sym"}, {"id": "px", "kind": "number", "places": 2}], "data": {"sym": ["AA", "BB", "CC"], "px": [1.5, 2.5, 3.5]}}'
+    page = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "widget", "module": "grid", "props": `encode[map[spec = spec]]`, "on": {"pick": "pick_row", "pin": "pin_row"}}]}'
+    root = tree.node_sure[json[page]]
+    key = root.kids[0].key
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'w:`key`' in shown.boxes
+    'a:`key`:0' in shown.boxes
+    'o:`key`:1' in shown.boxes
+    send_json[sent[root, _ev['a:`key`:0', 'press', '', 0.0]].sends[0]] eq '{"event": "pin_row", "value": "[\\"BB\\"]"}'
+    send_json[sent[root, _ev['w:`key`', 'choose', '', 2.0]].sends[0]] eq '{"event": "pick_row", "value": "[\\"CC\\"]"}'
+    len[sent[root, _ev['o:`key`:1', 'press', '', 0.0]].sends] eq 0
+    widgets.order_of['`key`'].by eq 1
+
+--- a widget's words: its field's edits kept, its buttons sending the
+--- words as edited to the handlers its module's events name
+test a_widgets_words_send_as_its_module_does[]
+    remember['drawn.wsaid.notes', widgets.Said['ok', 'lory.text', '', '', ['Save', 'save', 'Run', 'run']]]
+    page = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "widget", "module": "notes", "props": {"text": "one"}, "on": {"save": "keep_it", "run": "run_it"}}]}'
+    root = tree.node_sure[json[page]]
+    key = root.kids[0].key
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'f:`key`' in shown.boxes
+    'p:`key`:1' in shown.boxes
+    len[sent[root, _ev['f:`key`', 'edit', 'one two', 0.0]].sends] eq 0
+    send_json[sent[root, _ev['p:`key`:0', 'press', '', 0.0]].sends[0]] eq '{"event": "keep_it", "value": "[\\"one two\\"]"}'
+    send_json[sent[root, _ev['p:`key`:1', 'press', '', 0.0]].sends[0]] eq '{"event": "run_it", "value": "[\\"one two\\"]"}'
+
+--- a table written cell by cell: Lory's table where its cells are words,
+--- a grid of its cells where one is pressed; rows a loop made (read back
+--- as markup, a `div` of them) are its rows too
+test a_table_written_by_hand_is_a_table[]
+    plain = tree.read_node[json['{"node": "element", "kind": "table", "options": {}, "events": [], "children": [{"node": "element", "kind": "thead", "options": {}, "events": [], "children": [{"node": "element", "kind": "tr", "options": {}, "events": [], "children": [{"node": "element", "kind": "th", "options": {}, "events": [], "children": [{"node": "text", "text": "Name"}]}, {"node": "element", "kind": "th", "options": {}, "events": [], "children": [{"node": "text", "text": "Value"}]}]}]}, {"node": "element", "kind": "tbody", "options": {}, "events": [], "children": [{"node": "markup", "html": "", "read": [{"node": "element", "kind": "tr", "options": {}, "events": [], "children": [{"node": "element", "kind": "td", "options": {}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "depth"}]}]}, {"node": "element", "kind": "td", "options": {}, "events": [], "children": [{"node": "text", "text": "3"}]}]}]}]}]}']]
+    words = table_words[plain]
+    assert[len[words] eq 2 and words[0] eq ['Name', 'Value'] and words[1] eq ['depth', '3'], encode[words]]
+    lines = table_lines[plain, slice[[plain], 0, 0]]
+    assert[plain_table[lines], 'cells of words alone are a plain table']
+    pressed = tree.read_node[json['{"node": "element", "kind": "table", "options": {}, "events": [], "children": [{"node": "element", "kind": "tr", "options": {}, "events": [], "children": [{"node": "element", "kind": "td", "options": {}, "events": [], "children": [{"node": "element", "kind": "a", "options": {"href": "/runs/1"}, "events": [], "children": [{"node": "text", "text": "one"}]}]}]}]}']]
+    assert[not plain_table[table_lines[pressed, slice[[pressed], 0, 0]]], 'a link in a cell is not words alone']

@@ -24,7 +24,10 @@ use math
 --- font atlas once the page has made it (each glyph's cell and advance),
 --- and the characters asked of it
 --- (and for a game: the last frame's time, and the keys held down)
-struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing]
+--- (`audit`: while it is set, each text and box drawn is written down in
+--- `audits`, where it stands and what it is clipped to — what a sweep of a
+--- page checks its layout by: `audited`)
+struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits]
 
 --- one frame being drawn: its size and views, its input, the vertices so
 --- far (FLOATS numbers each), the colour it clears to, the texts it drew
@@ -117,11 +120,14 @@ fn _atlas_px[]
 --- the characters the atlas holds from the start
 fn _first_chars[]
     --- (no backtick: one in text is an interpolation; a text that holds one
-    --- asks the atlas for it as for any character it lacks)
-    ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz{|}~·•–—…°×÷±≤≥←→↑↓✓✕▲▼€£¥'
+    --- asks the atlas for it as for any character it lacks; quotes,
+    --- arrows and marks a page's controls show are held from the start too:
+    --- each the atlas lacks makes it again, and everything drawn with it
+    --- is laid again, every panel of a room)
+    ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz{|}~·•–—…°×÷±≤≥←→↑↓✓✕▲▼€£¥‘’“”‹›«»●○◀▶◆■□★☆⏎⇧⌫'
 
 fn _fresh[]
-    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, []]
+    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, [], false, slice[[''], 0, 0]]
 
 --- ---- colours ----
 
@@ -607,10 +613,39 @@ fn shows[c, x, y, w, h]
 --- a box filled with a colour
 fn rect[c, x, y, w, h, color]
     c.verts = _quad[c.verts, x, y, x + w, y + h, 0.0, 0.0, 0.0, 0.0, color, 0.0, 0.0, 0.0, 0.0, c.clip]
+    if c.held.audit
+        c = _noted[c, 'b', x, y, w, h, '', color]
+    c
+
+--- ---- what was drawn, written down ----
+
+--- from now on (`on`) each text and box drawn is written down, or no
+--- longer: a sweep of a page lays it once so and reads what it drew
+fn audited[c, on]
+    held = c.held
+    held.audit = on
+    held.audits = slice[[''], 0, 0]
+    c.held = held
+    c
+
+--- what was written down since `audited` (each a JSON list: `t` a text or
+--- `b` a box, its left, top, width and height in the drawing's pixels, the
+--- box it is clipped to, its words, its colour)
+fn audits[c]
+    c.held.audits
+
+fn _noted[c, kind, x, y, w, h, words, color]
+    k = c.clip
+    said = encode[words]
+    held = c.held
+    held.audits = push[held.audits, '["`kind`", `x`, `y`, `w`, `h`, `k[0]`, `k[1]`, `k[2]`, `k[3]`, `said`, `color.r`, `color.g`, `color.b`, `color.a`]']
+    c.held = held
     c
 
 --- a box with rounded corners of radius `r`, its edge smoothed
 fn round_rect[c, x, y, w, h, r, color]
+    if c.held.audit
+        c = _noted[c, 'b', x, y, w, h, '', color]
     hw = w / 2.0
     hh = h / 2.0
     rr = min[r, min[hw, hh]]
@@ -864,6 +899,8 @@ fn text[c, x, y, words, size, color]
             vs = _quad[vs, x0, top, x0 + g[2] * scale, top + g[3] * scale, u0, v0, u1, v1, color, 3.0, soft, 0.0, 0.0, c.clip]
         pen = pen + g[4] * scale
     c.verts = vs
+    if c.held.audit
+        c = _noted[c, 't', x, y, pen - x, size, words, color]
     c
 
 --- the text drawn with its line centred on (x, y)
@@ -887,6 +924,11 @@ fn text_right[c, x, y, words, size, color]
 --- their vertices put into each frame after as they are
 struct Laid [from, verts]
 
+--- kept words' vertices, and what they were laid from, each by itself
+struct LaidVerts [verts]
+
+struct LaidFrom [whole]
+
 --- what the letters are drawn from now: the atlas's characters and its
 --- size (words laid from an older atlas are laid again)
 fn lettering[c]
@@ -895,16 +937,124 @@ fn lettering[c]
 --- the kept vertices of the words of that name, where they were laid from
 --- the same words (`whole`); none where they must be laid
 fn kept_words[name, whole]
-    kept = recall['lory.words.`name`', Laid['', slice[[0.0], 0, 0]]]
-    if kept.from eq whole
-        return kept.verts
-    slice[[0.0], 0, 0]
+    --- (what they were laid from is kept beside them, not with them: a
+    --- record read for its words' source was copied whole, vertices and
+    --- all, and its vertices copied again, a frame's sixth on a long page)
+    if recall['lory.words.from.`name`', LaidFrom['']].whole ne whole
+        return slice[[0.0], 0, 0]
+    recall['lory.words.`name`', LaidVerts[slice[[0.0], 0, 0]]].verts
 
 --- vertices kept put into a frame's
 fn put_words[verts, more]
     for x in more
         verts = push[verts, x]
     verts
+
+--- vertices kept put into a frame's as they are, at once (a kept
+--- drawing put back: `kept_words`)
+fn put_back[c, more]
+    c.verts = concat[c.verts, more]
+    c
+
+--- vertices kept (`kept_words[name, whole]`) put back into a frame's as
+--- they are, the frame noting which they were: a frame that begins with
+--- the kept parts the last began with, each where it stood, holds the
+--- vertices the page's buffer already has there, so they are neither
+--- compared with the last frame's nor sent (`_sent_calls`). A long page at
+--- rest was compared whole each frame, and copied to be: most of its frame
+fn put_kept[c, name, whole, more]
+    at = len[c.verts]
+    c.verts = concat[c.verts, more]
+    lead = recall['lory.lead.now', _no_lead[]]
+    if lead.live
+        if lead.reach eq at
+            lead.names = push[lead.names, '`name`|`whole`|`len[more]`']
+            lead.ends = push[lead.ends, at + len[more]]
+            lead.reach = at + len[more]
+        else
+            lead.live = false
+        remember['lory.lead.now', lead]
+    c
+
+--- the kept parts a frame began with, in order: each one's name, source
+--- and length (`names`), where each ends in the frame's vertices (`ends`),
+--- where the last ends (`reach`), and whether the next may still join them
+--- (`live`: nothing else was drawn between)
+struct Lead [names, ends, reach, live]
+
+fn _no_lead[]
+    Lead[slice[[''], 0, 0], slice[[0], 0, 0], 0, true]
+
+--- how many of a frame's first vertices' numbers are the last frame's:
+--- where the kept parts both began with are the same ones, to the end of
+--- the last of them
+fn _led[cur, was]
+    alike = 0
+    before = 0
+    i = 0
+    for name in cur.names
+        if i lt len[was.names]
+            if alike eq before
+                if was.names[i] eq name
+                    if was.ends[i] eq cur.ends[i]
+                        alike = cur.ends[i]
+        before = cur.ends[i]
+        i = i + 1
+    alike
+
+--- vertices kept put into a frame's, moved by (dx, dy): what was clipped
+--- to the clip they were laid in (`was`) is clipped to the clip now, and
+--- what was clipped inside it is moved with them and clipped to it too
+--- (a part of a page laid once, put back where the page has scrolled it)
+fn moved_onto[c, more, dx, dy, was]
+    k = c.clip
+    --- (not moved, and clipped as they were laid: put back as they are)
+    if dx eq 0.0 and dy eq 0.0 and k[0] eq was[0] and k[1] eq was[1] and k[2] eq was[2] and k[3] eq was[3]
+        c.verts = concat[c.verts, more]
+        return c
+    --- (read in order, a vertex's clip after its other numbers: none is
+    --- read by its place, as a place past the end could fail)
+    j = 0
+    x0 = 0.0
+    y0 = 0.0
+    x1 = 0.0
+    for v in more
+        if j eq 0
+            c.verts = push[c.verts, v + dx]
+        else
+            if j eq 1
+                c.verts = push[c.verts, v + dy]
+            else
+                if j lt 12
+                    c.verts = push[c.verts, v]
+                else
+                    if j eq 12
+                        x0 = v
+                    if j eq 13
+                        y0 = v
+                    if j eq 14
+                        x1 = v
+                    if j eq 15
+                        c = _clipped_onto[c, k, was, x0, y0, x1, v, dx, dy]
+        j = j + 1
+        if j eq 16
+            j = 0
+    c
+
+--- a moved vertex's clip: the clip now where it was the clip it was laid
+--- in, else its own moved and kept inside the clip now
+fn _clipped_onto[c, k, was, x0, y0, x1, y1, dx, dy]
+    if x0 eq was[0] and y0 eq was[1] and x1 eq was[2] and y1 eq was[3]
+        c.verts = push[c.verts, k[0]]
+        c.verts = push[c.verts, k[1]]
+        c.verts = push[c.verts, k[2]]
+        c.verts = push[c.verts, k[3]]
+        return c
+    c.verts = push[c.verts, max[k[0], x0 + dx]]
+    c.verts = push[c.verts, max[k[1], y0 + dy]]
+    c.verts = push[c.verts, min[k[2], x1 + dx]]
+    c.verts = push[c.verts, min[k[3], y1 + dy]]
+    c
 
 --- the words laid from vertex `before` on kept under a name (where every
 --- letter was in the atlas: `lacking`, the letters missing before them).
@@ -920,7 +1070,8 @@ fn put_words[verts, more]
 ---         c = lory.keep_words[c, name, whole, before, lacking]
 fn keep_words[c, name, whole, before, lacking]
     if c.missing eq lacking and len[c.verts] gt before
-        remember['lory.words.`name`', Laid[whole, slice[c.verts, before, len[c.verts]]]]
+        remember['lory.words.`name`', LaidVerts[slice[c.verts, before, len[c.verts]]]]
+        remember['lory.words.from.`name`', LaidFrom[whole]]
     c
 
 --- ---- matrices: 16 numbers, column by column, as WebGL takes them ----
@@ -990,7 +1141,9 @@ void main() {
   v_at = at;
   v_k = 0;
   if (folded.x > 0.0) {
-    int k = int(clamp(floor(at.x / folded.x), 0.0, folded.y - 1.0));
+    float kx = at.x;
+    if (clip.z - clip.x < 100000.0) kx = (clip.x + clip.z) * 0.5;
+    int k = int(clamp(floor(kx / folded.x), 0.0, folded.y - 1.0));
     v_k = k;
     gl_Position = matrix * (fold[k] * vec4(at, 1.0, 1.0));
   } else {
@@ -1142,13 +1295,74 @@ fn _draws[calls, firsts, images, n]
 struct Made [calls, held]
 
 --- the vertices the page's buffer holds: the last frame's that were sent
-struct Sent [verts]
+--- the vertices the page's buffer holds, and how many numbers it has
+--- room for
+--- (`verts` from `from` on: the numbers before it were the kept parts
+--- the frame began with, known by their names, `put_kept`; `total` all of
+--- them)
+struct Sent [verts, room, from, total]
 
 fn _none_sent[]
     out = []
     for i in range[0]
         out = push[out, 0.0]
-    Sent[out]
+    Sent[out, 0, 0, 0]
+
+--- the calls that put the frame's vertices into the page's buffer: none
+--- where they are the last frame's; where they are not, the run of them
+--- from the first that changed to the last (a whole vertex each end), the
+--- buffer made anew, half as big again, where they outgrow it
+fn _sent_calls[calls, c, fresh]
+    was = recall['lory.sent', _none_sent[]]
+    --- (the frame's first numbers known the last frame's by the kept parts
+    --- both began with: only what follows them is compared)
+    now_lead = recall['lory.lead.now', _no_lead[]]
+    led = 0
+    if not fresh
+        led = _led[now_lead, recall['lory.lead.was', _no_lead[]]]
+    remember['lory.lead.was', now_lead]
+    remember['lory.lead.now', _no_lead[]]
+    total = len[c.verts]
+    f = floats[]
+    led = min[led, min[total, was.total]]
+    led = led - led % f
+    room = was.room
+    whole = fresh or total gt room
+    if whole
+        room = total + (total / 2) - (total / 2) % f
+        calls = push[calls, ['bufferData', 'ARRAY_BUFFER', str[room * 4], 'DYNAMIC_DRAW']]
+        packed_all = sys.base64[sys.float_bytes[c.verts, 4, true]]
+        calls = push[calls, ['bufferSubData', 'ARRAY_BUFFER', '0', 'base64f32:`packed_all`']]
+        remember['lory.sent', Sent[slice[c.verts, led, total], room, led, total]]
+        return calls
+    rest = slice[c.verts, led, total]
+    --- (what the last frame held from there on, where it kept it from
+    --- there or before: else all of the rest is sent)
+    i = 0
+    j = len[rest]
+    if was.from lte led
+        old = slice[was.verts, led - was.from, len[was.verts]]
+        if rest eq old
+            if was.from ne led
+                remember['lory.sent', Sent[rest, room, led, total]]
+            return calls
+        most = min[len[rest], len[old]]
+        run = 4096
+        while i + run lte most and slice[rest, i, i + run] eq slice[old, i, i + run]
+            i = i + run
+        while i lt most and rest[i] eq old[i]
+            i = i + 1
+        if len[rest] eq len[old]
+            while j - run gte i and slice[rest, j - run, j] eq slice[old, j - run, j]
+                j = j - run
+            while j gt i and rest[j - 1] eq old[j - 1]
+                j = j - 1
+    i = i - i % f
+    j = j + (f - j % f) % f
+    packed = sys.base64[sys.float_bytes[slice[rest, i, j], 4, true]]
+    calls = push[calls, ['bufferSubData', 'ARRAY_BUFFER', str[(led + i) * 4], 'base64f32:`packed`']]
+    remember['lory.sent', Sent[rest, room, led, total]]
+    calls
 
 --- the frame's calls: Lory's objects the first time, the atlas when it is
 --- missing characters, the vertices, and a draw per view
@@ -1179,10 +1393,13 @@ fn _made[c]
     --- (vertices the same as the last frame's are not sent again: the page's
     --- buffer holds them. Packed, sent and read back, they had been an
     --- eighth of a headset's frame, and most frames draw what the last did)
-    if n gt 0 and (fresh or c.verts ne recall['lory.sent', _none_sent[]].verts)
-        packed = sys.base64[sys.float_bytes[c.verts, 4, true]]
-        calls = push[calls, ['bufferData', 'ARRAY_BUFFER', 'base64f32:`packed`', 'DYNAMIC_DRAW']]
-        remember['lory.sent', Sent[c.verts]]
+    --- Of those that are not, only the run from the first that changed to
+    --- the last is: a page laid once whose pointer moves sends the ring and
+    --- the rays drawn after it, a field typed in its own vertices on)
+    if n gt 0
+        calls = _sent_calls[calls, c, fresh]
+    else
+        remember['lory.lead.now', _no_lead[]]
     --- (what is drawn once a frame before its views — a shadow's depth —
     --- into a target of its own, the frame's put back after)
     if len[c.early] gt 0

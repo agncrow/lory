@@ -1,0 +1,141 @@
+--- A small served app of widgets for Lory's drawn page (packages/drawn):
+--- a chart widget (a day's candles with volume, an entry and an exit, a
+--- level, a play-head the clock moves; a chart of bars and small charts that
+--- offer a pick), a table widget, a widget of words, a widget with no
+--- drawn form, and pictures — each module's drawn form named beside it
+--- (widgets/<name>.drawn.json), so that tests/drawn/walk.py can walk them
+--- drawn in a made-up headset. Its picture is an address of its own
+--- (`data:`: the app serves no files). Its bars and candles are made up here, as
+--- finchdash's routes answer them (GET /t/bars, /t/candles).
+use web, ui, math
+
+picked = ''
+pinned = ''
+saved = ''
+left_at = 15000
+play_wall = 0.0
+playing = false
+
+fn pick[said]
+    picked = said
+
+fn pick_row[sym]
+    picked = 'row `sym`'
+
+fn pin_row[sym]
+    pinned = sym
+
+fn save[words]
+    saved = words
+
+fn run_it[words]
+    saved = 'ran `len[words]`'
+
+--- the play-head: where it was left, or, playing, moved on from there by
+--- the clock (a minute of the chart a second), as finchdash's simulation
+--- reads its clock: each of the server's ticks moves it, a change of the
+--- chart widget's props and of the words over it
+fn start_play[]
+    play_wall = float[now[]]
+    playing = true
+
+fn stop_play[]
+    left_at = second
+    playing = false
+
+fn _second_at[on, at, wall, t]
+    if not on
+        return at
+    return min[18000, at + int[floor[(t - wall) * 60.0]]]
+
+derive second
+    return _second_at[playing, left_at, play_wall, float[now[]]]
+
+--- a made-up price at a second of the day
+fn price_at[s]
+    10.0 + 0.6 * sin[(0.0 + s) / 400.0] + 0.15 * sin[(0.0 + s) / 37.0]
+
+--- a list's words, a comma between each
+fn joined[parts]
+    join[parts, ',']
+
+fn _num[v]
+    fmt[v, decimals = 3]
+
+--- GET /t/bars?day=…&symbol=…: a symbol's one-second bars of an hour,
+--- the columns finchdash's /finch/bars answers ({s, o, h, l, c, v, prev})
+fn h_bars[req]
+    ss = slice[[''], 0, 0]
+    os = slice[[''], 0, 0]
+    hs = slice[[''], 0, 0]
+    lows = slice[[''], 0, 0]
+    cs = slice[[''], 0, 0]
+    vs = slice[[''], 0, 0]
+    for i in range[3600]
+        s = 14400 + i
+        o = price_at[s]
+        c = price_at[s + 1]
+        ss = push[ss, '`s`']
+        os = push[os, _num[o]]
+        cs = push[cs, _num[c]]
+        hs = push[hs, _num[max[o, c] + 0.01]]
+        lows = push[lows, _num[min[o, c] - 0.01]]
+        vs = push[vs, '`100 + (i * 37) % 400`']
+    return text['{"s": [`joined[ss]`], "o": [`joined[os]`], "h": [`joined[hs]`], "l": [`joined[lows]`], "c": [`joined[cs]`], "v": [`joined[vs]`], "prev": 9.9}']
+
+--- GET /t/candles?day=…&span=…&from=…&to=…: every symbol's candles, one
+--- symbol after another ({symbols, counts, s, o, h, l, c, v, pv})
+fn h_candles[req]
+    ss = slice[[''], 0, 0]
+    os = slice[[''], 0, 0]
+    hs = slice[[''], 0, 0]
+    lows = slice[[''], 0, 0]
+    cs = slice[[''], 0, 0]
+    vs = slice[[''], 0, 0]
+    ps = slice[[''], 0, 0]
+    for k in range[4]
+        for i in range[60]
+            s = 14400 + i * 60
+            o = price_at[s + k * 900]
+            c = price_at[s + k * 900 + 60]
+            ss = push[ss, '`s`']
+            os = push[os, _num[o]]
+            cs = push[cs, _num[c]]
+            hs = push[hs, _num[max[o, c] + 0.02]]
+            lows = push[lows, _num[min[o, c] - 0.02]]
+            vs = push[vs, '1000']
+            ps = push[ps, _num[c * 1000.0]]
+    return text['{"symbols": ["AA", "BB", "CC", "DD"], "counts": [60, 60, 60, 60], "s": [`joined[ss]`], "o": [`joined[os]`], "h": [`joined[hs]`], "l": [`joined[lows]`], "c": [`joined[cs]`], "v": [`joined[vs]`], "pv": [`joined[ps]`]}']
+
+--- the charts' spec, as finchdash's app/charts.co writes one
+fn chart_spec[second, playing]
+    minis = slice[[''], 0, 0]
+    for sym in ['AA', 'BB', 'CC', 'DD']
+        minis = push[minis, '{"id": "g-`sym`", "kind": "mini", "title": "`sym`", "day": "2026-11-06", "symbol": "`sym`", "span": 60, "base": 60, "from": 14400, "to": 18000, "head": `second`, "pick": true}']
+    return '{"min_w": 300, "max_cols": 2, "h": 260, "charts": [{"id": "main", "kind": "candles", "title": "AA by the minute", "day": "2026-11-06", "symbol": "AA", "span": 60, "from": 14400, "to": 18000, "head": `second`, "playing": `playing`, "volume": true, "vwap": true, "marks": [{"s": 14700, "p": 10.2, "w": "entry", "side": "buy"}, {"s": 14900, "p": 10.4, "w": "exit", "side": "sell"}], "lines": [{"p": 10.5, "w": "stop", "color": "#ef4444"}]}, {"id": "pnl", "kind": "bars", "title": "P&L by trade", "labels": ["one", "two", "three"], "values": [12, -5, 7], "pick": true}, `joined[minis]`]}'
+
+--- the table's spec, as finchdash's grid widget reads one: sixty rows,
+--- paged here at twenty-five
+fn grid_spec[]
+    syms = slice[[''], 0, 0]
+    pxs = slice[[''], 0, 0]
+    for i in range[60]
+        syms = push[syms, '"S`i + 10`"']
+        pxs = push[pxs, _num[price_at[i * 50]]]
+    return '{"key": "sym", "columns": [{"id": "sym", "header": "Symbol"}, {"id": "px", "header": "Price", "kind": "number", "places": 2}], "data": {"sym": [`joined[syms]`], "px": [`joined[pxs]`]}, "actions": ["Pin"], "focus": "S12"}'
+
+view home[]
+    return stack[
+        p['picked `picked` pinned `pinned` saved `saved` second `second`'],
+        row[button['Play', click = start_play], button['Stop', click = stop_play]],
+        widget['chart', props = map[spec = chart_spec[second, playing]], on = map[pick = pick]],
+        img[src = 'data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2280%22%20height=%2240%22%20viewBox=%220%200%2080%2040%22%3E%3Crect%20width=%2280%22%20height=%2240%22%20rx=%226%22%20fill=%22%231e293b%22/%3E%3Ccircle%20cx=%2220%22%20cy=%2220%22%20r=%2212%22%20fill=%22%2322c55e%22/%3E%3Ccircle%20cx=%2256%22%20cy=%2220%22%20r=%2212%22%20fill=%22%23ef4444%22/%3E%3C/svg%3E', alt = 'two dots', width = '80', height = '40'],
+        widget['notes', props = map[text = 'first line\nsecond line'], on = map[save = save, run = run_it]],
+        widget['mystery', props = map[a = 'b']],
+        widget['grid', props = map[spec = grid_spec[]], on = map[pick = pick_row, pin = pin_row]]
+    ]
+
+serve[3432, refresh = 1]
+route['/t/bars', 'GET', h_bars]
+route['/t/candles', 'GET', h_candles]
+page['/', home]

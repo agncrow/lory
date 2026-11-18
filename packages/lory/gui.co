@@ -87,8 +87,10 @@ struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, 
 --- met, the layers drawn this frame, the boxes the pointer cannot reach
 --- from here (layers over this part), the place in the order where a
 --- modal layer's controls begin (-1: none), the layers that will draw this
---- frame, and the control that opens each layer Lory holds
-struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round]
+--- frame, and the control that opens each layer Lory holds; the ids given
+--- boxes, in the order they were laid, and how many controls with a tip
+--- were laid (what a part kept keeps: `kept_as`)
+struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least]
 
 --- a layer as it was drawn: its id and box, whether it is modal, the box
 --- it was anchored to, whether the reader may dismiss it, and whether it
@@ -139,9 +141,16 @@ fn column[kids, gap = 10.0, align = '', pad = 0.0]
 --- places each down the row (`start`, `center` or `end`; '': controls
 --- centred on its line, containers at its top) and `justify` along it
 --- (`start`, `center`, `end`, `between` or `around`; a row justified is as
---- wide as the column it stands in)
-fn row[kids, gap = 10.0, align = '', justify = '', pad = 0.0]
-    _spaced[_node['row', '', '', kids], gap, align, justify, pad]
+--- wide as the column it stands in). With `wrap`, what does not fit the
+--- room it is given goes on to the next line, `gap` under (each line
+--- placed as `align` and `justify` say), and a control wider than the room
+--- alone is given the room (its words wrap): a row that fits is laid as
+--- one that does not wrap
+fn row[kids, gap = 10.0, align = '', justify = '', pad = 0.0, wrap = false]
+    n = _spaced[_node['row', '', '', kids], gap, align, justify, pad]
+    if wrap
+        n.nums['wrap'] = 1.0
+    n
 
 --- a card: its controls in a column, on a raised background, `pad` inside
 --- its edge
@@ -359,6 +368,17 @@ fn note[words]
 fn button[id, words]
     _node['button', id, words, _none[]]
 
+--- the button drawn quiet (the field's ground, an edge, the ink's words):
+--- one of several where another is the one to press; and drawn lit (the
+--- accent's tint and edge): the one of several that is on
+fn quiet[n]
+    n.nums['look'] = 1.0
+    n
+
+fn lit[n]
+    n.nums['look'] = 2.0
+    n
+
 --- a field to type in, holding `value`: of a `kind` (`text`, `password`
 --- shown as dots, `number` taking only a number's characters), showing a
 --- `hint` while it holds nothing, and `lines` high (more than one: a field
@@ -438,13 +458,19 @@ fn details[id, words, kids, expanded = false, held = false]
     n = _node['details', id, words, kids]
     shown = expanded
     if held
-        kept = recall['lory.gui', _fresh[]]
-        key = 'details:`id`'
-        if key in kept.raised
-            shown = kept.raised[key] gt 0.5
+        shown = details_open[id, expanded]
     n.num = _one[shown]
     n.nums['held'] = _one[held]
     n
+
+--- whether the held disclosure `id` is open (`expanded` till it is
+--- pressed)
+fn details_open[id, expanded]
+    kept = recall['lory.gui', _fresh[]]
+    key = 'details:`id`'
+    if key in kept.raised
+        return kept.raised[key] gt 0.5
+    expanded
 
 --- the app's bar: a raised ground with an edge under it, its controls in
 --- a row `justify`ed along it, as wide as the column it stands in
@@ -496,6 +522,14 @@ fn table[id, header, rows, tall]
     n.tall = tall
     n
 
+--- the table with its rows and cells toned: `tones` holds a text for each
+--- row, its first letter `m` for a row tinted (a marked one) and then a
+--- letter for each cell, `u` for one that rose (the success tone), `d` for
+--- one that fell (the danger tone), anything else as it is
+fn toned[n, tones]
+    n.opts['tones'] = join[tones, ',']
+    n
+
 --- the table with its row `i` shown chosen (the row the program holds
 --- picked; -1 for none)
 fn chosen[n, i]
@@ -541,6 +575,14 @@ fn space[tall]
 --- the control, `wide` CSS pixels wide
 fn sized[n, wide]
     n.wide = wide
+    n
+
+--- the control given the room its row's line has left (a page's body
+--- beside its list): in a wrapping row it stays on the line while 240
+--- CSS pixels or more are left, as wide as what is left, and goes to a
+--- line of its own, the row's whole width, where less is
+fn filling[n]
+    n.nums['fill'] = 1.0
     n
 
 --- ---- the look ----
@@ -596,22 +638,37 @@ fn _cols[p, n]
         ws = push[ws, w]
     ws
 
---- how big the control is, in CSS pixels, with `room` across
+--- how big the control is, in CSS pixels, with `room` across (a part
+--- kept, as it was last measured where it was made from the same)
 fn _measure[p, n, room]
+    if 'kept' in n.opts
+        got = _kept_size[p, n, room]
+        if got.w gte 0.0
+            return got
+        m = _measured[p, n, room]
+        name = _said[n, 'kept']
+        remember['lory.gui.size/`name`', _sized[p, n, room, m]]
+        return m
+    _measured[p, n, room]
+
+fn _measured[p, n, room]
     t = n.tag
     if t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text'
         size = _size_of[n]
         w = _words_w[p, n.words, size]
         lines = 1.0
-        if w gt room and room gt 0.0
-            lines = len[_wrap[p, n.words, size, room]] + 0.0
-            w = room
+        if (w gt room and room gt 0.0) or '\n' in n.words
+            broke = _wrap[p, n.words, size, room]
+            lines = len[broke] + 0.0
+            w = 0.0
+            for one in broke
+                w = max[w, _words_w[p, one, size]]
         return Size[w, lines * size * 1.4]
     if t eq 'button'
         --- (as wide as its words ask, or as it was sized: `sized`)
         if n.wide gt 0.0
-            return Size[n.wide, _control_h[]]
-        return Size[max[_words_w[p, n.words, 15.0] + 28.0, 64.0], _control_h[]]
+            return Size[n.wide, max[_control_h[], p.least]]
+        return Size[max[_words_w[p, n.words, 15.0] + 28.0, 64.0], max[_control_h[], p.least]]
     if t eq 'field'
         w = 220.0
         if n.wide gt 0.0
@@ -619,31 +676,31 @@ fn _measure[p, n, room]
         lines = _num[n, 'lines', 1.0]
         if lines gt 1.0
             return Size[w, lines * _line_of[] + 16.0]
-        return Size[w, _control_h[]]
+        return Size[w, max[_control_h[], p.least]]
     if t eq 'select'
         w = 60.0
         for o in n.items
             w = max[w, _words_w[p, o, 15.0] + 48.0]
         if n.wide gt 0.0
             w = n.wide
-        return Size[w, _control_h[]]
+        return Size[w, max[_control_h[], p.least]]
     if t eq 'slider' or t eq 'progress'
         w = 200.0
         if n.wide gt 0.0
             w = n.wide
         if t eq 'progress'
             return Size[w, 8.0]
-        return Size[w, 28.0]
+        return Size[w, max[28.0, p.least]]
     if t eq 'toggle'
-        return Size[48.0 + _words_w[p, n.words, 15.0], 24.0]
+        return Size[48.0 + _words_w[p, n.words, 15.0], max[24.0, p.least]]
     if t eq 'checkbox'
-        return Size[26.0 + _words_w[p, n.words, 15.0], 24.0]
+        return Size[26.0 + _words_w[p, n.words, 15.0], max[24.0, p.least]]
     if t eq 'radio'
         w = 0.0
         for o in n.items
             w = max[w, 26.0 + _words_w[p, o, 15.0]]
         k = len[n.items] + 0.0
-        return Size[w, k * 24.0 + max[0.0, k - 1.0] * 6.0]
+        return Size[w, k * max[24.0, p.least] + max[0.0, k - 1.0] * 6.0]
     if t eq 'tabs' or t eq 'nav'
         w = 0.0
         for o in n.items
@@ -651,8 +708,8 @@ fn _measure[p, n, room]
         if n.wide gt 0.0
             w = n.wide
         if t eq 'tabs'
-            return Size[w, 38.0]
-        return Size[w, _control_h[]]
+            return Size[w, max[38.0, p.least]]
+        return Size[w, max[_control_h[], p.least]]
     if t eq 'space'
         return Size[0.0, n.tall]
     if t eq 'divider'
@@ -679,10 +736,12 @@ fn _measure[p, n, room]
         return _grid_size[p, n, room]
     if t eq 'item'
         m = _line_size[p, n.kids, 8.0]
+        if room gt 0.0 and m.w + 20.0 gt room and len[n.kids] eq 1
+            m = _measure[p, n.kids[0], max[1.0, room - 20.0]]
         w = m.w + 20.0
         if n.wide gt 0.0
             w = n.wide
-        return Size[w, max[m.h + 12.0, 32.0]]
+        return Size[w, max[m.h + 12.0, max[32.0, p.least]]]
     if t eq 'details'
         summary = _words_w[p, n.words, 15.0] + 30.0
         h = _control_h[]
@@ -695,6 +754,19 @@ fn _measure[p, n, room]
     if _across[n]
         gap = _num[n, 'gap', _gap[]]
         pad = _num[n, 'pad', 0.0]
+        if _on[n, 'wrap'] and room gt 0.0
+            fw = 0.0
+            fh = 0.0
+            first = true
+            for l in _flow[p, n, max[1.0, room - 2.0 * pad]]
+                fw = max[fw, l.w]
+                if not first
+                    fh = fh + gap
+                fh = fh + l.h
+                first = false
+            if n.wide gt 0.0
+                fw = n.wide - 2.0 * pad
+            return Size[fw + 2.0 * pad, fh + 2.0 * pad]
         m = _line_size[p, n.kids, gap]
         w = m.w + 2.0 * pad
         if n.wide gt 0.0
@@ -750,6 +822,116 @@ fn _line_size[p, kids, gap]
             first = false
     Size[w, h]
 
+--- a wrapping row's lines: which of its controls each holds, how wide
+--- and how tall it is, with `room` across (a control wider than the room
+--- is measured in the room, alone on its line)
+struct Line [kids, w, h]
+
+fn _flow[p, n, room]
+    gap = _num[n, 'gap', _gap[]]
+    lines = slice[[Line[slice[[0], 0, 0], 0.0, 0.0]], 0, 0]
+    cur = slice[[0], 0, 0]
+    w = 0.0
+    h = 0.0
+    i = 0
+    for k in n.kids
+        if k.tag ne 'layer'
+            left = room
+            if len[cur] gt 0
+                left = room - w - gap
+            m = _flow_size[p, k, room, left]
+            add = m.w
+            if len[cur] gt 0
+                add = gap + m.w
+            if len[cur] gt 0 and w + add gt room + 0.5
+                lines = push[lines, Line[cur, w, h]]
+                cur = [i]
+                w = m.w
+                h = m.h
+            else
+                cur = push[cur, i]
+                w = w + add
+                h = max[h, m.h]
+        i = i + 1
+    if len[cur] gt 0
+        lines = push[lines, Line[cur, w, h]]
+    lines
+
+--- a control's size in a wrapping row: its own, or in the room where it
+--- is wider
+fn _flow_size[p, k, room, left]
+    if _on[k, 'fill']
+        if left gte 240.0
+            fm = _measure[p, k, left]
+            return Size[left, fm.h]
+        fm = _measure[p, k, room]
+        return Size[room, fm.h]
+    m = _measure[p, k, 0.0]
+    if m.w gt room
+        m = _measure[p, k, room]
+        return Size[min[m.w, room], m.h]
+    m
+
+--- a wrapping row's controls, line by line (as a row that does not wrap
+--- where they fit on one)
+fn _flowed[p, n, x, y, w, h]
+    s = p.s
+    look = p.look
+    room = w / s - 2.0 * _num[n, 'pad', 0.0]
+    lines = _flow[p, n, max[1.0, room]]
+    fills = false
+    for k in n.kids
+        if _on[k, 'fill']
+            fills = true
+    if len[lines] lt 2 and not fills
+        return _lined[p, n, x, y, w, h]
+    gap = _num[n, 'gap', _gap[]] * s
+    pad = _num[n, 'pad', 0.0] * s
+    ix = x + pad
+    ly = y + pad
+    iw = w - 2.0 * pad
+    align = _opt[n, 'align', '']
+    justify = _opt[n, 'justify', 'start']
+    for l in lines
+        count = len[l.kids]
+        lh = l.h * s
+        free = iw - l.w * s
+        lead = 0.0
+        between = gap
+        if free gt 0.0
+            if justify eq 'center'
+                lead = free / 2.0
+            if justify eq 'end'
+                lead = free
+            if justify eq 'between' and count gt 1
+                between = gap + free / (count - 1.0)
+            if justify eq 'around' and count gt 0
+                lead = free / (2.0 * count)
+                between = gap + free / (0.0 + count)
+        cx = ix + lead
+        used = 0.0
+        for i in l.kids
+            k = n.kids[i]
+            km = _flow_size[p, k, room, room - used]
+            used = used + km.w + _num[n, 'gap', _gap[]]
+            kw = km.w * s
+            kh = km.h * s
+            if k.tag eq 'divider'
+                p.c = lory.rect[p.c, cx, ly, 1.0 * s, lh, look.edge]
+            else
+                ky = ly + (lh - kh) / 2.0
+                if (align eq '' and _holds[k]) or align eq 'start'
+                    ky = ly
+                if align eq 'end'
+                    ky = ly + lh - kh
+                p = _place[p, k, cx, ky, kw]
+            cx = cx + kw + between
+        ly = ly + lh + gap
+    for k in n.kids
+        if k.tag eq 'layer'
+            p = _place[p, k, ix, y + pad, 0.0]
+    p
+
 --- the words' size: a heading's, a note's, a text's own
 fn _size_of[n]
     if n.tag eq 'text'
@@ -800,21 +982,58 @@ fn _grid_size[p, n, room]
         first = false
     Size[cell * cols + gap * (cols - 1.0), h]
 
---- the words broken into lines no wider than `room`
+--- the words broken into lines no wider than `room` (none where it is 0):
+--- at each line's end (`\n`), between words, and in a word wider than
+--- the room alone, where the room ends (a path, a long number)
 fn _wrap[p, words, size, room]
-    lines = []
-    typed = ''
-    for word in split[words, ' ']
-        tried = word
-        if typed ne ''
-            tried = '`typed` `word`'
-        if typed ne '' and _words_w[p, tried, size] gt room
-            lines = push[lines, typed]
-            typed = word
-        else
-            typed = tried
-    lines = push[lines, typed]
+    lines = slice[[''], 0, 0]
+    for para in split[words, '\n']
+        typed = ''
+        for word in split[para, ' ']
+            tried = word
+            if typed ne ''
+                tried = '`typed` `word`'
+            if typed ne '' and room gt 0.0 and _words_w[p, tried, size] gt room
+                lines = push[lines, typed]
+                typed = word
+            else
+                typed = tried
+            if room gt 0.0 and _words_w[p, typed, size] gt room
+                parts = _broken[p, typed, size, room]
+                k = 0
+                while k lt len[parts] - 1
+                    lines = push[lines, parts[k]]
+                    k = k + 1
+                typed = parts[len[parts] - 1]
+        lines = push[lines, typed]
     lines
+
+--- words cut to fit `room` (CSS pixels), an ellipsis where they were cut
+fn _fitted[p, words, size, room]
+    if room lte 0.0 or _words_w[p, words, size] lte room
+        return words
+    letters = split[words, '']
+    k = len[letters]
+    cut = '`words`…'
+    while k gt 0 and _words_w[p, cut, size] gt room
+        k = k - 1
+        kept = join[slice[letters, 0, k], '']
+        cut = '`kept`…'
+    cut
+
+--- a word too wide for the room in pieces each as wide as the room holds
+--- (a piece at least a letter)
+fn _broken[p, word, size, room]
+    out = slice[[''], 0, 0]
+    piece = ''
+    for ch in split[word, '']
+        tried = '`piece``ch`'
+        if piece ne '' and _words_w[p, tried, size] gt room
+            out = push[out, piece]
+            piece = ch
+        else
+            piece = tried
+    push[out, piece]
 
 --- ---- input ----
 
@@ -843,13 +1062,13 @@ fn _event[p, id, act, words, num]
 fn _box[p, id, x, y, w, h]
     if id ne ''
         p.boxes[id] = [x / p.s, y / p.s, w / p.s, h / p.s]
+        p.ids = push[p.ids, id]
     p
 
 --- the pointer over the box (it is hovered)
 fn _hovered[p, x, y, w, h]
-    c = p.c
     if _pointer_in[p, x, y, w, h] and _shows[p, x, y, w, h]
-        if lory.shows[c, lory.pointer_x[c], lory.pointer_y[c], 1.0, 1.0]
+        if lory.shows[p.c, lory.pointer_x[p.c], lory.pointer_y[p.c], 1.0, 1.0]
             return true
     false
 
@@ -973,8 +1192,14 @@ fn _scaled_from[c, from, cx, cy, k, outer]
     c.verts = vs
     c
 
---- the control drawn where it stands
+--- the control drawn where it stands (a part kept, put back where it
+--- can be: `kept_as`)
 fn _drawn_at[p, n, x, y, w]
+    if 'kept' in n.opts
+        return _kept_at[p, n, x, y, w]
+    _drawn_bare[p, n, x, y, w]
+
+fn _drawn_bare[p, n, x, y, w]
     t = n.tag
     s = p.s
     look = p.look
@@ -1010,14 +1235,26 @@ fn _drawn_at[p, n, x, y, w]
             held.focus = n.id
             p.held = held
         p.order = push[p.order, n.id]
+        kind = _num[n, 'look', 0.0]
         fill = look.accent
+        ink = look.on_accent
+        if kind eq 1.0
+            fill = look.field
+            ink = look.ink
+        if kind eq 2.0
+            fill = lory.mix[look.panel, look.accent, 0.28]
+            ink = look.ink
         if hot
-            fill = lory.mix[look.accent, lory.white[], 0.12]
+            fill = lory.mix[fill, lory.white[], 0.12]
         if p.held.press eq n.id and lory.pressed[p.c]
-            fill = lory.mix[look.accent, lory.black[], 0.15]
+            fill = lory.mix[fill, lory.black[], 0.15]
         p.c = lory.round_rect[p.c, x, y, bw, h, _corner[p, 8.0], fill]
+        if kind eq 1.0
+            p.c = lory.round_outline[p.c, x, y, bw, h, _corner[p, 8.0], 1.0 * s, look.edge]
+        if kind eq 2.0
+            p.c = lory.round_outline[p.c, x, y, bw, h, _corner[p, 8.0], 2.0 * s, look.accent]
         p = _focus_ring[p, n.id, x, y, bw, h, 8.0 * s]
-        p.c = lory.text_centered[p.c, x + bw / 2.0, y + h / 2.0, n.words, 15.0 * s, look.on_accent]
+        p.c = lory.text_centered[p.c, x + bw / 2.0, y + h / 2.0, n.words, 15.0 * s, _readable[ink, fill]]
         if hot
             p = _cursor[p, n.id, 'pointer']
         return p
@@ -1059,10 +1296,13 @@ fn _drawn_at[p, n, x, y, w]
     if t eq 'grid'
         return _gridded[p, n, x, y, w]
     from = len[p.order]
-    if _across[n]
-        p = _lined[p, n, x, y, w, h]
+    if _across[n] and _on[n, 'wrap']
+        p = _flowed[p, n, x, y, w, h]
     else
-        p = _stacked[p, n, x, y, w, h]
+        if _across[n]
+            p = _lined[p, n, x, y, w, h]
+        else
+            p = _stacked[p, n, x, y, w, h]
     if t eq 'roving'
         p = _roved[p, n, from]
     p
@@ -1164,6 +1404,7 @@ fn _stacked[p, n, x, y, w, h]
             p.c = lory.round_rect[p.c, x, y, w, h, _corner[p, 12.0], look.panel]
             p.c = lory.round_outline[p.c, x, y, w, h, _corner[p, 12.0], 1.0 * s, look.edge]
     kept = lory.clipped[p.c]
+    first_id = len[p.ids]
     if t eq 'scroll'
         p = _scrolled[p, n, x, y, w, h]
         iy = y - _scroll_of[p, n.id] * s
@@ -1191,7 +1432,45 @@ fn _stacked[p, n, x, y, w, h]
         i = i + 1
     if t eq 'scroll'
         p.c = lory.unclip[p.c, kept]
+        inner = (iy - gap - (y - _scroll_of[p, n.id] * s)) / s
+        p = _windowed[p, n, first_id, x, y, w, h, inner]
     p
+
+--- the controls laid in a scrolled column, each noted with the column's
+--- window (`in:<column's id>|<control's id>`: its left, top, width and
+--- height, how far it is scrolled and how far it scrolls): a control
+--- outside it is laid but not shown, and a program that presses for its
+--- reader brings it in first (`scrolled_to`)
+fn _windowed[p, n, first_id, x, y, w, h, inner]
+    s = p.s
+    at = _scroll_of[p, n.id]
+    most = max[0.0, inner - n.tall]
+    window = [x / s, y / s, w / s, h / s, at, most]
+    i = first_id
+    while i lt len[p.ids]
+        one = p.ids[i]
+        if one ne n.id and not starts[one, 'in:']
+            p.boxes['in:`n.id`|`one`'] = window
+        i = i + 1
+    --- (listed with the boxes laid, so a part kept with them keeps them)
+    k = len[p.ids]
+    i = first_id
+    while i lt k
+        one = p.ids[i]
+        if one ne n.id and not starts[one, 'in:']
+            p.ids = push[p.ids, 'in:`n.id`|`one`']
+        i = i + 1
+    p
+
+--- the scrolled column of that id scrolled to `at` (CSS pixels from its
+--- top), laid so from the next frame (the parts kept laid anew: none
+--- was touched)
+fn scrolled_to[id, at]
+    held = recall['lory.gui', _fresh[]]
+    held.scrolls[id] = max[0.0, at]
+    remember['lory.gui', held]
+    forget_kept[]
+    id
 
 --- a row's controls side by side (a header's, a group's in a row)
 fn _lined[p, n, x, y, w, h]
@@ -1372,6 +1651,9 @@ fn _item[p, n, x, y, w, h]
     while i lt len[n.kids]
         k = n.kids[i]
         km = _measure[p, k, 0.0]
+        --- (its one control wider than the entry: given the entry's room)
+        if len[n.kids] eq 1 and km.w * s gt w - 20.0 * s
+            km = _measure[p, k, max[1.0, w / s - 20.0]]
         p = _place[p, k, cx, y + (h - km.h * s) / 2.0, km.w * s]
         cx = cx + (km.w + 8.0) * s
         i = i + 1
@@ -1906,6 +2188,7 @@ fn _present[n, held]
 fn _tipped[p, n]
     if not (n.id in p.boxes)
         return p
+    p.tips = p.tips + 1
     s = p.s
     b = p.boxes[n.id]
     key = 'tip:`n.id`'
@@ -2015,8 +2298,13 @@ fn _covered[p, x, y]
 
 --- whether the pointer stands in the box and reaches it
 fn _pointer_in[p, x, y, w, h]
-    c = p.c
-    lory.pointing[c] and _inside[lory.pointer_x[c], lory.pointer_y[c], x, y, w, h] and not _covered[p, lory.pointer_x[c], lory.pointer_y[c]]
+    --- (the canvas read where it lies: a copy of it is every vertex drawn
+    --- so far, and this is asked of every control a frame)
+    if not lory.pointing[p.c]
+        return false
+    px = lory.pointer_x[p.c]
+    py = lory.pointer_y[p.c]
+    _inside[px, py, x, y, w, h] and not _covered[p, px, py]
 
 --- a group of choices, one chosen (a radio group): one stop of Tab, the
 --- arrows choosing the next or the one before (round past the ends), space
@@ -2033,8 +2321,8 @@ fn _radio[p, n, x, y, w, h]
             chosen = i
         i = i + 1
     pick = -1
-    rh = 24.0 * s
-    step = 30.0 * s
+    rh = max[24.0, p.least] * s
+    step = rh + 6.0 * s
     i = 0
     while i lt k
         oy = y + step * i
@@ -2366,7 +2654,8 @@ fn _field[p, n, x, y, w, h]
     shown = _shown_chars[split[typed, ''], kind]
     line = lory.line_height[p.c, 15.0 * s]
     if len[shown] eq 0
-        p.c = lory.text[p.c, x + 10.0 * s, y + (min[h, _control_h[] * s] - line) / 2.0, _opt[n, 'hint', ''], 15.0 * s, look.muted]
+        hint = _fitted[p, _opt[n, 'hint', ''], 15.0, w / s - 20.0]
+        p.c = lory.text[p.c, x + 10.0 * s, y + (min[h, _control_h[] * s] - line) / 2.0, hint, 15.0 * s, look.muted]
     rows = [[0, len[shown]]]
     if multi
         rows = _rows_of[p, shown, w / s - 20.0]
@@ -2390,7 +2679,7 @@ fn _field[p, n, x, y, w, h]
             p.c = lory.rect[p.c, tx + from_x, ty, max[2.0 * s, to_x - from_x], line, lory.fade[look.accent, 0.35]]
         p.c = lory.text[p.c, tx, ty, piece, 15.0 * s, look.ink]
         if focused and hi eq lo and caret gte a and (caret lt b or (caret eq b and (r eq len[rows] - 1 or b eq len[shown] or shown[b] ne '\n')))
-            if (int[lory.time[p.c] / 530.0] % 2) eq 0 and _row_at[rows, caret] eq r
+            if _blink[p.c] eq 0 and _row_at[rows, caret] eq r
                 cx = tx + lory.measure[p.c, join[slice[shown, a, caret], ''], 15.0 * s]
                 p.c = lory.rect[p.c, cx + 1.0 * s, ty, 1.5 * s, line, look.ink]
         r = r + 1
@@ -2765,11 +3054,19 @@ fn _table[p, n, x, y, w, h]
     p.c = lory.clip[p.c, x, y + rh, w, body_h]
     first = int[at / rh]
     last = min[len[n.rows], first + int[body_h / rh] + 2]
+    tones = split[_opt[n, 'tones', ''], ',']
+    rose = _readable[look.success, look.panel]
+    fell = _readable[look.danger, look.panel]
     i = first
     while i lt last
         r = n.rows[i]
         ry = y + rh + rh * i - at
         inside = _pointer_in[p, x, ry, w, rh] and ry + rh gt y + rh
+        tone = ['']
+        if i lt len[tones]
+            tone = split[tones[i], '']
+        if len[tone] gt 0 and tone[0] eq 'm'
+            p.c = lory.rect[p.c, x + 1.0 * s, ry, w - 2.0 * s, rh, lory.mix[look.panel, look.warning, 0.2]]
         if 0.0 + i eq n.num - 1.0
             p.c = lory.rect[p.c, x + 1.0 * s, ry, w - 2.0 * s, rh, lory.fade[look.accent, 0.28]]
         else
@@ -2783,7 +3080,13 @@ fn _table[p, n, x, y, w, h]
                 p = _event[p, n.id, 'choose', first_cell, i + 0.0]
         cx = x
         for j in range[min[len[r], len[cols]]]
-            p.c = lory.text[p.c, cx + 12.0 * s, ry + (rh - lory.line_height[p.c, 14.0 * s]) / 2.0, r[j], 14.0 * s, look.ink]
+            color = look.ink
+            if j + 1 lt len[tone]
+                if tone[j + 1] eq 'u'
+                    color = rose
+                if tone[j + 1] eq 'd'
+                    color = fell
+            p.c = lory.text[p.c, cx + 12.0 * s, ry + (rh - lory.line_height[p.c, 14.0 * s]) / 2.0, r[j], 14.0 * s, color]
             cx = cx + cols[j] * s
         if i + 1 lt len[n.rows]
             p.c = lory.rect[p.c, x + 8.0 * s, ry + rh - 1.0 * s, w - 16.0 * s, 1.0 * s, lory.fade[look.edge, 0.6]]
@@ -2884,6 +3187,226 @@ fn _tabbed[p]
 
 --- the tree drawn on the canvas at (x, y), `w` CSS pixels wide, in the
 --- look given, and what the reader did to it this frame
+--- ---- parts kept ----
+---
+--- A part of the tree the program marks kept (`kept_as[n, name, sig]`: a name
+--- of its own and what it was made from) is laid once, and what laying it
+--- came to is kept: its size, its vertices, its controls' boxes and its
+--- stops of Tab. A later pass that meets it made from the same (`sig`) and
+--- as wide puts it back where it now stands, moved there, and lays none
+--- of it, unless the reader does something to it this frame: a press, a
+--- release or a wheel over it, the focus in it or just gone from it (a
+--- field's caret blinks), one of its controls held (a slider dragged), a
+--- select of it open, or the pointer over it where it has tips. A long
+--- page whose table changed lays the table and puts the rest back. Its
+--- painters are not called again: what they draw is kept with it.
+
+fn kept_as[n, name, sig]
+    n.opts['kept'] = name
+    n.opts['sig'] = sig
+    n
+
+--- the sizes a kept part was measured to, by the room it was given
+struct KeptSize [sig, rooms, ws, hs]
+
+--- a kept part as it was laid: what it was made from, how wide, where and
+--- how tall, the clip it was laid in, its controls' boxes (in the order
+--- laid), its stops of Tab, the focus in it, whether it has tips, and the
+--- caret's blink then
+struct Kept [sig, w, x, y, h, clip, ids, boxes, order, focus, tips, blink, hot, asks, hover]
+
+--- a kept part's vertices, as it was laid (gui's own record: a canvas
+--- read through the pass may hold a failure, and what is kept with it does)
+struct KeptVerts [verts]
+
+fn _no_sizes[]
+    KeptSize['', slice[[0.0], 0, 0], slice[[0.0], 0, 0], slice[[0.0], 0, 0]]
+
+fn _no_kept[]
+    Kept['', -1.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], slice[[''], 0, 0], map['' = [0.0]], slice[[''], 0, 0], '', false, 0, '', slice[[['']], 0, 0], '']
+
+--- what a kept part was made from, as its program says, the letters it
+--- is drawn with and its scale
+fn _kept_sig[p, n]
+    given = _said[n, 'sig']
+    '`given`|`lory.lettering[p.c]`|`p.s`'
+
+--- a control's option in words, '' where it has none (read so that it
+--- cannot fail: what is kept with it must not)
+fn _said[n, name]
+    if not (name in n.opts)
+        return ''
+    v = n.opts[name]
+    if not v.ok
+        return ''
+    '`v`'
+
+fn _kept_size[p, n, room]
+    name = _said[n, 'kept']
+    sz = recall['lory.gui.size/`name`', _no_sizes[]]
+    if sz.sig eq _kept_sig[p, n]
+        i = 0
+        for r in sz.rooms
+            if r eq room
+                return Size[sz.ws[i], sz.hs[i]]
+            i = i + 1
+    Size[-1.0, 0.0]
+
+fn _sized[p, n, room, m]
+    name = _said[n, 'kept']
+    sz = recall['lory.gui.size/`name`', _no_sizes[]]
+    sig = _kept_sig[p, n]
+    if sz.sig ne sig or len[sz.rooms] gte 4
+        sz = _no_sizes[]
+        sz.sig = sig
+    sz.rooms = push[sz.rooms, room]
+    sz.ws = push[sz.ws, m.w]
+    sz.hs = push[sz.hs, m.h]
+    sz
+
+--- the caret's blink now (a field with the focus shows it every other);
+--- in a headset it is steady (each blink lays the field's part again, a
+--- frame's work a headset does not have to spare)
+fn _blink[c]
+    if xr.in_headset[c]
+        return 0
+    int[lory.time[c] / 530.0] % 2
+
+--- whether the reader does something to the kept part this frame (where
+--- it stands now: x, y)
+fn _kept_touched[p, k, x, y]
+    f = p.held.focus
+    if k.focus ne '' and k.focus ne f
+        return true
+    if f ne '' and f in k.boxes
+        if _blink[p.c] ne k.blink
+            return true
+        for e in lory.events[p.c]
+            if e.on eq 'key' or e.on eq 'text'
+                return true
+    if p.held.press ne '' and p.held.press in k.boxes
+        return true
+    if p.held.open ne '' and p.held.open in k.boxes
+        return true
+    for e in lory.events[p.c]
+        if (e.on eq 'down' or e.on eq 'up' or e.on eq 'wheel') and _inside[e.x, e.y, x, y, k.w, k.h]
+            return true
+    if k.tips and _pointer_in[p, x, y, k.w, k.h]
+        return true
+    _hot_in[p, k.ids, k.boxes, (x - k.x) / p.s, (y - k.y) / p.s] ne k.hot
+
+--- the last control of these the pointer is over (boxes moved by dx, dy;
+--- what is hovered shows it)
+fn _hot_in[p, ids, boxes, dx, dy]
+    if not lory.pointing[p.c]
+        return ''
+    px = lory.pointer_x[p.c] / p.s
+    py = lory.pointer_y[p.c] / p.s
+    hot = ''
+    for id in ids
+        b = boxes[id]
+        if len[b] eq 4 and px gte b[0] + dx and py gte b[1] + dy and px lt b[0] + dx + b[2] and py lt b[1] + dy + b[3]
+            hot = id
+    hot
+
+fn _kept_at[p, n, x, y, w]
+    name = _said[n, 'kept']
+    sig = _kept_sig[p, n]
+    k = recall['lory.gui.kept/`name`', _no_kept[]]
+    if k.sig eq sig and k.w eq w and not _kept_touched[p, k, x, y]
+        return _kept_back[p, k, name, x, y]
+    --- (the canvas read through functions given it: read as a field of
+    --- the pass, it is copied whole, every vertex drawn so far)
+    from = _verts_n[p.c]
+    lacking = _lacking[p.c]
+    ids_from = len[p.ids]
+    order_from = len[p.order]
+    layers_from = len[p.layers]
+    tips_from = p.tips
+    asks_from = _asks_n[p.c]
+    images = _images_n[p.c]
+    openers = len[p.openers]
+    hover = p.held.hover
+    clip = lory.clipped[p.c]
+    --- (what the reader did may change its size: an opened disclosure)
+    if k.sig eq sig
+        remember['lory.gui.size/`name`', _no_sizes[]]
+    p = _drawn_bare[p, n, x, y, w]
+    --- (kept where it laid all it holds: none of its letters missing from
+    --- the atlas, no layer met in it to be drawn over the rest)
+    if _lacking[p.c] eq lacking and len[p.layers] eq layers_from and _images_n[p.c] eq images and len[p.openers] eq openers
+        m = _measure[p, n, w / p.s]
+        ids = slice[p.ids, ids_from, len[p.ids]]
+        boxes = map['' = [0.0]]
+        focus = ''
+        for id in ids
+            boxes[id] = p.boxes[id]
+            if id eq p.held.focus
+                focus = id
+        remember['lory.gui.verts/`name`', KeptVerts[_verts_from[p.c, from]]]
+        remember['lory.gui.kept/`name`', Kept[sig, w, x, y, m.h * p.s, clip, ids, boxes, slice[p.order, order_from, len[p.order]], focus, p.tips gt tips_from, _blink[p.c], _hot_in[p, ids, boxes, 0.0, 0.0], _asks_from[p.c, asks_from], _hover_in[p.held.hover, hover, boxes]]]
+    p
+
+--- the canvas's vertices so far (numbers), the letters it lacks, its asks
+--- and its images, and what was drawn and asked from a place on
+fn _verts_n[c]
+    len[c.verts]
+
+fn _lacking[c]
+    c.missing
+
+fn _asks_n[c]
+    len[c.asks]
+
+fn _images_n[c]
+    len[c.seg_at]
+
+fn _verts_from[c, from]
+    slice[c.verts, from, len[c.verts]]
+
+fn _asks_from[c, from]
+    slice[c.asks, from, len[c.asks]]
+
+--- a kept part put back where it now stands: its vertices moved there
+--- (and what was clipped to the clip it was laid in, to the clip now), its
+--- boxes and its stops of Tab
+fn _kept_back[p, k, name, x, y]
+    dx = x - k.x
+    dy = y - k.y
+    laid = recall['lory.gui.verts/`name`', KeptVerts[slice[[0.0], 0, 0]]]
+    p.c = lory.moved_onto[p.c, laid.verts, dx, dy, k.clip]
+    s = p.s
+    for id in k.ids
+        b = k.boxes[id]
+        p.boxes[id] = [b[0] + dx / s, b[1] + dy / s, b[2], b[3]]
+        --- (a scrolled column's window, and how far it scrolls)
+        if len[b] eq 6
+            p.boxes[id] = [b[0] + dx / s, b[1] + dy / s, b[2], b[3], b[4], b[5]]
+        p.ids = push[p.ids, id]
+    for id in k.order
+        p.order = push[p.order, id]
+    for a in k.asks
+        p.c = lory.ask[p.c, a]
+    if k.hover ne ''
+        p.held.hover = k.hover
+    if k.tips
+        p.tips = p.tips + 1
+    p
+
+--- the control of the part the pointer's shape was asked for (none where
+--- no control of it asked)
+fn _hover_in[got, was, boxes]
+    if got ne was and got in boxes
+        return got
+    ''
+
+--- the kept parts forgotten (a program whose tree is made anew)
+fn forget_kept[]
+    forget['lory.gui.kept']
+    forget['lory.gui.verts']
+    forget['lory.gui.size']
+    ''
+
 --- ---- a keyboard drawn in a headset ----
 ---
 --- A headset's browser shows no keyboard over an immersive page, so a
@@ -2980,34 +3503,75 @@ fn _drawn_keys[p]
     c = p.c
     if not (xr.in_headset[c] and p.held.focus ne '' and p.held.focus in p.held.texts)
         return p
-    s = p.s
-    board = keys_of[c, p.held.caps]
-    look = p.look
+    c = keys_drawn[c, p.look, p.s, p.held.caps]
+    p.c = key_hot[c, p.look, p.s, p.held.caps]
+    p
+
+--- whether a headset's drawn keyboard is up: a field has the focus
+fn keys_up[c]
+    held = recall['lory.gui', _fresh[]]
+    xr.in_headset[c] and held.focus ne '' and held.focus in held.texts
+
+--- whether its shift is on
+fn keys_caps[]
+    recall['lory.gui', _fresh[]].caps
+
+--- the drawn keyboard's ground and keys, none of them under the pointer
+--- (`s` its scale: CSS pixels to the canvas's; what does not change while
+--- it is up, laid once by a program that keeps it: `key_hot` draws the
+--- key the pointer is over)
+fn keys_drawn[c, look, s, caps]
+    board = keys_of[c, caps]
     lo = board[0]
     last = board[len[board] - 1]
     pad = 8.0 * s
     c = lory.round_rect[c, lo.x - pad, lo.y - pad, (last.x + last.w) - lo.x + 2.0 * pad, (last.y + last.h) - lo.y + 2.0 * pad, 12.0 * s, lory.fade[look.panel, 0.97]]
     for k in board
-        hot = lory.pointing[c] and lory.pointer_x[c] gte k.x and lory.pointer_y[c] gte k.y and lory.pointer_x[c] lt k.x + k.w and lory.pointer_y[c] lt k.y + k.h
-        fill = look.field
-        if hot
-            fill = look.hover
-        if k.face eq '⇧' and p.held.caps
-            fill = look.accent
-        c = lory.round_rect[c, k.x + 2.0 * s, k.y + 2.0 * s, k.w - 4.0 * s, k.h - 4.0 * s, 6.0 * s, fill]
-        face = k.face
-        if face eq ' '
-            face = 'space'
-        c = lory.text_centered[c, k.x + k.w / 2.0, k.y + k.h / 2.0, face, 18.0 * s, look.ink]
-    p.c = c
-    p
+        c = _key_drawn[c, k, look, s, caps, false]
+    c
 
-fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
+--- the key the pointer is over, drawn again over the keyboard, hovered
+fn key_hot[c, look, s, caps]
+    if not lory.pointing[c]
+        return c
+    for k in keys_of[c, caps]
+        if lory.pointer_x[c] gte k.x and lory.pointer_y[c] gte k.y and lory.pointer_x[c] lt k.x + k.w and lory.pointer_y[c] lt k.y + k.h
+            c = _key_drawn[c, k, look, s, caps, true]
+    c
+
+fn _key_drawn[c, k, look, s, caps, hot]
+    fill = look.field
+    if hot
+        fill = look.hover
+    if k.face eq '⇧' and caps
+        fill = look.accent
+    c = lory.round_rect[c, k.x + 2.0 * s, k.y + 2.0 * s, k.w - 4.0 * s, k.h - 4.0 * s, 6.0 * s, fill]
+    face = k.face
+    if face eq ' '
+        face = 'space'
+    lory.text_centered[c, k.x + k.w / 2.0, k.y + k.h / 2.0, face, 18.0 * s, look.ink]
+
+--- the frame's presses on a headset's drawn keyboard made the typing they
+--- stand for, and its shift turned: for a program that lays its controls
+--- by more than one `show_at` (`board = false` to each), done once a frame
+--- before them, and each given the events
+fn keys_typed[c]
+    held = recall['lory.gui', _fresh[]]
+    held = _shifted[c, held]
+    remember['lory.gui', held]
+    _typed_keys[c, held]
+
+--- (`least`: the least height, in CSS pixels, of what is pressed — a
+--- checkbox's or a toggle's line, a radio's option, an entry — where a
+--- theme asks more of a target than gui's own 24 to 32: a headset's 48 dp)
+fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, least = 0.0]
     held = recall['lory.gui', _fresh[]]
     held.hover = ''
-    --- (a headset's drawn keyboard types into the field with the focus)
-    held = _shifted[c, held]
-    c = _typed_keys[c, held]
+    --- (a headset's drawn keyboard types into the field with the focus;
+    --- a program that lays it itself says `board = false`: `keys_typed`)
+    if board
+        held = _shifted[c, held]
+        c = _typed_keys[c, held]
     was_focus = held.focus
     --- (a theme's scaling sizes the controls, not the room they are given:
     --- the box stands where it was asked, in the page's own pixels)
@@ -3025,7 +3589,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     present = _present[tree, held]
     if held.open ne ''
         present = push[present, 'choices:`held.open`']
-    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius]
+    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least]
     under = _above[p, '']
     given = c.events
     c.events = _under[given, under]
@@ -3040,16 +3604,20 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     p = _dismissals[p]
     p = _tabbed[p]
     p = _refocused[p]
-    p = _drawn_keys[p]
+    if board
+        p = _drawn_keys[p]
     held = p.held
     for e in lory.events[c]
         if e.on eq 'up'
             held.press = ''
-    --- (a field given the focus brings up a phone's keyboard)
+    --- (a field given the focus brings up a phone's keyboard; not in a
+    --- headset, where these controls draw their own: a page's field given
+    --- the focus there raises the headset's own keyboard too, whose typing
+    --- the page never sees)
     if held.focus ne was_focus
         --- (no control has the focus where it is '': the map of texts
         --- holds '' for its type's sake, and no keyboard is for it)
-        if held.focus ne '' and held.focus in held.texts
+        if held.focus ne '' and held.focus in held.texts and not xr.in_headset[p.c]
             p.c = lory.keyboard[p.c, true]
             held.keyboard = true
         else
@@ -3068,6 +3636,9 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
             --- (the map's first entry is a placeholder for its type: no box)
             if len[b] eq 4
                 boxes[id] = [b[0] * scale, b[1] * scale, b[2] * scale, b[3] * scale]
+            --- (a scrolled column's window, and how far it scrolls)
+            if len[b] eq 6
+                boxes[id] = [b[0] * scale, b[1] * scale, b[2] * scale, b[3] * scale, b[4] * scale, b[5] * scale]
     Shown[p.c, p.events, boxes]
 
 --- the control of that id given the focus, as a press on it gives it: a
@@ -3768,3 +4339,30 @@ test the_focus_is_read_and_given_without_taking_a_fields_words[]
     focused_id[] eq ''
     _told_words[shown, 'name', 'Ada!']
 
+
+--- a part kept is laid once and put back after where it now stands: its
+--- vertices and its boxes those a laying there would make, none of it
+--- laid again; a press in it lays it again, its events its own
+test a_kept_part_is_put_back_where_it_stands[]
+    remember['lory.gui', _fresh[]]
+    gone = forget_kept[]
+    part = kept_as[column[[button['a', 'A'], text['words here'], field['f', 'typed']]], 'k', 'one']
+    first = show_at[_frame_of['[]', '[]'], column[[part]], 24.0, 24.0, 400.0, dark[]]
+    laid_y = recall['lory.gui.kept/k', _no_kept[]].y
+    moved = show_at[_frame_of['[]', '[]'], column[[area['', 10.0, 50.0], part]], 24.0, 24.0, 400.0, dark[]]
+    recall['lory.gui.kept/k', _no_kept[]].y eq laid_y
+    gone = forget_kept[]
+    fresh = show_at[_frame_of['[]', '[]'], column[[area['', 10.0, 50.0], part]], 24.0, 24.0, 400.0, dark[]]
+    recall['lory.gui.kept/k', _no_kept[]].y gt laid_y
+    moved.canvas.verts eq fresh.canvas.verts
+    moved.boxes['a'] eq fresh.boxes['a']
+    moved.boxes['f'] eq fresh.boxes['f']
+    moved.boxes['a'][1] gt first.boxes['a'][1]
+    b = fresh.boxes['a']
+    pressed = show_at[_frame_of[_press_at[b[0] + 5.0, b[1] + 5.0], '[]'], column[[area['', 10.0, 50.0], part]], 24.0, 24.0, 400.0, dark[]]
+    len[pressed.events] eq 1
+    pressed.events[0].id eq 'a'
+    --- (made from something else, it is laid again)
+    other = kept_as[column[[button['a', 'B'], text['words here'], field['f', 'typed']]], 'k', 'two']
+    show_at[_frame_of['[]', '[]'], column[[other]], 24.0, 24.0, 400.0, dark[]]
+    starts[recall['lory.gui.kept/k', _no_kept[]].sig, 'two|']

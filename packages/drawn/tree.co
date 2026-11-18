@@ -1,0 +1,949 @@
+--- The page's tree as a served Crow page sends it to a drawn renderer
+--- (Crow's one-view-design.md 5a), read into records: every node a `D`, a
+--- table's rows an `R`. A `tree` message is read whole (`read_tree`); a
+--- `values` message sets its bindings into the tree held, by id, where the
+--- tree's `binds` placed them (`with_values`), with no other node touched.
+---
+--- What the server sends is kept as it is: an event's value is the text the
+--- page sends (`Ev.value`, the session's offer is that text), a table row's
+--- sends are its click's and its actions' (`R.sends`), a sorted header's
+--- and the pager's are theirs (`R.sorts`, `R.prev`, `R.next`), and a cell
+--- shows the text the HTML page shows it with (`R.cells`).
+
+use memory
+
+--- a node: what it is (`node`: `element`, `rows`, `control`, `chart`,
+--- `widget`, `text`, `markup`, `failed`), its kind (`tag`) (an element's as the
+--- view wrote it, a control's, a widget's module), its options as text
+--- (an element's; a control's label, bind, value, type, lines, min, max,
+--- step, name, size, color; a text's `text`, a markup's `html`, a
+--- widget's `props` as JSON), its events, its children, its bindings,
+--- the question a click asks first and what that click then sends
+--- (`ask`), a control's choices or a chart's lines (`items`), and a
+--- table's rows or a chart's frame (`rows`: one, or none), and its key: a
+--- number of its own the reader gives it, which stays while the node does
+--- whatever is spliced in before it (what a control's id and a part gui
+--- keeps are named by; 0 for a node not read from a tree)
+struct D [node, tag, opts, evs, kids, binds, confirm, ask, items, rows, key]
+
+--- an event: when it is sent (`click`, `submit`, `input`, `change`, or a
+--- widget's own), the handler it names, and the value it sends as the page
+--- sends it (`given` false: it sends none)
+struct Ev [on, handler, value, given]
+
+--- a binding: the child it sets (`child`, -1 for an option) or the option
+--- (`option`), and the program's number for it
+struct B [child, option, id]
+
+--- a table's rows (or a chart's frame): the frame's columns and which hold
+--- numbers, each row's cells as the page shows them, what each row sends
+--- (event, value, event, value: its click, then its actions), the rows in
+--- all, the click's handler and key column, the actions' labels and
+--- handlers, the columns hidden and those coloured by sign; paged (`size`,
+--- `index`, `at`) and sorted (`sort_index`, `sort_by`, `desc`), each sorted
+--- header's column and value, the pager's previous and next values ('' at
+--- an end), whether the table refuses its rows, and a chart's moments
+--- (`ts`, seconds) and what each of its buckets sends (`seeks`)
+struct R [cols, numeric, cells, sends, total, click, key, actions, handlers, hide, delta, paged, size, index, at, sorted, sort_index, sort_by, desc, sort_cols, sort_vals, prev, next, refused, ts, seeks, marked]
+
+--- where a binding stands: the path to its element (child indices from
+--- the root), the child it sets (-1: an option) and the option
+struct Spot [path, child, option]
+
+--- the tree held: its root, where each binding stands (by id), its head's
+--- title, how many trees and values have been read (`version` moves
+--- whenever what it shows does), and where it last changed (`marks`)
+struct Held [root, spots, title, version, marks]
+
+--- where the tree held last changed: how many whole trees have been read
+--- (`gen`), and by a node's key the version that last changed the node
+--- and all under it (`made`: replaced, its own fields or a binding of it
+--- set) or something under it (`under`: its children spliced, or a node
+--- under it changed). What the drawing makes of a node is kept while
+--- neither moves for it, nor `made` for a node over it (`stamp`)
+struct Marks [gen, made, under]
+
+fn no_marks[]
+    Marks[0, map['' = 0], map['' = 0]]
+
+--- the latest version that made the node of that key anew whole (0 none)
+fn made_of[m, key]
+    k = '`key`'
+    if k in m.made
+        return m.made[k]
+    0
+
+--- what the node of that key was last changed by, as words: the whole
+--- tree's generation, and the latest version that changed it whole or
+--- under it, or a node over it whole (`above`, which the drawing carries
+--- down as it goes, `made_of` each node's)
+fn stamp[m, key, above]
+    k = '`key`'
+    most = above
+    if k in m.made
+        most = max[most, m.made[k]]
+    if k in m.under
+        most = max[most, m.under[k]]
+    '`m.gen`.`most`'
+
+--- the stamp of the node a path leads to, the nodes over it made anew
+--- counted (`stamp`)
+fn stamp_at[root, m, path]
+    over = keys_along[root, path]
+    above = 0
+    i = 0
+    for k in over
+        if i lt len[over] - 1
+            above = max[above, made_of[m, k]]
+        i = i + 1
+    stamp[m, nth_last[over], above]
+
+--- a change marked at version `v`: the node of key `at` made anew (0:
+--- none, as a splice's parent is not), and each key over it (`over`, from
+--- the root down, the node itself last) holding something changed
+fn _marked[m, over, at, v]
+    made = m.made
+    if at ne 0
+        made['`at`'] = v
+    m.made = made
+    under = m.under
+    for k in over
+        under['`k`'] = v
+    m.under = under
+    m
+
+--- the node at the path changed by the drawing itself (a table's chosen
+--- row, its first column shown): what is drawn of it is drawn anew
+fn touch[h, path]
+    h.version = h.version + 1
+    over = keys_along[h.root, path]
+    h.marks = _marked[h.marks, over, nth_last[over], h.version]
+    h
+
+--- the last of a list of keys (0 where there is none)
+fn nth_last[ks]
+    n = len[ks]
+    if n eq 0
+        return 0
+    0 + ks[n - 1]
+
+--- the keys of the nodes a path goes through, the root first and the
+--- node it leads to last (as far as it leads)
+fn keys_along[root, path]
+    _along[root, path, 0, push[no_ints[], root.key]]
+
+fn _along[d, path, i, out]
+    if i gte len[path]
+        return out
+    at = nth_int[path, i]
+    j = 0
+    for k in d.kids
+        if j eq at
+            return _along[k, path, i + 1, push[out, k.key]]
+        j = j + 1
+    out
+
+--- the path to the node of that key (none where no node has it: the
+--- root's own path, which a caller tells by `found`)
+struct Found [found, path]
+
+fn path_to[root, key]
+    if root.key eq key
+        return Found[true, no_ints[]]
+    _sought[root, key, no_ints[]]
+
+fn _sought[d, key, path]
+    i = 0
+    for k in d.kids
+        if k.key eq key
+            return Found[true, push[path, i]]
+        if len[k.kids] gt 0
+            got = _sought[k, key, push[path, i]]
+            if got.found
+                return got
+        i = i + 1
+    Found[false, no_ints[]]
+
+fn no_texts[]
+    slice[[''], 0, 0]
+
+fn no_numbers[]
+    slice[[0.0], 0, 0]
+
+fn no_flags[]
+    slice[[false], 0, 0]
+
+fn no_ints[]
+    slice[[0], 0, 0]
+
+fn no_evs[]
+    slice[[Ev['', '', '', false]], 0, 0]
+
+fn no_binds[]
+    slice[[B[0, '', 0]], 0, 0]
+
+fn no_opts[]
+    map['' = '']
+
+fn empty_rows[]
+    R[no_texts[], no_flags[], [no_texts[]], [no_texts[]], 0, '', '', no_texts[], no_texts[], no_texts[], no_texts[], false, 0, 0, 0, false, 0, '', false, no_texts[], no_texts[], '', '', false, no_numbers[], no_texts[], '']
+
+fn no_rows[]
+    slice[[empty_rows[]], 0, 0]
+
+--- a node of no children
+fn leaf[node, kind, opts]
+    D[node, kind, opts, no_evs[], no_kids[], no_binds[], '', '', no_texts[], no_rows[], 0]
+
+fn no_kids[]
+    nothing = [D['', '', no_opts[], no_evs[], [], no_binds[], '', '', no_texts[], no_rows[], 0]]
+    slice[nothing, 0, 0]
+
+--- ---- keys ----
+
+--- the keys given: the next never given, and those given back (a node
+--- spliced out or replaced), given first, so that the names a part is
+--- kept by stay as many as the nodes
+struct Keys [next, free]
+
+fn _no_keys[]
+    Keys[1, no_ints[]]
+
+--- a key for a node read
+fn take_key[]
+    k = recall['drawn.keys', _no_keys[]]
+    n = len[k.free]
+    if n gt 0
+        got = 0 + k.free[n - 1]
+        k.free = slice[k.free, 0, n - 1]
+        remember['drawn.keys', k]
+        return got
+    got = k.next
+    k.next = k.next + 1
+    remember['drawn.keys', k]
+    got
+
+--- the keys given anew from the first (a whole tree read)
+fn keys_restarted[]
+    remember['drawn.keys', _no_keys[]]
+    0
+
+--- a node read, given its key
+fn _keyed[d]
+    d.key = take_key[]
+    d
+
+--- the keys of a node and all under it given back (the node itself kept
+--- where `keep` is its key: a node replaced keeps its place's key)
+fn _given_back[d, keep]
+    k = recall['drawn.keys', _no_keys[]]
+    k.free = _keys_under[d, keep, k.free]
+    remember['drawn.keys', k]
+    d.key
+
+fn _keys_under[d, keep, out]
+    if d.key gt 0 and d.key ne keep
+        out = push[out, d.key]
+    for k in d.kids
+        out = _keys_under[k, keep, out]
+    out
+
+fn text_node[words]
+    o = no_opts[]
+    o['text'] = words
+    leaf['text', '', o]
+
+fn holds[o, name]
+    name in o
+
+fn opt[d, name, otherwise]
+    if not (name in d.opts)
+        return otherwise
+    v = d.opts[name]
+    if not v.ok
+        return otherwise
+    '`v`'
+
+--- the text at a place of a list ('' past its end): read so that it
+--- cannot fail, as what is drawn must not
+fn nth[xs, i]
+    if i lt 0 or i gte len[xs]
+        return ''
+    v = xs[i]
+    if not v.ok
+        return ''
+    '`v`'
+
+fn nth_int[xs, i]
+    if i lt 0 or i gte len[xs]
+        return 0
+    v = xs[i]
+    if not v.ok
+        return 0
+    0 + v
+
+--- a node's rows (a table's, a chart's frame): its first, or none
+fn rows_in[d]
+    for r in d.rows
+        return r
+    empty_rows[]
+
+--- ---- reading ----
+
+--- a parsed value as the text the page writes it with: a text as it is, a
+--- number and a truth as they print ('' for JSON's null)
+fn _shown[v]
+    if not v.ok
+        return ''
+    t = type[v]
+    if t eq 'str'
+        return '`v`'
+    if t eq 'array' or t eq 'map'
+        return encode[v]
+    '`v`'
+
+--- what a parsed object or list holds at a key or place, as text ('' where
+--- it holds nothing there: a value that failed never enters a function)
+fn _shown_of[j, k]
+    v = j[k]
+    if not v.ok
+        return ''
+    t = _shown[v]
+    if not t.ok
+        return ''
+    '`t`'
+
+fn _texts_of[j, k]
+    out = no_texts[]
+    v = j[k]
+    if not v.ok
+        return out
+    if type[v] ne 'array'
+        return out
+    i = 0
+    while i lt len[v]
+        out = push[out, _shown_of[v, i]]
+        i = i + 1
+    out
+
+--- a parsed value written as JSON ('null' where it holds nothing)
+fn _encoded_of[j, k]
+    v = j[k]
+    if not v.ok
+        return 'null'
+    t = encode[v]
+    if not t.ok
+        return 'null'
+    '`t`'
+
+fn _flag_of[j, k]
+    v = j[k]
+    if not v.ok
+        return false
+    if type[v] ne 'bool'
+        return false
+    yes = v eq true
+    if not yes.ok
+        return false
+    yes eq true
+
+fn _num_of[j, k, otherwise]
+    v = j[k]
+    if not v.ok
+        return otherwise
+    n = int[v]
+    if not n.ok
+        return otherwise
+    0 + n
+
+--- the tree's root as the server sent it (`tree` of a `tree` message):
+--- each node but words given its key (`take_key`)
+fn read_node[j]
+    kind = '`j.node`'
+    if kind eq 'element'
+        return _keyed[_element[j]]
+    if kind eq 'rows'
+        return _keyed[_rows_node[j]]
+    if kind eq 'control'
+        return _keyed[_control[j]]
+    if kind eq 'chart'
+        return _keyed[_chart[j]]
+    if kind eq 'widget'
+        o = no_opts[]
+        o['props'] = _encoded_of[j, 'props']
+        d = leaf['widget', '`j.module`', o]
+        evs = no_evs[]
+        if j.on.ok
+            for k in keys[j.on]
+                evs = push[evs, Ev['`k`', _shown_of[j.on, k], '', false]]
+        d.evs = evs
+        return _keyed[d]
+    if kind eq 'text'
+        return text_node[_shown_of[j, 'text']]
+    if kind eq 'markup'
+        o = no_opts[]
+        o['html'] = _shown_of[j, 'html']
+        d = leaf['markup', '', o]
+        --- (what the server read back of it as the tree's own kinds: a
+        --- compiled page hands on as markup a node it kept in a variable)
+        if j.read.ok
+            kids = no_kids[]
+            for c in j.read
+                kids = push[kids, node_sure[c]]
+            d = leaf['element', 'div', no_opts[]]
+            d.kids = kids
+            return _keyed[d]
+        return d
+    if kind eq 'failed'
+        o = no_opts[]
+        o['text'] = _shown_of[j, 'text']
+        return leaf['failed', '', o]
+    --- (a node of a kind this reader does not know: kept, and drawn as one
+    --- that names it)
+    o = no_opts[]
+    o['text'] = encode[j]
+    leaf['unknown', kind, o]
+
+--- a node read so that it cannot fail: one that could not be read is
+--- drawn as a failure that says so
+fn node_sure[j]
+    d = read_node[j]
+    if not d.ok
+        o = no_opts[]
+        o['text'] = 'a node that could not be read'
+        return leaf['failed', '', o]
+    d
+
+fn _element[j]
+    o = no_opts[]
+    if j.options.ok
+        for k in keys[j.options]
+            o['`k`'] = _shown_of[j.options, k]
+    evs = no_evs[]
+    if j.events.ok
+        for e in j.events
+            given = e.value.ok
+            v = ''
+            if given
+                v = _shown_of[e, 'value']
+            evs = push[evs, Ev[_shown_of[e, 'on'], _shown_of[e, 'handler'], v, given]]
+    kids = no_kids[]
+    if j.children.ok
+        for c in j.children
+            kids = push[kids, node_sure[c]]
+    bs = no_binds[]
+    if j.binds.ok
+        for b in j.binds
+            if b.child.ok
+                bs = push[bs, B[0 + int[b.child], '', 0 + int[b.id]]]
+            else
+                bs = push[bs, B[-1, _shown_of[b, 'option'], 0 + int[b.id]]]
+    confirm = ''
+    if j.confirm.ok
+        confirm = _shown_of[j, 'confirm']
+    ask = ''
+    if j.ask.ok
+        ask = _shown_of[j, 'ask']
+    D['element', _shown_of[j, 'kind'], o, evs, kids, bs, confirm, ask, no_texts[], no_rows[], 0]
+
+fn _rows_of[f]
+    r = empty_rows[]
+    cols = no_texts[]
+    nums = no_flags[]
+    if f.columns.ok
+        for c in f.columns
+            cols = push[cols, _shown_of[c, 'name']]
+            nums = push[nums, _flag_of[c, 'numeric']]
+    r.cols = cols
+    r.numeric = nums
+    cells = [no_texts[]]
+    cells = slice[cells, 0, 0]
+    if f.rows.ok
+        for row in f.rows
+            cells = push[cells, _texts_of[[row], 0]]
+    r.cells = cells
+    r
+
+--- whether a cell of a `mark` column tints its row, as the HTML table's
+--- (a true, a number that is not zero, words)
+fn _truthy[cell]
+    v = lower[replace[cell, ' ', '']]
+    not (v eq '' or v eq 'false' or v eq '0' or v eq '0.0' or v eq 'none' or v eq 'null' or v eq 'nan')
+
+fn _rows_node[j]
+    r = _rows_of[j.frame]
+    --- (the rows its `mark` column tints: an `m` for each, a `.` otherwise)
+    if j.mark.ok
+        col = _shown_of[j, 'mark']
+        at = -1
+        i = 0
+        for c in r.cols
+            if c eq col
+                at = i
+            i = i + 1
+        tints = no_texts[]
+        if at gte 0
+            for row in r.cells
+                if _truthy[nth[row, at]]
+                    tints = push[tints, 'm']
+                else
+                    tints = push[tints, '.']
+        r.marked = join[tints, '']
+    --- (each cell as the HTML page shows it, where the server says)
+    if j.shown.ok
+        cells = [no_texts[]]
+        cells = slice[cells, 0, 0]
+        for row in j.shown
+            cells = push[cells, _texts_of[[row], 0]]
+        r.cells = cells
+    sends = [no_texts[]]
+    sends = slice[sends, 0, 0]
+    if j.sends.ok
+        for row in j.sends
+            flat = no_texts[]
+            for pair in row
+                flat = push[flat, _shown_of[pair, 0]]
+                flat = push[flat, _shown_of[pair, 1]]
+            sends = push[sends, flat]
+    r.sends = sends
+    r.total = _num_of[j, 'total', len[r.cells]]
+    if j.click.ok
+        r.click = _shown_of[j, 'click']
+    if j.key.ok
+        r.key = _shown_of[j, 'key']
+    labels = no_texts[]
+    handlers = no_texts[]
+    if j.actions.ok
+        for a in j.actions
+            labels = push[labels, _shown_of[a, 'label']]
+            handlers = push[handlers, _shown_of[a, 'handler']]
+    r.actions = labels
+    r.handlers = handlers
+    r.hide = _texts_of[j, 'hide']
+    r.delta = _texts_of[j, 'delta']
+    if j.page.ok
+        r.paged = true
+        r.size = _num_of[j.page, 'size', 0]
+        r.index = _num_of[j.page, 'index', 0]
+        r.at = _num_of[j.page, 'at', 0]
+    if j.sort.ok
+        r.sorted = true
+        r.sort_index = _num_of[j.sort, 'index', 0]
+        if j.sort.by.ok
+            r.sort_by = _shown_of[j.sort, 'by']
+            r.desc = _flag_of[j.sort, 'desc']
+    sc = no_texts[]
+    sv = no_texts[]
+    if j.sorts.ok
+        for pair in j.sorts
+            sc = push[sc, _shown_of[pair, 0]]
+            sv = push[sv, _shown_of[pair, 1]]
+    r.sort_cols = sc
+    r.sort_vals = sv
+    if j.steps.ok
+        r.prev = _shown_of[j.steps, 0]
+        r.next = _shown_of[j.steps, 1]
+    r.refused = _flag_of[j, 'refused']
+    d = leaf['rows', '', no_opts[]]
+    d.rows = [r]
+    d
+
+fn _control[j]
+    o = no_opts[]
+    for k in keys[j]
+        name = '`k`'
+        if name ne 'node' and name ne 'kind' and name ne 'options'
+            o[name] = _shown_of[j, k]
+    d = leaf['control', _shown_of[j, 'kind'], o]
+    if j.options.ok
+        d.items = _texts_of[j, 'options']
+    d
+
+fn _chart[j]
+    o = no_opts[]
+    for name in ['x', 'bars', 'tz', 'height', 'seek', 'marker']
+        if j[name].ok
+            o[name] = _shown_of[j, name]
+    o['candles'] = join[_texts_of[j, 'candles'], ',']
+    o['panes'] = _encoded_of[j, 'panes']
+    o['levels'] = _encoded_of[j, 'levels']
+    d = leaf['chart', '', o]
+    d.items = _texts_of[j, 'lines']
+    r = _rows_of[j.frame]
+    ts = no_numbers[]
+    if j.ts.ok
+        for t in j.ts
+            if t.ok
+                ts = push[ts, 0.0 + t]
+            else
+                ts = push[ts, 0.0]
+    r.ts = ts
+    r.seeks = _texts_of[j, 'seeks']
+    d.rows = [r]
+    d
+
+--- ---- the tree held ----
+
+fn fresh[]
+    Held[leaf['element', 'stack', no_opts[]], map['' = slice[[Spot[no_ints[], 0, '']], 0, 0]], '', 0, no_marks[]]
+
+--- where each binding of the tree stands, by its id
+fn spots_of[root]
+    found = map['' = slice[[Spot[no_ints[], 0, '']], 0, 0]]
+    _spotted[root, no_ints[], found]
+
+fn _spots_at[found, key]
+    none = slice[[Spot[no_ints[], 0, '']], 0, 0]
+    if not (key in found)
+        return none
+    v = found[key]
+    if not v.ok
+        return none
+    v
+
+fn _spotted[d, path, found]
+    for b in d.binds
+        key = '`b.id`'
+        found[key] = push[_spots_at[found, key], Spot[path, b.child, b.option]]
+    i = 0
+    for k in d.kids
+        if k.node eq 'element'
+            found = _spotted[k, push[path, i], found]
+        i = i + 1
+    found
+
+--- a `tree` message taken: the tree held whole, its bindings found, its
+--- title kept when the message carries the head
+fn read_tree[h, m]
+    keys_restarted[]
+    h.root = node_sure[m.tree]
+    h.spots = spots_of[h.root]
+    if m.head.ok and m.head.title.ok
+        h.title = _shown_of[m.head, 'title']
+    h.version = h.version + 1
+    h.marks = Marks[h.marks.gen + 1, map['' = 0], map['' = 0]]
+    h
+
+--- a `changes` message taken: each change made to the tree held in turn
+--- (Crow's tree.rs `drawn_changes`: a node replaced, an element's own
+--- fields set, its children spliced), where it was made marked, and the
+--- bindings found again. A change that leads nowhere is let go (the bar's
+--- Again asks the whole tree)
+fn with_changes[h, m]
+    with_changes_marked[h, m, no_flags[]]
+
+--- the changes taken, those `unmarked` says (by their place among the
+--- changes) left unmarked: the node changed, nothing made anew over it,
+--- so the drawing kept is kept (a widget's props a tick moved, whose
+--- widget draws itself over the panel: `widgets.quiet_flags`)
+fn with_changes_marked[h, m, unmarked]
+    if not m.changes.ok
+        return h
+    root = h.root
+    marks = h.marks
+    v = h.version + 1
+    at = -1
+    for ch in m.changes
+        at = at + 1
+        path = no_ints[]
+        if ch.at.ok
+            for i in ch.at
+                path = push[path, 0 + int[i]]
+        --- (a change that leads nowhere is let go)
+        if len[keys_along[root, path]] eq len[path] + 1
+            root = _changed_at[root, path, 0, ch]
+            over = keys_along[root, path]
+            quiet = at lt len[unmarked] and unmarked[at]
+            if ch.splice.ok and not quiet
+                marks = _marked[marks, over, 0, v]
+                marks = _made_too[marks, _put_keys[root, path, ch], v]
+            if not ch.splice.ok and not quiet
+                --- (an element's own fields set changes it, not what it
+                --- holds: its children's drawings are kept, each where
+                --- it now stands, and laid again where its width moved)
+                if ch.own.ok and not ch.node.ok
+                    marks = _marked[marks, over, 0, v]
+                else
+                    marks = _marked[marks, over, nth_last[over], v]
+    h.root = root
+    h.spots = spots_of[root]
+    h.marks = marks
+    h.version = v
+    h
+
+--- each of those keys marked made anew at version `v` (the nodes a splice
+--- put: a key given again must not find what was kept of its last node)
+fn _made_too[m, ks, v]
+    made = m.made
+    for k in ks
+        made['`k`'] = v
+    m.made = made
+    m
+
+--- the keys of the nodes a splice put, where they now stand
+fn _put_keys[root, path, ch]
+    out = no_ints[]
+    if not ch.put.ok
+        return out
+    from = _num_of[ch.splice, 0, 0]
+    many = len[ch.put]
+    d = at_path[root, path]
+    j = 0
+    for k in d.kids
+        if j gte from and j lt from + many
+            out = push[out, k.key]
+        j = j + 1
+    out
+
+--- a node read in the place of another: the place's key kept (what was
+--- kept of it is drawn anew, as its mark says), the rest of the old one's
+--- given back
+fn _in_place_of[old, got]
+    gone = _given_back[old, old.key]
+    if old.key gt 0 and got.key gt 0 and gone gt 0
+        _key_back[got.key]
+        got.key = old.key
+    got
+
+--- a key given back
+fn _key_back[key]
+    k = recall['drawn.keys', _no_keys[]]
+    k.free = push[k.free, key]
+    remember['drawn.keys', k]
+    key
+
+--- the change made at the node the path leads to
+fn _changed_at[d, path, i, ch]
+    if i eq len[path]
+        if ch.node.ok
+            return _in_place_of[d, node_sure[ch.node]]
+        if ch.own.ok
+            if d.node ne 'element' or _shown_of[ch.own, 'node'] ne 'element'
+                return d
+            kids = d.kids
+            e = _element[ch.own]
+            e.kids = kids
+            e.key = d.key
+            return e
+        if ch.splice.ok
+            from = _num_of[ch.splice, 0, 0]
+            drop = _num_of[ch.splice, 1, 0]
+            kids = no_kids[]
+            --- (what is spliced out gives its keys back first, so that what
+            --- is put takes them again)
+            j = 0
+            for k in d.kids
+                if j gte from and j lt from + drop
+                    _given_back[k, 0]
+                j = j + 1
+            j = 0
+            for k in d.kids
+                if j eq from and ch.put.ok
+                    for n in ch.put
+                        kids = push[kids, node_sure[n]]
+                if j lt from or j gte from + drop
+                    kids = push[kids, k]
+                j = j + 1
+            if from gte len[d.kids] and ch.put.ok
+                for n in ch.put
+                    kids = push[kids, node_sure[n]]
+            d.kids = kids
+            return d
+        return d
+    at = nth_int[path, i]
+    kids = no_kids[]
+    j = 0
+    for k in d.kids
+        if j eq at
+            kids = push[kids, _changed_at[k, path, i + 1, ch]]
+        else
+            kids = push[kids, k]
+        j = j + 1
+    d.kids = kids
+    d
+
+--- a `values` message taken: each id's value set where its bindings
+--- stand — a child replaced by the node it places, an option set to the
+--- text it holds or taken away for JSON's null. An id the tree holds no
+--- binding for is let go (the next tree places it). Answers whether
+--- anything was set.
+fn with_values[h, m]
+    if not m.ids.ok
+        return h
+    root = h.root
+    marks = h.marks
+    for k in keys[m.ids]
+        key = '`k`'
+        if key in h.spots
+            given = m.ids[k].ok
+            for s in h.spots[key]
+                if s.child gte 0
+                    if given
+                        root = _set_at[root, s.path, 0, s.child, '', node_sure[m.ids[k]], '', false]
+                        over = keys_along[root, push[s.path, s.child]]
+                        marks = _marked[marks, over, nth_last[over], h.version + 1]
+                else
+                    over = keys_along[root, s.path]
+                    marks = _marked[marks, over, nth_last[over], h.version + 1]
+                    said = ''
+                    if given
+                        said = _shown[m.ids[k]]
+                    root = _set_at[root, s.path, 0, -1, s.option, text_node[''], said, given]
+    h.root = root
+    h.marks = marks
+    h.version = h.version + 1
+    h
+
+--- the tree with the child `child` of the element at `path` replaced by
+--- `node`, or (`child` -1) its option `option` set to `said` (taken away
+--- where it is not `given`)
+fn _set_at[d, path, i, child, option, node, said, given]
+    if i eq len[path]
+        if child gte 0
+            kids = no_kids[]
+            j = 0
+            for k in d.kids
+                if j eq child
+                    kids = push[kids, _in_place_of[k, node]]
+                else
+                    kids = push[kids, k]
+                j = j + 1
+            d.kids = kids
+            return d
+        o = d.opts
+        if given
+            o[option] = said
+        else
+            if option in o
+                o = del[o, option]
+        d.opts = o
+        return d
+    at = nth_int[path, i]
+    kids = no_kids[]
+    j = 0
+    for k in d.kids
+        if j eq at
+            kids = push[kids, _set_at[k, path, i + 1, child, option, node, said, given]]
+        else
+            kids = push[kids, k]
+        j = j + 1
+    d.kids = kids
+    d
+
+--- the node at a path of child indices (as far as it leads: the node
+--- it last reached). Walked where the tree lies: only the node found is
+--- copied
+fn at_path[root, path]
+    _at_from[root, path, 0]
+
+fn _at_from[d, path, i]
+    if i gte len[path]
+        return d
+    at = nth_int[path, i]
+    j = 0
+    for k in d.kids
+        if j eq at
+            return _at_from[k, path, i + 1]
+        j = j + 1
+    d
+
+--- every text the tree shows, in order, joined by single spaces: what the
+--- page reads as (the shared walk compares it with the HTML page's)
+fn words_of[d]
+    _worded[d, no_texts[]]
+
+fn _worded[d, out]
+    if d.node eq 'text'
+        return push[out, opt[d, 'text', '']]
+    if d.node eq 'rows'
+        for row in d.rows[0].cells
+            for cell in row
+                out = push[out, cell]
+        return out
+    for k in d.kids
+        out = _worded[k, out]
+    out
+
+--- ---- tests ----
+
+fn _tree_json[]
+    '{"node": "element", "kind": "stack", "options": {"gap": "m"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {"color": "muted"}, "events": [], "children": [{"node": "text", "text": "clock 1"}], "binds": [{"child": 0, "id": 7}]}, {"node": "element", "kind": "button", "options": {"disabled": false}, "events": [{"on": "click", "handler": "inc", "args": [2], "value": "[2]"}], "children": [{"node": "text", "text": "Add"}], "binds": [{"option": "disabled", "id": 9}]}, {"node": "control", "kind": "select", "options": ["a", "b"], "bind": "pick", "value": "a"}, {"node": "element", "kind": "table", "options": {}, "events": [], "children": [{"node": "rows", "frame": {"columns": [{"name": "sym", "numeric": false}, {"name": "px", "numeric": true}], "rows": [["A", 1.5], ["B", 2]]}, "shown": [["A", "1.50"], ["B", "2.00"]], "sends": [[["pick", "[\\"A\\"]"]], [["pick", "[\\"B\\"]"]]], "total": 2, "click": "pick", "key": "sym", "delta": [], "hide": [], "actions": [], "confirm": {}, "sorts": [["sym", "[0,\\"sym\\"]"]], "sort": {"index": 0}, "steps": [null, null]}]}]}'
+
+--- a tree is read whole: its kinds, options, events with the values they
+--- send, a control's choices, a table's cells as shown and what its rows
+--- and headers send
+test a_tree_is_read_as_the_server_sent_it[]
+    root = read_node[json[_tree_json[]]]
+    root.tag eq 'stack'
+    root.opts['gap'] eq 'm'
+    len[root.kids] eq 4
+    root.kids[1].evs[0].handler eq 'inc'
+    root.kids[1].evs[0].value eq '[2]'
+    root.kids[1].evs[0].given eq true
+    root.kids[1].opts['disabled'] eq 'false'
+    root.kids[2].tag eq 'select'
+    root.kids[2].items eq ['a', 'b']
+    root.kids[2].opts['bind'] eq 'pick'
+    t = root.kids[3].kids[0].rows[0]
+    t.cols eq ['sym', 'px']
+    t.cells[0] eq ['A', '1.50']
+    t.sends[1] eq ['pick', '["B"]']
+    t.sorted eq true
+    t.sort_vals eq ['[0,"sym"]']
+    t.prev eq ''
+    words_of[root] eq ['clock 1', 'Add', 'A', '1.50', 'B', '2.00']
+
+--- a values message sets each binding where it stands and nothing else:
+--- a child's text replaced, an option set and then taken away
+test values_are_set_by_id_where_their_bindings_stand[]
+    h = read_tree[fresh[], json['{"type": "tree", "tree": `_tree_json[]`, "head": {"title": "T", "meta": []}}']]
+    h.title eq 'T'
+    h = with_values[h, json['{"type": "values", "ids": {"7": {"node": "text", "text": "clock 2"}, "9": true}}']]
+    h.root.kids[0].kids[0].opts['text'] eq 'clock 2'
+    h.root.kids[1].opts['disabled'] eq 'true'
+    h.root.kids[1].kids[0].opts['text'] eq 'Add'
+    h = with_values[h, json['{"type": "values", "ids": {"9": null, "99": 1}}']]
+    'disabled' in h.root.kids[1].opts eq false
+    h.version eq 3
+
+--- markup the server read back (a compiled page's node kept in a
+--- variable) is drawn as what it read: here a link holding an icon, and a
+--- bound field
+test markup_is_read_as_the_server_read_it_back[]
+    d = read_node[json['{"node": "markup", "html": "<a href=\\"/x\\">X</a>", "read": [{"node": "element", "kind": "a", "options": {"href": "/x"}, "events": [], "children": [{"node": "control", "kind": "icon", "name": "chart", "size": 20, "color": ""}, {"node": "text", "text": "X"}]}, {"node": "control", "kind": "field", "label": "Qty", "bind": "qty", "value": "3", "type": "number", "lines": 0}]}']]
+    d.node eq 'element'
+    d.tag eq 'div'
+    d.kids[0].tag eq 'a'
+    d.kids[0].opts['href'] eq '/x'
+    d.kids[0].kids[0].tag eq 'icon'
+    d.kids[1].opts['bind'] eq 'qty'
+    words_of[d] eq ['X']
+    bare = read_node[json['{"node": "markup", "html": "<b>m</b>"}']]
+    bare.node eq 'markup'
+
+--- a changes message makes its changes where they are said to be: a node
+--- replaced, an element's own fields set with its children kept, children
+--- spliced; the bindings are found again, and what is marked changed is
+--- the node changed and those over it, not those beside it. A node keeps
+--- its key whatever is spliced in before it, so what was drawn of it is
+--- kept; a node replaced keeps its place's key
+test changes_are_made_where_they_are_said[]
+    h = read_tree[fresh[], json['{"type": "tree", "tree": `_tree_json[]`, "head": {"title": "T", "meta": []}}']]
+    table = h.root.kids[3].key
+    table gt 0
+    beside = stamp_at[h.root, h.marks, [3]]
+    button = stamp_at[h.root, h.marks, [1]]
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0, 0], "node": {"node": "text", "text": "clock 5"}}, {"at": [1], "own": {"node": "element", "kind": "button", "options": {"disabled": true}, "events": [], "binds": [{"option": "disabled", "id": 9}]}}, {"at": [], "splice": [2, 1], "put": [{"node": "text", "text": "a"}, {"node": "text", "text": "b"}]}]}']]
+    words_of[h.root] eq ['clock 5', 'Add', 'a', 'b', 'A', '1.50', 'B', '2.00']
+    h.root.kids[1].opts['disabled'] eq 'true'
+    '9' in h.spots
+    h.version eq 2
+    h.root.kids[4].key eq table
+    stamp_at[h.root, h.marks, [4]] eq beside
+    stamp_at[h.root, h.marks, [1]] ne button
+    path_to[h.root, table].path eq [4]
+    paused = stamp_at[h.root, h.marks, [0]]
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0, 0], "node": {"node": "text", "text": "clock 6"}}, {"at": [4, 0], "node": {"node": "rows", "frame": {"columns": [], "rows": []}, "total": 0}}]}']]
+    stamp_at[h.root, h.marks, [0]] ne paused
+    stamp_at[h.root, h.marks, [4]] ne beside
+    h.root.kids[4].key eq table
