@@ -367,6 +367,7 @@ function room(surface, panes, live) {
     el.style.transform = pane_transform(at);
     if (!live) continue;
     const bar = el.querySelector('.bar');
+    if (!bar) { world.append(el); continue; }
     const depth = (by_) => { at[2] = Math.min(4, Math.max(0.45, at[2] + by_)); el.style.transform = pane_transform(at); tell(pane); };
     bar.onpointerdown = (ev) => {
       if (ev.target.closest('[data-act]')) return;
@@ -434,23 +435,34 @@ function frame(surface, live) {
   } else {
     const win = h('div', 'pane win'), wbar = h('div', 'bar'), side = h('div', 'pane side'), sbar = h('div', 'bar');
     const button = (words, act) => { const b = h('span', '', words); b.dataset.act = act; return b; };
-    sbar.append(h('strong', '', 'Navigation'), button('Nearer', 'near'), button('Farther', 'far'));
+    // (the navigation stands beside the window and moves with it: it has no bar of its own)
     const inner = h('div', 'inside');
     for (const r of frame_elements('top', surface)) inner.append(element(r, surface));
     navigation(inner, surface, true);
     inner.append(side_tools());
-    side.append(sbar, inner);
-    wbar.append(h('strong', '', title), button('Nearer', 'near'), button('Farther', 'far'), h('span', '', '×'));
+    side.append(inner);
+    // (the headset's bar, under the window: the frame's elements placed `bar`, the page's title
+    // after the first two — Move and Back — as the drawn page has it; Nearer and Farther move
+    // the window, as they do there)
+    const bars = frame_elements('bar', surface);
+    bars.forEach((r, i) => {
+      if (i === 2) wbar.append(h('strong', '', title));
+      const b = element(r, surface);
+      if (/nearer$/.test(r.it.id)) b.dataset.act = 'near';
+      if (/farther$/.test(r.it.id)) b.dataset.act = 'far';
+      wbar.append(b);
+    });
+    if (bars.length < 3) wbar.append(h('strong', '', title));
     const body = h('div', 'inside');
     body.append(main);
-    win.append(wbar, body);
+    win.append(body, wbar);
     const panes = [['window', win]];
     panes.unshift(['navigation', side]);
     // (the chart in hand stands out on a panel of its own, with its third dimension)
     const picked = st.sel && st.ix.by.get(st.sel), pc = picked && picked.kind === 'element' && picked.it.type === 'chart' && picked.it.chart ? picked : null;
     if (pc && window.LoryChart) {
       const cp = h('div', 'pane deep'), cbar = h('div', 'bar');
-      cbar.append(h('strong', '', pc.it.label), button('Nearer', 'near'), button('Farther', 'far'));
+      cbar.append(h('strong', '', pc.it.label), h('span', '', 'Move'));
       st.turn = st.turn || [-30, 12];
       cp.append(cbar, LoryChart.deep(pc.app.samples[pc.it.chart.sample], pc.it.chart, pc.app.samples, st.turn));
       cp.onclick = (ev) => ev.stopPropagation();

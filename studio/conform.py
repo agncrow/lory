@@ -334,13 +334,28 @@ def held(page, surface, seen, said, state, drawn):
     return faults, notes
 
 
-def frame_held(model, app, page, surface, ids, title):
+def frame_held(model, app, page, surface, ids, title, bar=None):
     """The frame around a page: its own elements, the navigation in the design's order, the title."""
     faults = []
     host = next((a for a in model['apps'] if a['id'] == app['host']), None) or app
     for e in host['shell']:
-        if surface in e['on'] and e['id'] not in ids:
+        if surface in e['on'] and e['place'] != 'bar' and e['id'] not in ids:
             faults.append(('frame', e['id'], 'the frame\'s “%s” is not on the page' % e['label']))
+    # (the headset's own bar under the page: its buttons one for one with the design's, in its order)
+    if bar is not None:
+        want = [e for e in host['shell'] if surface in e['on'] and e['place'] == 'bar']
+        got = {b['id']: b['label'] for b in bar}
+        for e in want:
+            if e['id'] not in got:
+                faults.append(('frame', e['id'], 'the bar has no “%s”' % e['label']))
+            elif not set(tokens(e['label'])) <= set(tokens(got[e['id']])):
+                faults.append(('label', e['id'], 'the design labels it “%s”; the bar reads “%s”' % (e['label'], got[e['id']])))
+        for b in bar:
+            if b['id'] not in [e['id'] for e in want]:
+                faults.append(('frame', b['id'], 'is in the bar (“%s”), and not in the design' % b['label']))
+        both = [b['id'] for b in bar if b['id'] in [e['id'] for e in want]]
+        if both != [e['id'] for e in want if e['id'] in both]:
+            faults.append(('frame', 'bar', 'its buttons are not in the design\'s order: ' + ' '.join(both)))
     wanted = []
     for a in [host] + [x for x in model['apps'] if x['host'] == host['id'] and x is not host]:
         wanted.append('nav-group-' + a['id'])
@@ -437,7 +452,7 @@ def one_surface(sw, model, app, page, surface, base, args, kept):
         for words in said.get('failed') or []:
             faults.append(('shown', 'page', 'a part failed: ' + words))
         if k == 0:
-            frame = frame_held(model, app, page, surface, said['ids'], said.get('title'))
+            frame = frame_held(model, app, page, surface, said['ids'], said.get('title'), a.get('bar') or [] if drawn else None)
             for i in extras(page, said['ids']):
                 faults.append(('surfaces', i, 'is on the page, and not in the design'))
         out[state] = {'seen': seen, 'faults': faults, 'notes': notes}
