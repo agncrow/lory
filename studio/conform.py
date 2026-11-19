@@ -111,6 +111,20 @@ HTML = r"""((ids, groups) => {
             select: has('select'), button: has('button, a.button, summary, [role=button], a[href]'), table: has('table, [role=grid], [data-crow-widget], canvas'),
             chart: has('canvas, svg, [data-crow-widget]'), disabled: has('[disabled]')},
     };
+    // (how it looks, as the design's wireframe draws its kind: a field's label over its box, a figure
+    // boxed with its value large, a card's heading in the case it is written)
+    const ctl = e.matches('input, select, textarea') ? e : e.querySelector('input:not([type=checkbox]):not([type=hidden]):not([type=radio]):not([type=range]), select, textarea');
+    let lab = e.querySelector('label') || e.closest('label'), above = null;
+    if (ctl && lab) {
+      const w = document.createTreeWalker(lab, NodeFilter.SHOW_TEXT); let tn = null;
+      while (w.nextNode()) if (w.currentNode.nodeValue.trim() && !ctl.contains(w.currentNode)) { tn = w.currentNode; break; }
+      if (tn) { const rg = document.createRange(); rg.selectNodeContents(tn); const lr = rg.getBoundingClientRect(), cr = ctl.getBoundingClientRect(); if (lr.width > 0 && cr.width > 0) above = lr.bottom <= cr.top + 3; }
+    }
+    const edged = (x) => { const s = getComputedStyle(x); return parseFloat(s.borderTopWidth) > 0 && parseFloat(s.borderLeftWidth) > 0 && s.borderTopStyle !== 'none'; };
+    let big = 0, texts = 0;
+    for (const k of [e, ...e.querySelectorAll('*')]) if ([...k.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim())) { texts++; big = Math.max(big, parseFloat(getComputedStyle(k).fontSize) || 0); }
+    const h3 = e.querySelector('h3');
+    got[id].look = {above, texts, boxed: edged(e) || [...e.children].some(edged), big, upper: h3 ? getComputedStyle(h3).textTransform === 'uppercase' : null};
   }
   const t = document.querySelector('.pagetitle');
   return JSON.stringify({got, ids: all.filter((e) => e.id).map((e) => e.id), title: t ? t.innerText.trim() : null, wide: document.documentElement.scrollWidth, screen: innerWidth,
@@ -205,6 +219,7 @@ def html_seen(f):
             continue
         seen[eid] = {
             'at': g['at'], 'group': g['group'], 'words': g['words'], 'box': g['box'], 'shut': g['shut'], 'scrolls': g['scrolls'],
+            'look': g.get('look'),
             'kinds': {'datepicker': h['date'] > 0, 'timepicker': h['time'] > 0, 'number': h['number'] > 0 or h['field'] > 0, 'checkbox': h['check'] > 0,
                       'slider': h['range'] > 0, 'select': h['select'] > 0, 'textfield': h['field'] > 0, 'button': h['button'] > 0,
                       'table': h['table'] > 0, 'chart': h['chart'] > 0},
@@ -310,6 +325,14 @@ def held(page, surface, seen, said, state, drawn):
         # (`caption: false`: the label names what the element shows, a value; the page does not write it)
         if e['caption'] and need and not headed and sum(1 for t in need if t in have) < max(1, int(len(need) * 0.6 + 0.999)):
             faults.append(('label', eid, 'the design labels it “%s”; here it reads “%s”' % (e['label'], s['words'][:70])))
+        # (how it looks, on a page of HTML: as the design's wireframe draws an element of its kind)
+        look = s.get('look')
+        if look and not e['place']:
+            if want in ('textfield', 'number', 'datepicker', 'timepicker', 'select') and look['above'] is False:
+                faults.append(('look', eid, 'its label stands beside its box; the design draws a field\'s label over it'))
+            if want == 'stat' and s['box'] is not None and not (look['boxed'] and (look['big'] >= 16 or look['texts'] < 2)):
+                # (a figure with no value now shows its label alone: its size is not asked)
+                faults.append(('look', eid, 'is not drawn as a figure: the design draws a stat as a boxed tile, its value large (here %s, the largest words %d px)' % ('boxed' if look['boxed'] else 'no box', look['big'])))
         if e['group'] and not e['place'] and s['group'] != e['group']:
             faults.append(('group', eid, 'the design puts it in the group %s (“%s”); here it is in %s' % (e['group'], groups.get(e['group'], {}).get('label', '?'), s['group'] or 'no group')))
         # (`order: free`: it stands where its row or its panel does, not where the list has it)
@@ -329,6 +352,8 @@ def held(page, surface, seen, said, state, drawn):
         s = seen.get(g['id'])
         if mine and not s:
             faults.append(('group', g['id'], 'the group “%s” has no card of its id, though %d of its elements are shown' % (g['label'], len(mine))))
+        elif s and (s.get('look') or {}).get('upper'):
+            faults.append(('look', g['id'], 'the card\'s heading is drawn in capitals; the design writes “%s”' % g['label']))
         elif s and tokens(g['label']) and not set(tokens(g['label'])) <= set(tokens(s['words'])):
             faults.append(('label', g['id'], 'the group is headed “%s” in the design; its card does not say so' % g['label']))
     return faults, notes
