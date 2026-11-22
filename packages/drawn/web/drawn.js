@@ -11,7 +11,8 @@
 // prints it does:
 //
 //   @send {json}      sent on the socket, numbered (`seq`): the page's own
-//                     events, as the HTML page sends them
+//                     events, as the HTML page sends them; the program is
+//                     told the number (`sent`)
 //   @go /path         that page's socket opened instead, with no reload (a
 //                     headset's session goes on), the address kept in step
 //   @back             the page before, as the browser's Back
@@ -29,8 +30,9 @@
 // `grab:page`, `key:a`), as a controller's trigger presses it — the
 // pointer on it, the trigger down a frame and up the next — and
 // `drawn_type(words)` presses the drawn keyboard's keys for them (the
-// focus in a field: the keyboard up). Both answer a promise, true where
-// every press was made.
+// focus in a field: the keyboard up; a character with no key is left out
+// and named in `drawn_untyped`). Both answer a promise, true where every
+// press was made.
 //
 // Nothing here draws or lays out: the page is the program's to draw. The
 // page stands alone — no HTML page is kept open beside it.
@@ -326,6 +328,9 @@ function send(text) {
   keep(window.drawn_sent, JSON.stringify(m), 100);
   sent_at.set(m.seq, performance.now());
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
+  // (the program is told the send's number: a slider it moved is drawn at
+  // its own value until the server's answer carries that number, `ack`)
+  give({ type: 'sent', seq: m.seq });
 }
 
 // another page of the app: its socket opened instead, the address kept
@@ -469,19 +474,51 @@ window.drawn_audit = () => new Promise((ok) => {
   setTimeout(() => { const i = audit_waits.indexOf(ok); if (i >= 0) { audit_waits.splice(i, 1); ok(null); } }, 5000);
 });
 
+// the faces the drawn keyboard shows on the other face of its keys, the
+// shift pressed (gui.co's `_key_rows`): a letter's other case, and on the
+// foot's row `-` `/` `:` under `_` `@` `+`
+const shift_pairs = { '-': '_', '/': '@', ':': '+', '_': '-', '@': '/', '+': ':' };
+const other_face = (face) => {
+  if (face !== face.toLowerCase()) return face.toLowerCase();
+  if (face !== face.toUpperCase()) return face.toUpperCase();
+  return shift_pairs[face] || '';
+};
+// a control of that name drawn, waited for over a few frames (the keys
+// are told again a frame or three after the shift turns them)
+const named_soon = async (name, most) => {
+  for (let i = 0; i < most && !target_of(name); i++) await frame_done();
+  return !!target_of(name);
+};
+
+// the characters the last `drawn_type` found no key for, in order
+window.drawn_untyped = [];
+
 window.drawn_type = async (words) => {
   let all = true;
+  window.drawn_untyped = [];
   for (const ch of String(words)) {
     const face = ch === ' ' ? 'space' : ch === '\n' ? '⏎' : ch;
-    let name = 'key ' + face;
-    if (!target_of(name) && target_of('key ' + face.toLowerCase()) && face !== face.toLowerCase()) {
-      // (a capital: the shift first, then its key, which the shift shows)
+    const name = 'key ' + face;
+    // (the keyboard's shift is a lock: where the face wanted is on the
+    // other face of the keys alone — a capital while small letters show,
+    // `@` while `/` does — the shift is pressed before it and again after,
+    // so it is left as it was found)
+    const other = other_face(face);
+    let shifted = false;
+    if (!target_of(name) && other && target_of('key ' + other)) {
       await window.drawn_press('key ⇧');
-      await frames_done(2);
+      shifted = true;
+      await named_soon(name, 30);
     }
-    if (!target_of(name)) name = 'key ' + face.toLowerCase();
-    if (!(await window.drawn_press(name))) all = false;
+    if (!target_of(name) || !(await window.drawn_press(name))) {
+      all = false;
+      window.drawn_untyped.push(ch);
+    }
     await frames_done(1);
+    if (shifted) {
+      await window.drawn_press('key ⇧');
+      await named_soon('key ' + other, 30);
+    }
   }
   return all;
 };

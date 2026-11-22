@@ -121,6 +121,73 @@ fn held[]
 fn tree_held[]
     recall['drawn.tree', tree.fresh[]]
 
+--- a slider moved here: its node's key, the value it sent and the frames
+--- gone by since. The server's word of the slider's value runs behind what
+--- the slider sends (each send answered after the one before is handled),
+--- so after the last move the slider is drawn at the value moved to, not
+--- at the tree's (drawing.slider_shown): a step from the keys or the ray
+--- goes on from where it stands, not from an older value the server said
+--- meanwhile. It is held until the server has answered the send that
+--- carried the move: the host numbers each send and says the number
+--- (`sent`), and the server's answer carries the number it answers
+--- (`ack`). Never by the tree's value alone: a tree not yet told of the
+--- move may show the very value moved to (a scrubber sent Home stands
+--- where an untouched one does, and was let go before the server had
+--- heard of the press before it). Never for a clock time: under load a
+--- frame, and the server, take longer. Where no answer comes (a host
+--- that sends nothing, a server that numbers none) it is let go after so
+--- many frames with no move. The tree is left as the server says, so
+--- once let go the slider is drawn at its last word. (`sent`: the number
+--- of the last send made since the move, -1 until the host has said it)
+struct Slid [key, said, idle, sent]
+
+--- a send's number: the last the host said it made, the last the server
+--- answered
+struct Seq [n]
+
+fn _no_slid[]
+    Slid[-1, '', 0, -1]
+
+--- how many frames with no move a slider is drawn at its own value where
+--- no answer to its send comes
+fn slid_frames[]
+    120
+
+--- a slider moved: held, and built again at the value it was moved to
+--- (its node is built from the tree only when that changes: unbuilt, the
+--- next step would go on from the value before)
+fn _slid[key, said]
+    remember['drawn.slid', Slid[key, said, 0, -1]]
+    remember['drawn.slid.shown', drawing.SlidHeld[key, said]]
+    _touched[key]
+
+--- the host said a send's number: a slider held waits for the answer to
+--- the last send made since it moved
+fn _sent[n]
+    remember['drawn.sent', Seq[n]]
+    held = recall['drawn.slid', _no_slid[]]
+    if held.key lt 0
+        return held.key
+    held.sent = n
+    remember['drawn.slid', held]
+    held.key
+
+--- the slider moved last let go once the server has answered the last
+--- send made since it moved, or once it has been held so many frames with
+--- no move, and drawn again at the tree's value
+fn _slid_kept[_c]
+    held = recall['drawn.slid', _no_slid[]]
+    if held.key lt 0
+        return held.key
+    answered = held.sent gt -1 and not (recall['drawn.acked', Seq[0]].n lt held.sent)
+    if not answered and held.idle lt slid_frames[]
+        held.idle = held.idle + 1
+        remember['drawn.slid', held]
+        return held.key
+    remember['drawn.slid', _no_slid[]]
+    remember['drawn.slid.shown', drawing.SlidHeld[-1, '']]
+    _touched[held.key]
+
 --- the tree's version, held apart: read each frame, where the tree is
 --- copied whole when it is read
 struct Version [n]
@@ -569,6 +636,13 @@ fn heard[s, c]
                 what = tree._shown_of[j, 'type']
                 if what eq 'tree' or what eq 'values' or what eq 'changes'
                     s.heard_n = s.heard_n + 1
+                    --- (the send this answers, where it answers one)
+                    acked = drawing.whole_of[tree._shown_of[j, 'ack'], -1]
+                    if acked gt -1
+                        remember['drawn.acked', Seq[acked]]
+                --- (the host made a send: its number)
+                if what eq 'sent'
+                    numbered = _sent[drawing.whole_of[tree._shown_of[j, 'seq'], -1]]
                 if what eq 'tree'
                     h = _tree_read[tree_held[], j]
                     _tree_kept[h]
@@ -617,6 +691,8 @@ fn heard[s, c]
                 --- next frame, what it drew written down and printed)
                 if what eq 'audit'
                     remember['drawn.audit', Any[true]]
+    --- (a slider moved here let go once its send is answered)
+    kept = _slid_kept[c]
     s
 
 --- a press the host aimed (`drawn_press`): where, and how far it is made
@@ -689,6 +765,17 @@ fn panel_at[x]
 fn _scroll_most[s, th]
     [max[0.0, s.talls[0] - th.main_h], max[0.0, s.talls[1] - th.main_h], max[0.0, s.talls[2] - 600.0], 0.0, max[0.0, s.talls[4] - _stand_most[]], max[0.0, s.talls[5] - _stand_most[]], max[0.0, s.talls[6] - _stand_most[]]]
 
+--- how far each panel is scrolled, kept within how far it scrolls now
+fn scrolls_held_in[s, th]
+    most = _scroll_most[s, th]
+    sc = s.scrolls
+    k = 0
+    while k lt len[most] and k lt len[sc]
+        if sc[k] gt most[k]
+            sc[k] = most[k]
+        k = k + 1
+    sc
+
 fn _shown_hs[s, th]
     [_shown_h[s.talls[0], th.main_h], _shown_h[s.talls[1], th.main_h], _shown_h[s.talls[2], 600.0], 0.0, _stand_h[s, 0], _stand_h[s, 1], _stand_h[s, 2]]
 
@@ -696,6 +783,10 @@ fn _shown_hs[s, th]
 --- panel the pointer is on; the keys of a desk scroll the page's own
 fn scrolled[s, c]
     th = vr.theme[]
+    --- (each frame no panel is scrolled past what it holds now: a part
+    --- below gone, a run's details closed, leaves it at its new end, not
+    --- showing nothing until scrolled up)
+    s.scrolls = scrolls_held_in[s, th]
     along = 0.0
     for name in ['left', 'right']
         hd = xr.hand[c, name]
@@ -763,7 +854,7 @@ fn built[s]
     if sigs.side ne was.side
         side = gui.column[_no_nodes[]]
         if has_side
-            sx = drawing.Ctx[th, th.side_w / th.scale, s.path, m]
+            sx = drawing.Ctx[th, th.side_w / th.scale, s.path, m, '']
             side_path = push[parted.path, parted.side]
             side = drawing.node_of[sx, tree.at_path[root, side_path], _made_over[root, m, side_path]]
         remember['drawn.view/1', PanelView[_ended[side]]]
@@ -772,7 +863,7 @@ fn built[s]
         if raised_key ne ''
             path = drawing.path_of[raised_key]
             d = tree.at_path[root, path]
-            rx = drawing.Ctx[th, th.raised_w / th.scale - 40.0, s.path, m]
+            rx = drawing.Ctx[th, th.raised_w / th.scale - 40.0, s.path, m, '']
             raised = gui.column[push[slice[[gui.button['grab:raised', 'Move']], 0, 1], gui.column[drawing.kids_of[rx, d, _made_over[root, m, path]], gap = 12.0]], gap = 12.0]
         remember['drawn.view/2', PanelView[_ended[raised]]]
     if sigs.bar ne was.bar
@@ -1018,7 +1109,7 @@ fn _no_nodes[]
 --- the page's own column: the root's children after its first where the
 --- root is a row (the first is the side's), else the root
 fn _main_view[root, path, marks, parted, th]
-    x = drawing.Ctx[th, th.main_w / th.scale, path, marks]
+    x = drawing.Ctx[th, th.main_w / th.scale, path, marks, '']
     if not parted.split
         return drawing.node_of[x, root, 0]
     parts = _no_nodes[]
@@ -1387,6 +1478,13 @@ fn _panel_laid[c, s, k, th, sig]
     w = th.main_w - 32.0
     --- (its controls, as they were last built: read only as it is laid)
     n = recall['drawn.view/`k`', _no_view[]].node
+    --- (clipped to its own column's width: what a row lays past it is not
+    --- drawn on another panel, and the shader stands each vertex on the
+    --- panel its clip is in, so no box is torn between two; its ground
+    --- too, so the ground stands on its own panel)
+    kept = lory.clipped[c]
+    px = lory.px[c]
+    c = lory.clip[c, _col_x[k] * px, -1000000.0, _panel_w[th, k] * px, 2000000.0]
     if k eq 0
         pad = 24.0
         x = _main_x[] + 24.0
@@ -1410,13 +1508,12 @@ fn _panel_laid[c, s, k, th, sig]
         x = _col_x[k] + 16.0
         w = th.stand_w - 32.0
         c = _plate[c, _col_x[k], th.stand_w, s.talls[k], look]
-    --- (clipped to its own column's width: what a row lays past it is not
-    --- drawn on another panel, and the shader stands each vertex on the
-    --- panel its clip is in, so no box is torn between two)
-    kept = lory.clipped[c]
-    px = lory.px[c]
-    c = lory.clip[c, _col_x[k] * px, -1000000.0, _panel_w[th, k] * px, 2000000.0]
     m = gui.show_at[c, n, x, y, w, look, scale = th.scale, board = false, least = _panel_least[th, k]]
+    --- (while a dialog or a drawer is raised the page and its side are
+    --- dimmed under it, as the HTML page is under its dialog: the theme's
+    --- scrim over the panel, as tall as it was laid)
+    if _dims[s, k]
+        m.canvas = lory.round_rect[m.canvas, _col_x[k], 0.0, _panel_w[th, k], max[60.0, _foot[m.boxes, s.talls[k]] + pad], 14.0, look.scrim]
     m.canvas = lory.unclip[m.canvas, kept]
     --- (a date's and a time's pickers answer here, where their panel is
     --- laid: what they chose is among the panel's events)
@@ -1434,6 +1531,11 @@ fn _panel_laid[c, s, k, th, sig]
         if recall['drawn.focus_at', FocusAt[-1]].k eq k
             remember['drawn.focus_at', FocusAt[-1]]
     m.canvas
+
+--- whether panel `k` is dimmed: the page and its side, while something
+--- is raised over them (a modal, a drawer, the runtime's question)
+fn _dims[s, k]
+    s.raised and (k eq 0 or k eq 1)
 
 --- how wide each panel is: the page, its side, what is raised, the bar
 --- the least height of a control on panel `k`: the side panel stands
@@ -1578,6 +1680,8 @@ fn found[s, c, under, again]
         --- (a picker used: its calendar is built again as it now stands)
         if starts[ev.id, 'f:'] and (ev.act eq 'pick' or ev.act eq 'turn')
             _touched[_key_in[ev.id]]
+        if starts[ev.id, 'r:'] and ev.act eq 'change'
+            moved = _slid[_key_in[ev.id], drawing.number_words[ev.num]]
         if starts[ev.id, 'f:'] and ev.act eq 'edit'
             s.pend = ev.id
             s.pend_words = ev.words
@@ -1586,7 +1690,7 @@ fn found[s, c, under, again]
             s = _flushed[s, root]
             out = drawing.sent[root, ev]
             for one in out.sends
-                s.lines = push[s.lines, '@send `drawing.send_json[one]`']
+                s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
             if out.go ne ''
                 s.lines = push[s.lines, '@go `out.go`']
     s
@@ -1615,7 +1719,7 @@ fn _flushed[s, root]
         return s
     out = drawing.sent[root, gui.Event[s.pend, 'edit', s.pend_words, 0.0]]
     for one in out.sends
-        s.lines = push[s.lines, '@send `drawing.send_json[one]`']
+        s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
     s.pend = ''
     s
 
@@ -2015,6 +2119,13 @@ fn _named[nodes, id]
         return Named['page `last`', '', no_texts[]]
     if what eq 'w'
         return Named['rows', '', no_texts[]]
+    --- (the kit's pagination, Lory's: its arrows and its pages)
+    if what eq 'c' and last eq 'prev'
+        return Named['previous page', '', no_texts[]]
+    if what eq 'c' and last eq 'next'
+        return Named['next page', '', no_texts[]]
+    if what eq 'c' and starts[last, 'p'] and len[last] gt 1
+        return Named['page `slice[last, 1, len[last]]`', '', no_texts[]]
     key = tree.nth[bits, 1]
     if not (key in nodes)
         return Named[id, '', no_texts[]]
@@ -2032,8 +2143,16 @@ fn _named[nodes, id]
     if what eq 'a'
         return Named[tree.nth[r.actions, k], d.tag, no_texts[]]
     words = drawing.words_in[d]
+    --- (a button of an icon alone: by the name Lory's button of it has,
+    --- its tip, the label the kit keeps)
+    if words eq '' and d.node eq 'element' and d.tag eq 'button'
+        words = drawing.face_of[d].words
     if words eq ''
         words = tree.opt[d, 'label', tree.opt[d, 'bind', id]]
+    --- (the kit's pagination is Lory's: its pages are its own controls,
+    --- `c:key:p2`, named above, so it lends `_options` no items)
+    if 'kit-pages' in split[tree.opt[d, 'class', ''], ' ']
+        return Named[slice[words, 0, min[40, len[words]]], d.tag, no_texts[]]
     Named[slice[words, 0, min[40, len[words]]], d.tag, d.items]
 
 --- what was last said of where the panels hang and what is pressed, and
@@ -2133,7 +2252,7 @@ fn _audit_begun[c]
 --- what the frame drew, for a sweep of the page (`@audit {...}`): each
 --- text and box as the room's page measures it (`texts`, `boxes`: left,
 --- top, width, height, the box it is clipped to, its words, its colour,
---- the order it was drawn in),
+--- the order it was drawn in; `icons` each icon drawn, its name its words),
 --- each panel's window (`live`: left, top, right, foot), how wide each
 --- panel is, what can be pressed (`@targets`'s list) and the words of the
 --- tree held, node by node (`nodes`: key, kind, tag, words; a table's
@@ -2143,6 +2262,7 @@ fn audit_said[c, s]
     th = vr.theme[]
     texts = no_texts[]
     boxes = no_texts[]
+    drawn_icons = no_texts[]
     i = 0
     for one in lory.audits[c]
         i = i + 1
@@ -2161,6 +2281,8 @@ fn audit_said[c, s]
             line = '[`x`, `y`, `ww`, `hh`, `k0`, `k1`, `k2`, `k3`, `said`, `j[10]`, `j[11]`, `j[12]`, `j[13]`, `i`]'
             if w eq 't'
                 texts = push[texts, line]
+            else if w eq 'i'
+                drawn_icons = push[drawn_icons, line]
             else
                 boxes = push[boxes, line]
     r = xr.room_of[c]
@@ -2180,7 +2302,8 @@ fn audit_said[c, s]
     for b in bar_names[]
         bar = push[bar, '{"id": `encode[b[0]]`, "label": `encode[b[1]]`}']
     barj = join[bar, ', ']
-    '@audit {"bar": [`barj`], "path": `encode[s.path]`, "theme": `encode[th.name]`, "cell": `cell[]`, "widths": `widths`, "talls": [`tall[0]`, `tall[1]`, `tall[2]`, `tall[3]`], "live": [`lj`], "texts": [`tj`], "boxes": [`bj`], "targets": `listed`, "nodes": [`nj`]}'
+    ij = join[drawn_icons, ', ']
+    '@audit {"bar": [`barj`], "path": `encode[s.path]`, "theme": `encode[th.name]`, "cell": `cell[]`, "widths": `widths`, "talls": [`tall[0]`, `tall[1]`, `tall[2]`, `tall[3]`], "live": [`lj`], "texts": [`tj`], "boxes": [`bj`], "icons": [`ij`], "targets": `listed`, "nodes": [`nj`]}'
 
 --- the tree's nodes that are drawn, each its key, kind, tag and the words
 --- it shows (a table's: its columns, then its cells, as JSON lists)
@@ -2192,6 +2315,7 @@ fn _audit_nodes[d, out, up]
         words = tree.opt[d, 'text', '']
     if d.node eq 'markup'
         words = drawing.markup_words[tree.opt[d, 'html', '']]
+    low = ''
     if d.node eq 'control'
         t = d.tag
         words = tree.opt[d, 'label', '']
@@ -2204,8 +2328,19 @@ fn _audit_nodes[d, out, up]
         if t eq 'radio' or t eq 'tabs'
             items = join[d.items, ' ']
             words = '`words` `items`'
+        --- (a slider: its value, and its low end, which a walk counts its
+        --- steps from)
+        if t eq 'slider'
+            words = '`words` `value`'
+            lo_words = tree.opt[d, 'min', '0']
+            low = ', "lo": `encode[lo_words]`'
     if d.node eq 'element' and d.tag eq 'button' and len[d.kids] eq 0
         words = drawing.words_in[d]
+    --- (a button: what Lory's button of it shows, its icon and its name)
+    face = ''
+    if d.node eq 'element' and d.tag eq 'button'
+        f = drawing.face_of[d]
+        face = ', "shows": `encode[f.shows]`, "icon": `encode[f.icon]`, "name": `encode[f.words]`'
     cells = ''
     if d.node eq 'rows' or (d.node eq 'widget' and widgets.draws_of[d] eq 'lory.table')
         r = tree.rows_in[d]
@@ -2217,7 +2352,10 @@ fn _audit_nodes[d, out, up]
             lines = push[lines, encode[row]]
         joined = join[lines, ', ']
         shown = encode[drawing.window_at['`d.key`']]
-        cells = ', "cells": [`joined`], "window": `shown`'
+        --- (and the rows its `mark` column tints, `m` a row of them: the
+        --- row picked, where the page marks it)
+        rows_tinted = encode[r.marked]
+        cells = ', "cells": [`joined`], "window": `shown`, "marked": `rows_tinted`'
     --- (a table written by hand: its lines' words, as a table's cells)
     if d.node eq 'element' and d.tag eq 'table'
         lines = no_texts[]
@@ -2242,7 +2380,7 @@ fn _audit_nodes[d, out, up]
     --- the key of the node it is in: what a design is held against)
     own = encode[tree.opt[d, 'id', '']]
     of = encode[tree.opt[d, 'type', '']]
-    out = push[out, '{"key": `d.key`, "up": `up`, "id": `own`, "type": `of`, "node": `kind`, "tag": `tag`, "words": `said``cells``click`}']
+    out = push[out, '{"key": `d.key`, "up": `up`, "id": `own`, "type": `of`, "node": `kind`, "tag": `tag`, "words": `said``cells``click``face``low`}']
     if d.node eq 'element'
         --- (a shut disclosure shows its summary alone)
         shut = false
@@ -2291,6 +2429,16 @@ test a_tree_told_is_drawn_and_its_values_set[]
     frame[_screen[48, '']]
     held[].shown_n eq 2
 
+--- a select a label holds is pressed by the label's words in the headset,
+--- as the web names it (`label['Table', select[...]]`), not by its binding
+test a_select_in_a_label_is_named_by_its_label[]
+    j = '{"node": "element", "kind": "label", "options": {"id": "acc-share-table"}, "events": [], "children": [{"node": "text", "text": "Table"}, {"node": "control", "kind": "select", "options": ["prices"], "bind": "generated·access·acc_share_table", "value": ""}]}'
+    root = tree.read_node[json[j]]
+    k = root.kids[1].key
+    want = map['`k`' = 1]
+    nodes = _wanted[root, want, map['' = tree.leaf['', '', tree.no_opts[]]]]
+    _named[nodes, 's:`k`'].name eq 'Table'
+
 --- a headset's frame at `t` ms, its two eyes at height `y` (0: the
 --- origin, the pose a headset's first frames may hold), looking ahead (a
 --- camera is the matrix from the room to the eye)
@@ -2306,6 +2454,80 @@ fn _seen_through[t]
     p = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0001, -1, 0, 0, -0.2, 0]'
     cam = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1.6, 0, 1]'
     json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": true, "blend": "alpha-blend", "views": [{"eye": "left", "x": 0, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}, {"eye": "right", "x": 600, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}], "input": [], "pointers": [], "controllers": [], "said": []}']
+
+--- a page of one slider, at `v`, in a row after a text and a button (as
+--- a page's play bar holds it: its node sought below the first); `acked`
+--- what the server says it answers ('' a tree that answers no send, a
+--- tick's; '"ack": 7, ' the answer to the seventh)
+fn _slider_tree_said[v, acked]
+    '{"type": "tree", `acked`"head": {"title": "Slid", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "text", "text": "Head"}, {"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"id": "go"}, "events": [{"on": "click", "handler": "go", "value": "[]"}], "children": [{"node": "text", "text": "Go"}]}, {"node": "control", "kind": "slider", "bind": "at", "value": `v`, "min": 0, "max": 60, "step": 1}]}]}}'
+
+fn _slider_tree[v]
+    _slider_tree_said[v, '']
+
+--- a slider moved is drawn at the value moved to until the server answers
+--- the send that carried the move, however long the frames take (a loaded
+--- machine's): not when a tree that answers no send shows that very value
+--- (the page as it stood before the server heard of the move), not when
+--- an earlier send is answered; let go at once when its own is, and drawn
+--- at the server's word (another value where the server kept it in its
+--- bounds). Where the host says no send it is let go after so many frames
+--- with no move
+test a_slider_moved_is_held_until_its_send_is_answered[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    remember['drawn.acked', Seq[0]]
+    remember['drawn.sent', Seq[0]]
+    remember['drawn.slid', _no_slid[]]
+    frame[_screen[0, _told[_slider_tree[5]]]]
+    key = tree_held[].root.kids[1].kids[1].key
+    moved = _slid[key, '6']
+    recall['drawn.slid', _no_slid[]].sent eq -1
+    frame[_screen[16, _told['{"type": "sent", "seq": 7}']]]
+    recall['drawn.slid', _no_slid[]].sent eq 7
+    t = 32
+    i = 0
+    while i lt 100
+        frame[_screen[t, '']]
+        t = t + 5000
+        i = i + 1
+    recall['drawn.slid', _no_slid[]].key eq key
+    drawing.slider_shown[key, 5.0] eq 6.0
+    --- (a tree that answers no send shows the value moved to: still held)
+    frame[_screen[t, _told[_slider_tree[6]]]]
+    recall['drawn.slid', _no_slid[]].key eq key
+    --- (the answer to the send before it, an older value: still held)
+    frame[_screen[t + 16, _told[_slider_tree_said[5, '"ack": 6, ']]]]
+    recall['drawn.slid', _no_slid[]].key eq key
+    drawing.slider_shown[key, 5.0] eq 6.0
+    --- (the answer to its own send, the server's own value: let go)
+    frame[_screen[t + 32, _told[_slider_tree_said[4, '"ack": 7, ']]]]
+    tree_held[].root.kids[1].kids[1].key eq key
+    recall['drawn.slid', _no_slid[]].key eq -1
+    drawing.slider_shown[key, 4.0] eq 4.0
+    --- (moved again, and the host says no send: let go after the frames)
+    again = _slid[key, '9']
+    t = t + 48
+    i = 0
+    while i lt slid_frames[] - 1
+        t = t + 16
+        frame[_screen[t, '']]
+        i = i + 1
+    recall['drawn.slid', _no_slid[]].key eq key
+    frame[_screen[t + 16, '']]
+    frame[_screen[t + 32, '']]
+    recall['drawn.slid', _no_slid[]].key eq -1
+    drawing.slider_shown[key, 6.0] eq 6.0
+    --- (moved, sent as the ninth, and a later send made while it is held:
+    --- it waits for the later one's answer)
+    third = _slid[key, '11']
+    frame[_screen[t + 48, _told['{"type": "sent", "seq": 9}']]]
+    frame[_screen[t + 64, _told['{"type": "sent", "seq": 10}']]]
+    frame[_screen[t + 80, _told[_slider_tree_said[11, '"ack": 9, ']]]]
+    recall['drawn.slid', _no_slid[]].key eq key
+    frame[_screen[t + 96, _told[_slider_tree_said[11, '"ack": 10, ']]]]
+    recall['drawn.slid', _no_slid[]].key eq -1
 
 --- a headset's page waits for a real pose of the head to stand before it
 --- (none is stood from the origin), follows it for its first frames that
@@ -2410,6 +2632,31 @@ test a_tall_panel_of_charts_stood_out_scrolls[]
     _stand_h[s, 0] eq _stand_most[]
     _stand_h[s, 1] eq 300.0
 
+--- a panel scrolled past what it holds now (a part below it gone: a
+--- run's details closed) is held at its new end, each frame, and one
+--- scrolled within it is left where it is
+test a_panel_scrolled_past_what_it_holds_is_held_at_its_end[]
+    s = fresh[]
+    th = vr.theme[]
+    s.talls = [th.main_h + 300.0, 0.0, 0.0, 76.0, 0.0, 0.0, 0.0]
+    s.scrolls = [900.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    kept = scrolls_held_in[s, th]
+    kept[0] eq 300.0
+    kept[1] eq 0.0
+    s.scrolls = [120.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    scrolls_held_in[s, th][0] eq 120.0
+    --- (a frame holds it so: the small page told, then scrolled far past
+    --- its end)
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    frame[_screen[0, _told[_tree[]]]]
+    far = held[]
+    far.scrolls = [900.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    remember['drawn.state', far]
+    frame[_screen[16, '']]
+    held[].scrolls[0] eq 0.0
+
 --- a headset's frame that shows the room through it draws in the ar
 --- theme, its panels laid anew in it; a frame of its own world, in vr
 test the_room_seen_through_draws_the_ar_theme[]
@@ -2425,6 +2672,43 @@ test the_room_seen_through_draws_the_ar_theme[]
     frame[_headset[32, 1.6]]
     vr.theme[].name eq 'vr'
     remember['drawn.mode', vr.Mode[false]]
+
+--- a tree with a dialog open (a modal whose `open` is true) raises it on
+--- its own panel and dims the page under it, and its side; shut, it
+--- raises nothing and dims nothing
+fn _layered_tree[open]
+    o = 'false'
+    if open
+        o = 'true'
+    '{"type": "tree", "head": {"title": "Layered", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "The page"}]}, {"node": "element", "kind": "modal", "options": {"open": `o`}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {"class": "kit-dialog"}, "events": [], "children": [{"node": "element", "kind": "h3", "options": {}, "events": [], "children": [{"node": "text", "text": "How many are left?"}]}, {"node": "element", "kind": "button", "options": {}, "events": [{"on": "click", "handler": "shut", "value": "[]"}], "children": [{"node": "text", "text": "Cancel"}]}]}]}]}}'
+
+test a_raised_dialog_stands_on_its_panel_and_dims_the_page[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    frame[_screen[0, _told[_layered_tree[true]]]]
+    frame[_screen[16, '']]
+    s = held[]
+    assert[s.raised, 'the open dialog is raised']
+    assert[_dims[s, 0] and _dims[s, 1] and not _dims[s, 2] and not _dims[s, 3], 'the page and its side dimmed, not the dialog nor the bar']
+    did = recall['drawn.did', _no_did[]]
+    root = tree_held[].root
+    cancel = 'p:`root.kids[1].kids[0].kids[1].key`'
+    assert[cancel in did.boxes, join[keys_of_boxes[did.boxes], ' ']]
+    assert[did.boxes[cancel][0] gte _raised_x[], 'its button stands on the raised panel']
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    frame[_screen[0, _told[_layered_tree[false]]]]
+    frame[_screen[16, '']]
+    shut = held[]
+    assert[not shut.raised and not _dims[shut, 0], 'a shut dialog raises nothing and dims nothing']
+
+fn keys_of_boxes[boxes]
+    out = no_texts[]
+    for k in keys[boxes]
+        out = push[out, '`k`']
+    out
 
 --- Nearer and Farther move a place 15 cm along the reader's line to it,
 --- and stop at 45 cm and at 4 m

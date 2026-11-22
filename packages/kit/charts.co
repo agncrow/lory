@@ -1,0 +1,473 @@
+--- The kit's chart (manifests/chart.yaml): a grid of charts set up by a
+--- configuration and drawn on Web and Phone by Kite's own program
+--- (lory/examples/page-charts/main.co, mounted by widgets/chart.js), in VR
+--- and AR by Lory's drawn page with Kite's wall. A page writes the grid as
+--- JSON with these functions and hands it to the widget:
+---
+---     widget['chart', props = map[spec = charts.fed_grid[420, 2, 390, '/app/bars', '', [
+---         charts.candle_chart['s1', 'FLYE · 1 s', 'the last hour', day, 'FLYE', 1, lo, hi, head, playing, 3600, 120, 'scanner', ''],
+---         charts.bar_chart['pnl', 'Daily P&L', '', labels, values, tips, 'sign', 'usd', true]]]], on = map[pick = open_day]]
+---
+--- or, with no press of its own, as the view `chart_box` (a caption over the
+--- widget). A chart of bars or of a line carries its values with it; one
+--- of rows a flow gives is made by `of_rows` from the output's columns
+--- (Build writes that for a definition's chart). A candle chart names a
+--- day and a symbol, and Kite's program asks the app for that symbol's
+--- one-second bars of the day at the place the grid names (`bars`, GET
+--- <bars>?day=…&symbol=…), once: the page then says only where the head
+--- is, so a playing chart costs a render a few numbers, and the candles of
+--- 1 s, 30 s or 5 m are folded from the same bars in the browser. A grid
+--- of small charts, one a symbol (`mini_chart`), asks once for every
+--- symbol's candles of the day's window (`candles`, GET
+--- <candles>?day=…&span=…&from=…&to=…). The app answers each with a
+--- question of its own over its bars, written as the program reads it by
+--- `bars_json` and `candles_json`: what the kit takes of the app is the
+--- rows, never a chart program.
+use web, ui, frame, math
+use cells
+
+--- ---- what a candle chart shows over its candles ----
+
+--- a fill marked on a candle chart: the second of the day, the price, its
+--- words (`B 100`) and its side (`buy`, `sell`)
+fn mark_of[secs, price, words, side]
+    return '{"s": `secs`, "p": `price`, "w": `encode[words]`, "side": `encode[side]`}'
+
+--- a price drawn across a candle chart, with its words, in a colour
+fn level_of[price, words, tint]
+    return '{"p": `price`, "w": `encode[words]`, "color": `encode[tint]`}'
+
+--- a stretch of the day shaded (a trade held), in seconds, `won`, `lost`
+--- or `open`
+fn band_of[lo_secs, hi_secs, tone]
+    return '{"from": `lo_secs`, "to": `hi_secs`, "tone": `encode[tone]`}'
+
+--- the trades drawn on a candle chart (each a list of the above), as the
+--- chart's `extras`
+fn trades_on[marks, levels, bands]
+    m = join[marks, ', ']
+    l = join[levels, ', ']
+    b = join[bands, ', ']
+    return '"marks": [`m`], "lines": [`l`], "bands": [`b`]'
+
+--- the marks, levels and bands of an output's rows, as a candle chart's
+--- `extras` (each column handed as the output holds it): a row's `what`
+--- says which it is, `mark` (its second, price, words and side), `level`
+--- (its price, words and colour) or `band` (its second to `until`, in its
+--- tone); a row of any other word draws nothing
+fn drawn_over[whats, secs, untils, prices, words, sides, tints, tones]
+    marks = slice[[''], 0, 0]
+    levels = slice[[''], 0, 0]
+    bands = slice[[''], 0, 0]
+    i = 0
+    while i lt len[whats]
+        w = '`whats[i]`'
+        if w eq 'mark'
+            marks = push[marks, mark_of[whole_in[secs[i]], number_in[prices[i]], '`words[i]`', '`sides[i]`']]
+        else if w eq 'level'
+            levels = push[levels, level_of[number_in[prices[i]], '`words[i]`', '`tints[i]`']]
+        else if w eq 'band'
+            bands = push[bands, band_of[whole_in[secs[i]], whole_in[untils[i]], '`tones[i]`']]
+        i = i + 1
+    return trades_on[marks, levels, bands]
+
+--- a cell as a whole number (a second, a count), 0 where it holds none
+fn whole_in[c]
+    return floor[number_in[c]]
+
+--- a cell as a number, 0 where it holds none
+fn number_in[c]
+    x = float['`c`']
+    if not x.ok
+        return 0.0
+    return x
+
+--- ---- one chart of a grid ----
+
+--- a candle chart of a symbol's day: candles of `every` seconds over the
+--- window `lo_secs` to `hi_secs`, shown up to `upto` (and, `playing`, on
+--- from there with the clock), only the `recent` seconds before the head
+--- (0: the whole window), `in_view` candles across at first (0: Kite's
+--- own), in the `scanner` look (the VWAP lines, the volume, the
+--- percentage ladder) or the `plain` one (the candles and the volume),
+--- with the `extras` drawn over it (`trades_on`, or '')
+fn candle_chart[name, heading, aside, day, symbol, every, lo_secs, hi_secs, upto, playing, recent, in_view, look, extras]
+    scanner_look = look eq 'scanner'
+    more = ''
+    if extras ne ''
+        more = ', `extras`'
+    return '{"id": `encode[name]`, "kind": "candles", "title": `encode[heading]`, "note": `encode[aside]`, "day": `encode[day]`, "symbol": `encode[symbol]`, "span": `every`, "from": `lo_secs`, "to": `hi_secs`, "head": `upto`, "playing": `playing`, "last": `recent`, "visible": `in_view`, "vwap": `scanner_look`, "volume": true, "ladder": `scanner_look` `more`}'
+
+--- a chart of bars, one a label: its values, each bar's words under the
+--- pointer, its colour (`sign`: green up, red down; `blue`, `grey`), its
+--- unit (`usd`, `pct`, `shares`, `count`), and whether a press on a bar is
+--- the page's (the widget's `pick`, with the chart's name and the bar's
+--- number)
+fn bar_chart[name, heading, aside, labels, amounts, tips, tint, unit, offers]
+    return '{"id": `encode[name]`, "kind": "bars", "title": `encode[heading]`, "note": `encode[aside]`, "labels": `encode[labels]`, "values": `encode[amounts]`, "tips": `encode[tips]`, "color": `encode[tint]`, "unit": `encode[unit]`, "pick": `offers`}'
+
+--- a chart of a line through its values, filled to zero or not, a dot a
+--- point or not
+fn line_chart[name, heading, aside, labels, amounts, tips, tint, unit, filled, dotted]
+    return '{"id": `encode[name]`, "kind": "line", "title": `encode[heading]`, "note": `encode[aside]`, "labels": `encode[labels]`, "values": `encode[amounts]`, "tips": `encode[tips]`, "color": `encode[tint]`, "unit": `encode[unit]`, "area": `filled`, "dots": `dotted`}'
+
+--- several lines on one chart, by numbers across: a line a name (each in
+--- a colour of its own, said in the legend), `counts` the points of each
+--- in the names' order, then every point one line after another, `xs`
+--- across and `ys` up, each point's words under the pointer
+fn lines_chart[name, heading, aside, names, counts, xs, ys, tips, unit]
+    return '{"id": `encode[name]`, "kind": "lines", "title": `encode[heading]`, "note": `encode[aside]`, "names": `encode[names]`, "counts": `encode[counts]`, "xs": `encode[xs]`, "values": `encode[ys]`, "tips": `encode[tips]`, "unit": `encode[unit]`}'
+
+--- one value against another, a dot a point: `xs` across, `ys` up, each
+--- point's words (what it is) under the pointer
+fn points_chart[name, heading, aside, xs, ys, tips, tint, unit]
+    return '{"id": `encode[name]`, "kind": "points", "title": `encode[heading]`, "note": `encode[aside]`, "xs": `encode[xs]`, "values": `encode[ys]`, "tips": `encode[tips]`, "color": `encode[tint]`, "unit": `encode[unit]`}'
+
+--- a chart of bars or of a line with its range fixed (a percentage's 0
+--- to 100)
+fn ranged[one, lo, hi]
+    return '`slice[one, 0, len[one] - 1]`, "y0": `lo`, "y1": `hi`}'
+
+--- a small chart of a symbol's day, one of a grid of them: candles of
+--- `every` seconds, folded by Kite's program from the `base`-second
+--- candles of every symbol it asks the grid's `candles` for once (the
+--- window `lo_secs` to `hi_secs`), shown up to the last `base` seconds
+--- `upto` has passed, with the cumulative VWAP and the last minute's; a
+--- colour around it (`edge`: '' for none), and a press on it the page's
+--- (the widget's `pick`, with its name)
+fn mini_chart[name, heading, aside, day, symbol, every, base, lo_secs, hi_secs, upto, edge]
+    return '{"id": `encode[name]`, "kind": "mini", "title": `encode[heading]`, "note": `encode[aside]`, "day": `encode[day]`, "symbol": `encode[symbol]`, "span": `every`, "base": `base`, "from": `lo_secs`, "to": `hi_secs`, "head": `upto`, "vwap": true, "volume": false, "edge": `encode[edge]`, "pick": true}'
+
+--- the name of a symbol's small chart, and the symbol a pressed one is
+--- of: the widget's `pick` names the chart (`g-FLYE 0`); '' where it
+--- names none
+fn mini_name[symbol]
+    return 'g-`symbol`'
+
+fn picked_symbol[picked]
+    parts = split[picked, ' ']
+    if len[parts] lt 1
+        return ''
+    if not starts[parts[0], 'g-']
+        return ''
+    return slice[parts[0], 2, len[parts[0]]]
+
+--- ---- the grid ----
+
+--- a grid of charts: each at least `least` CSS pixels wide (the columns
+--- follow from the page's width), `most` columns at most (0: as many as
+--- fit), each `tall` pixels high, and where the app answers a symbol's
+--- bars of a day and every symbol's candles ('' where its charts need
+--- neither: bars and lines carry their values)
+fn fed_grid[least, most, tall, bars_at, candles_at, made]
+    inner = join[made, ', ']
+    return '{"min_w": `least`, "max_cols": `most`, "h": `tall`, "bars": `encode[bars_at]`, "candles": `encode[candles_at]`, "charts": [`inner`]}'
+
+--- a grid of charts that ask the app for nothing (bars and lines)
+fn chart_group[least, most, tall, made]
+    return fed_grid[least, most, tall, '', '', made]
+
+--- ---- a chart of the rows an output gives (Build writes this) ----
+
+--- the cells of a column as text, and as numbers (0 where a cell holds
+--- none)
+fn texts_of[col]
+    out = slice[[''], 0, 0]
+    for x in col
+        out = push[out, '`x`']
+    return out
+
+fn numbers_of[col]
+    out = []
+    for i in range[0]
+        out = push[out, 0.0]
+    for x in col
+        out = push[out, cells.number['`x`']]
+    return out
+
+--- the distinct cells of a column, in the order they first come (a
+--- chart's series)
+fn series_of[col]
+    out = slice[[''], 0, 0]
+    for x in col
+        if '`x`' not in out
+            out = push[out, '`x`']
+    return out
+
+--- the words under the pointer of each bar or point: its label and value
+fn tips_of[labels, amounts]
+    out = slice[[''], 0, 0]
+    i = 0
+    while i lt len[labels] and i lt len[amounts]
+        out = push[out, '`labels[i]`: `amounts[i]`']
+        i = i + 1
+    return out
+
+--- one chart of rows: `form` its kind (`bars` or `line`), the labels of
+--- its time column and the numbers of its value column, as a definition's
+--- `chart: { kind, time, values }` names them, in its tone (the look
+--- `tone`: `sign`, `blue`, `grey`, `red`, `green`)
+fn of_rows[name, heading, form, labels, amounts, tint]
+    tips = tips_of[labels, amounts]
+    if form eq 'line'
+        return line_chart[name, heading, '', labels, amounts, tips, tint, 'count', true, true]
+    return bar_chart[name, heading, '', labels, amounts, tips, tint, 'count', false]
+
+--- the charts of rows a chart a series: the labels and numbers whose
+--- cell of the series column (`marks`) is the same, a chart each, in the
+--- order the series first come, each named and headed by its series
+fn of_series[name, heading, form, labels, amounts, marks, tint]
+    out = slice[[''], 0, 0]
+    for one in series_of[marks]
+        picks = slice[[''], 0, 0]
+        am = []
+        for i in range[0]
+            am = push[am, 0.0]
+        i = 0
+        while i lt len[marks] and i lt len[labels] and i lt len[amounts]
+            if '`marks[i]`' eq one
+                picks = push[picks, labels[i]]
+                am = push[am, amounts[i]]
+            i = i + 1
+        out = push[out, of_rows['`name`-`one`', '`heading` · `one`', form, picks, am, tint]]
+    return out
+
+--- the words of a column's first cell ('' where it has none): a chart's
+--- note, read from the output it shows
+fn note_of[col]
+    for x in col
+        return '`x`'
+    return ''
+
+--- several lines on one chart of rows: the numbers across of its time
+--- column, those up of its value column, a line for each distinct cell
+--- of `marks` (the lines column) in the order they first come, each
+--- line's points in the rows' order; `aside` its note
+fn of_lines[name, heading, across, amounts, marks, aside]
+    names = series_of[marks]
+    counts = []
+    for i in range[0]
+        counts = push[counts, 0]
+    xs = []
+    ys = []
+    for i in range[0]
+        xs = push[xs, 0.0]
+        ys = push[ys, 0.0]
+    tips = slice[[''], 0, 0]
+    for one in names
+        k = 0
+        i = 0
+        while i lt len[marks] and i lt len[across] and i lt len[amounts]
+            if '`marks[i]`' eq one
+                xs = push[xs, across[i]]
+                ys = push[ys, amounts[i]]
+                tips = push[tips, '`one` · `across[i]`: `amounts[i]`']
+                k = k + 1
+            i = i + 1
+        counts = push[counts, k]
+    return lines_chart[name, heading, aside, names, counts, xs, ys, tips, 'count']
+
+--- several lines on each of several charts: a chart for each distinct
+--- cell of `parts` (the series column), its lines by `marks`, each named
+--- and headed by its series
+fn of_lines_apart[name, heading, across, amounts, marks, parts, aside]
+    out = slice[[''], 0, 0]
+    for one in series_of[parts]
+        xs = []
+        ys = []
+        for i in range[0]
+            xs = push[xs, 0.0]
+            ys = push[ys, 0.0]
+        ms = slice[[''], 0, 0]
+        i = 0
+        while i lt len[parts] and i lt len[marks] and i lt len[across] and i lt len[amounts]
+            if '`parts[i]`' eq one
+                xs = push[xs, across[i]]
+                ys = push[ys, amounts[i]]
+                ms = push[ms, '`marks[i]`']
+            i = i + 1
+        out = push[out, of_lines['`name`-`one`', '`heading` · `one`', xs, ys, ms, aside]]
+    return out
+
+--- one value against another of rows: the numbers across of its time
+--- column and those up of its value column, a dot a row, each said by its
+--- cell of `labels` (none: its two numbers); `aside` its note
+fn of_points[name, heading, across, amounts, labels, tint, aside]
+    tips = slice[[''], 0, 0]
+    i = 0
+    while i lt len[across] and i lt len[amounts]
+        said = '`across[i]`, `amounts[i]`'
+        if i lt len[labels]
+            said = '`labels[i]`: `across[i]`, `amounts[i]`'
+        tips = push[tips, said]
+        i = i + 1
+    return points_chart[name, heading, aside, across, amounts, tips, tint, 'count']
+
+--- ---- what the app answers a chart of candles ----
+
+--- a symbol's bars of a day as Kite's program reads them: `s` (each bar's
+--- second of New York's day), `t` (its time, milliseconds since 1970),
+--- `o`, `h`, `l`, `c`, `v`, and `prev` (the previous close, 0 for none),
+--- from a frame of the bars' columns `et_secs`, `ts_ms`, `open`, `high`,
+--- `low`, `close` and `volume`
+fn bars_json[b, prev]
+    columns = encode[map[s = b.et_secs, t = b.ts_ms, o = b.open, h = b.high, l = b.low, c = b.close, v = b.volume]]
+    rest = slice[columns, 1, len[columns]]
+    return '{"prev": `prev`, `rest`'
+
+--- every symbol's candles of `every` seconds between two seconds of the
+--- day (both among them), folded from its bars (`rows`: the bars' columns
+--- as `bars_json` takes them, with `symbol`, each symbol's in time
+--- order), as Kite's program reads them: `symbols` and `counts` (each
+--- symbol's candles, in the symbols' order), then the candles' columns one
+--- after another in that order — `s` (the second a candle begins at),
+--- `o`, `h`, `l`, `c`, `v`, and `pv` (the sum of each bar's close times
+--- its volume: what a VWAP is of) — and `t0`, New York's midnight of the
+--- day in milliseconds since 1970
+fn candles_json[rows, every, lo_secs, hi_secs]
+    w = rows[rows.et_secs gte lo_secs]
+    w = w[w.et_secs lte hi_secs]
+    if len[w] eq 0
+        return '{"t0": 0, "symbols": [], "counts": [], "s": [], "o": [], "h": [], "l": [], "c": [], "v": [], "pv": []}'
+    --- (each cell read as its words: kit.cells reads text, and a cell
+    --- handed it as it is lowers to another kind)
+    t0 = cells.whole['`w.ts_ms[0]`'] - cells.whole['`w.et_secs[0]`'] * 1000
+    w.slot = floor[w.et_secs / every] * every
+    w.pv = w.close .* float[w.volume]
+    g = group[w, ['symbol', 'slot'], ['open', 'first'], ['high', 'max'], ['low', 'min'], ['close', 'last'], ['volume', 'sum'], ['pv', 'sum']]
+    c = sort[g, ['symbol', 'slot']]
+    per = sort[group[c, 'symbol', ['slot', 'count']], 'symbol']
+    names = for x in per.symbol
+        str[x]
+    counts = for x in per.slot_count
+        cells.whole['`x`']
+    columns = encode[map[s = c.slot, o = c.open_first, h = c.high_max, l = c.low_min, c = c.close_last, v = c.volume_sum, pv = c.pv_sum]]
+    rest = slice[columns, 1, len[columns]]
+    return '{"t0": `t0`, "symbols": `encode[names]`, "counts": `encode[counts]`, `rest`'
+
+--- ---- the component, on a page ----
+
+--- a chart under its caption: the widget over the grid `spec`, its id on
+--- what holds them (the class names the component to the headset's drawn
+--- page). A chart whose presses are the page's is written in the page
+--- itself, as the manifest's `page:` line writes it: a view cannot be
+--- handed a handler
+view chart_box[cid, label, spec]
+    return stack[p[label, color = 'muted', size = 'xs'], widget['chart', props = map[spec = spec]], id = cid, gap = 'xs', class = 'kit-chart']
+
+--- ---- tests ----
+
+test the_charts_a_page_names_are_json_kites_program_reads[]
+    extras = trades_on[[mark_of[34210, 3.04, 'B 100', 'buy']], [level_of[3.1, 'avg out 3.10', '#f59e0b']], [band_of[34210, 34300, 'won']]]
+    one = candle_chart['s1', 'FLYE · 1 s', 'the last hour', '2026-11-05', 'FLYE', 1, 14400, 34200, 33000, true, 3600, 120, 'scanner', extras]
+    j = json[one]
+    assert[j.ok, one]
+    --- (`kind` read by its name: `j.kind` is what kind of value j is)
+    form = j['kind']
+    assert['`j.id`' eq 's1' and '`form`' eq 'candles' and '`j.symbol`' eq 'FLYE']
+    assert[0 + j.head eq 33000 and 0 + j.span eq 1 and 0 + j.last eq 3600]
+    assert['`j.playing`' eq 'true' and '`j.vwap`' eq 'true' and '`j.ladder`' eq 'true']
+    assert['`j.marks[0].w`' eq 'B 100' and '`j.lines[0].color`' eq '#f59e0b' and '`j.bands[0].tone`' eq 'won']
+    plain = json[candle_chart['t1', 'FLYE', '', '2026-11-05', 'FLYE', 10, 0, 86400, 86400, false, 0, 0, 'plain', '']]
+    assert[plain.ok and '`plain.vwap`' eq 'false' and '`plain.volume`' eq 'true']
+    bars_of = bar_chart['pnl', 'Daily P&L', 'click a bar', ['Nov 3', 'Nov 4'], [18.0, -199.15], ['+$18.00', '-$199.15'], 'sign', 'usd', true]
+    win = ranged[bar_chart['win', 'Win %', '', ['Nov 3'], [100.0], ['1 of 1 won'], 'blue', 'pct', false], 0, 100]
+    line_of = line_chart['cum', 'Cumulative P&L', '', ['Nov 3', 'Nov 4'], [18.0, -181.15], ['a "quoted" tip', 'b'], 'sign', 'usd', true, false]
+    g = json[chart_group[460, 0, 250, [bars_of, win, line_of]]]
+    assert[g.ok]
+    assert[len[g.charts] eq 3 and 0 + g.min_w eq 460 and 0 + g.h eq 250]
+    assert['`g.bars`' eq '' and '`g.candles`' eq '', 'a grid of bars and lines asks for nothing']
+    assert['`g.charts[0].labels[1]`' eq 'Nov 4' and 0.0 + g.charts[0].values[1] eq -199.15]
+    assert['`g.charts[0].pick`' eq 'true']
+    assert[0 + g.charts[1].y1 eq 100]
+    assert['`g.charts[2].tips[0]`' eq 'a "quoted" tip' and '`g.charts[2].area`' eq 'true']
+    fed = json[fed_grid[380, 3, 390, '/app/bars', '/app/candles', [one]]]
+    assert[fed.ok and '`fed.bars`' eq '/app/bars' and '`fed.candles`' eq '/app/candles' and 0 + fed.max_cols eq 3]
+    assert[picked_symbol['g-BRK.B 0'] eq 'BRK.B' and picked_symbol['pnl 3'] eq '' and mini_name['FLYE'] eq 'g-FLYE']
+    mini = json[mini_chart[mini_name['AAA'], 'AAA', '$3.05', '2026-11-05', 'AAA', 60, 10, 14400, 34200, 34230, '#16a34a']]
+    mini_form = mini['kind']
+    assert[mini.ok and '`mini_form`' eq 'mini' and 0 + mini.base eq 10 and 0 + mini.span eq 60 and '`mini.pick`' eq 'true']
+
+test a_chart_of_rows_reads_the_columns_a_configuration_names[]
+    f = frame.new[day = ['Nov 3', 'Nov 4', 'Nov 5'], pnl = ['18.5', '-2', 'none'], book = ['a', 'b', 'a']]
+    labels = texts_of[f.day]
+    amounts = numbers_of[f.pnl]
+    assert[labels eq ['Nov 3', 'Nov 4', 'Nov 5']]
+    assert[amounts eq [18.5, -2.0, 0.0], 'a cell that holds no number is 0: `amounts`']
+    assert[series_of[texts_of[f.book]] eq ['a', 'b']]
+    j = json[of_rows['c', 'P&L by day', 'bars', labels, amounts, 'sign']]
+    form = j['kind']
+    assert[j.ok and '`form`' eq 'bars' and len[j.values] eq 3 and '`j.tips[1]`' eq 'Nov 4: -2', '`j.tips`']
+    l = json[of_rows['c', 'P&L by day', 'line', labels, amounts, 'blue']]
+    parted = of_series['c', 'P&L', 'bars', labels, amounts, texts_of[f.book], 'sign']
+    assert[len[parted] eq 2, 'a chart a series']
+    first = json[parted[0]]
+    assert['`first.id`' eq 'c-a' and '`first.title`' eq 'P&L · a' and len[first.values] eq 2 and 0.0 + first.values[1] eq 0.0, parted[0]]
+    line_form = l['kind']
+    assert['`line_form`' eq 'line' and '`l.area`' eq 'true' and '`l.color`' eq 'blue']
+
+test several_lines_and_points_of_rows_are_json_kites_program_reads[]
+    f = frame.new[step = ['0', '1', '0', '2'], loss = ['1', '0.5', '2', 'none'], run = ['small', 'small', 'large', 'large'], metric = ['loss', 'loss', 'loss', 'acc'], axes = ['x step · y loss', '', '', '']]
+    xs = numbers_of[f.step]
+    ys = numbers_of[f.loss]
+    j = json[of_lines['c', 'Loss', xs, ys, texts_of[f.run], note_of[f.axes]]]
+    form = j['kind']
+    assert[j.ok and '`form`' eq 'lines', '`j`']
+    assert['`j.names[0]`' eq 'small' and '`j.names[1]`' eq 'large' and 0 + j.counts[0] eq 2 and 0 + j.counts[1] eq 2]
+    assert[0.0 + j.xs[2] eq 0.0 and 0.0 + j.values[2] eq 2.0 and 0.0 + j.values[3] eq 0.0, 'the points one line after another: `j`']
+    assert['`j.note`' eq 'x step · y loss' and '`j.tips[1]`' eq 'small · 1: 0.5', '`j.tips`']
+    apart = of_lines_apart['c', 'Metric', xs, ys, texts_of[f.run], texts_of[f.metric], '']
+    assert[len[apart] eq 2, 'a chart a metric']
+    first = json[apart[0]]
+    assert['`first.id`' eq 'c-loss' and '`first.title`' eq 'Metric · loss' and len[first.names] eq 2 and len[first.xs] eq 3, apart[0]]
+    second = json[apart[1]]
+    assert[len[second.names] eq 1 and '`second.names[0]`' eq 'large', apart[1]]
+    pts = json[of_points['s', 'One against another', xs, ys, texts_of[f.run], 'blue', '']]
+    pform = pts['kind']
+    assert[pts.ok and '`pform`' eq 'points' and len[pts.xs] eq 4 and '`pts.tips[0]`' eq 'small: 0, 1' and '`pts.color`' eq 'blue', '`pts.tips`']
+    bare = json[of_points['s', 'X', xs, ys, slice[[''], 0, 0], 'sign', '']]
+    assert['`bare.tips[0]`' eq '0, 1', '`bare.tips`']
+    assert[note_of[slice[[''], 0, 0]] eq '', 'no rows, no note']
+    g = json[chart_group[250, 0, 250, [of_lines['c', 'Loss', xs, ys, texts_of[f.run], '']]]]
+    assert[g.ok and len[g.charts] eq 1]
+
+test the_bars_and_candles_an_app_answers_are_written_as_kite_reads_them[]
+    b = frame.new[symbol = ['AAA', 'AAA', 'AAA', 'BBB'], et_secs = [34200, 34201, 34203, 34200], ts_ms = [1793889000000, 1793889001000, 1793889003000, 1793889000000], open = [3.0, 3.01, 3.05, 9.0], high = [3.5, 3.03, 3.06, 9.1], low = [2.99, 3.0, 3.04, 8.9], close = [3.4, 3.02, 3.05, 9.05], volume = [150, 200, 300, 10]]
+    j = json[bars_json[b[b.symbol eq 'AAA'], 2.9]]
+    assert[j.ok]
+    assert[len[j.s] eq 3 and len[j.t] eq 3 and len[j.o] eq 3 and len[j.v] eq 3]
+    assert[0.0 + j.prev eq 2.9 and 0.0 + j.c[0] eq 3.4]
+    cj = json[candles_json[b, 10, 34200, 34260]]
+    assert[cj.ok]
+    assert['`cj.symbols[0]`' eq 'AAA' and '`cj.symbols[1]`' eq 'BBB']
+    assert[0 + cj.counts[0] eq 1 and 0 + cj.counts[1] eq 1, '`cj.counts`']
+    assert[0 + cj.s[0] eq 34200 and 0.0 + cj.o[0] eq 3.0 and 0.0 + cj.c[0] eq 3.05]
+    assert[0.0 + cj.h[0] eq 3.5 and 0.0 + cj.l[0] eq 2.99 and 0 + cj.v[0] eq 650]
+    assert[abs[0.0 + cj.pv[0] - (3.4 * 150.0 + 3.02 * 200.0 + 3.05 * 300.0)] lt 0.0001]
+    assert[0 + cj.t0 eq 1793889000000 - 34200 * 1000]
+    fine = json[candles_json[b, 1, 34200, 34260]]
+    assert[0 + fine.counts[0] eq 3]
+    assert[len[json[candles_json[b, 10, 0, 100]].symbols] eq 0]
+
+test the_rows_an_output_gives_are_drawn_over_candles[]
+    f = frame.new[what = ['mark', 'level', 'band', 'none'], secs = ['34210', '0', '34210', '1'], until = ['0', '0', '34300', '0'], price = ['3.04', '3.1', '0', '0'], words = ['B 100', 'avg 3.10', '', ''], side = ['buy', '', '', ''], tint = ['', '#f59e0b', '', ''], tone = ['', '', 'open', '']]
+    extras = drawn_over[f.what, f.secs, f.until, f.price, f.words, f.side, f.tint, f.tone]
+    one = candle_chart['s1', 'AAA', '', '2026-11-06', 'AAA', 1, whole_in['14400'], whole_in['34200'], whole_in['34200.0'], false, 0, 0, 'plain', extras]
+    j = json[one]
+    assert[j.ok, one]
+    assert[len[j.marks] eq 1 and '`j.marks[0].w`' eq 'B 100' and 0 + j.marks[0].s eq 34210, one]
+    assert[len[j.lines] eq 1 and '`j.lines[0].color`' eq '#f59e0b' and len[j.bands] eq 1 and 0 + j.bands[0].to eq 34300, one]
+    assert[0 + j.head eq 34200 and 0 + j.from eq 14400, 'cells read as whole numbers']
+    assert[whole_in['none'] eq 0 and number_in[''] eq 0.0, 'a cell of no number is 0']
+    none = drawn_over[slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0], slice[[''], 0, 0]]
+    assert[none eq '"marks": [], "lines": [], "bands": []', none]
+
+view _one_chart[]
+    return chart_box['k-chart', 'Daily P&L', chart_group[300, 1, 250, [bar_chart['pnl', 'Daily P&L', '', ['Nov 3'], [18.0], ['+$18.00'], 'sign', 'usd', false]]]]
+
+test the_view_holds_the_widget_under_its_caption[]
+    a = app[_one_chart]
+    shown_html = html[a]
+    assert['id="k-chart"' in shown_html and 'kit-chart' in shown_html, 'the chart carries its id and the class']
+    assert['data-crow-widget="chart"' in shown_html, 'the widget is the kit\'s chart: `shown_html`']
+    assert['Daily P&amp;L' in shown_html or 'Daily P&L' in shown_html, 'its caption']

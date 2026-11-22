@@ -1,0 +1,440 @@
+--- Convert: an app's design in the old form, its `spec/` and its Myna
+--- manifest, written as a definition in the new form, `design/`:
+---
+---     crow run -i convert.co <spec folder> [<myna.json>] <design folder to write>
+---
+--- writes <design>/app.yaml (spec/app.yaml as it is, with what the
+--- manifest says merged in: on each page's entry its dashboard, beside the
+--- app its data folder, programs, other dashboards, jobs and settings, and
+--- each page marked `by-hand: true`, since its code is written by hand),
+--- the pages as they are (pages/), the old step-only journeys as they are
+--- (spec/flows/**, root `workflow:`, under journeys/ with their folders; a
+--- file whose root is `flow:` goes to flows/), and the samples as they
+--- are. An app with no manifest (Myna, the host) is converted from its
+--- spec alone. A folder that already holds an app.yaml is refused. What
+--- the manifest says that app.yaml cannot carry as it is, is said as a
+--- `note:` line.
+use design
+
+--- ---- YAML written ----
+
+--- text as one YAML scalar (the library's)
+fn yq[t]
+    return design.yaml_text[t]
+
+--- a whole number as YAML, as it stands
+fn yn[t]
+    if t eq ''
+        return '0'
+    return t
+
+fn param_line[p]
+    nm = yq[design.tx[p, 'name']]
+    df = yq[design.tx[p, 'default']]
+    return '- { name: `nm`, default: `df` }'
+
+fn query_line[q]
+    pairs = design.no_texts[]
+    ks = design.query_keys[]
+    i = 0
+    while i lt len[ks]
+        v = design.tx[q, ks[i]]
+        if v ne ''
+            pairs = push[pairs, '`ks[i]`: `yq[v]`']
+        i = i + 1
+    inner = join[pairs, ', ']
+    return '{ `inner` }'
+
+fn tile_line[t]
+    tt = yq[design.tx[t, 'title']]
+    dr = yq[design.tx[t, 'draw']]
+    q = '{ }'
+    if design.given_key[t, 'query']
+        q = query_line[design.listed[t, 'query']]
+    return '- { title: `tt`, draw: `dr`, query: `q` }'
+
+--- a dashboard's own keys, each line at `pad`: its program, what it is,
+--- how often, its parameters and tiles (those it has)
+fn board_keys[b, pad]
+    lines = design.no_texts[]
+    pr = design.tx[b, 'program']
+    if pr ne ''
+        lines = push[lines, '`pad`program: `yq[pr]`']
+    ab = design.tx[b, 'about']
+    if ab ne ''
+        lines = push[lines, '`pad`about: `yq[ab]`']
+    ev = design.tx[b, 'every']
+    if ev ne '' and ev ne '0'
+        lines = push[lines, '`pad`every: `yn[ev]`']
+    if design.n_of[b, 'params'] gt 0
+        lines = push[lines, '`pad`params:']
+        xs = design.listed[b, 'params']
+        i = 0
+        while i lt design.n_of[b, 'params']
+            lines = push[lines, '`pad`  `param_line[design.item_of[xs, i]]`']
+            i = i + 1
+    if design.n_of[b, 'tiles'] gt 0
+        lines = push[lines, '`pad`tiles:']
+        ts = design.listed[b, 'tiles']
+        i = 0
+        while i lt design.n_of[b, 'tiles']
+            lines = push[lines, '`pad`  `tile_line[design.item_of[ts, i]]`']
+            i = i + 1
+    return lines
+
+--- ---- the manifest read ----
+
+--- the place of the manifest's dashboard that shows a route, -1 for none
+fn board_at[m, route]
+    xs = design.listed[m, 'dashboards']
+    i = 0
+    while i lt design.n_of[m, 'dashboards']
+        if route ne '' and design.tx[design.item_of[xs, i], 'page'] eq route
+            return i
+        i = i + 1
+    return -1
+
+--- what a page's entry gains: marked as written by hand, and its
+--- dashboard's keys where the manifest has one for its route
+fn page_extra[m, one, pad]
+    lines = ['`pad`by-hand: true']
+    k = board_at[m, design.tx[one, 'route']]
+    if k lt 0
+        return lines
+    b = design.item_of[design.listed[m, 'dashboards'], k]
+    name = design.tx[b, 'name']
+    label = design.tx[one, 'label']
+    if name ne label
+        lines = push[lines, '`pad`dashboard: `yq[name]`']
+    return concat[lines, board_keys[b, pad]]
+
+--- what the manifest says of a page that Build would write another way
+fn page_notes[m, one]
+    found = design.no_texts[]
+    k = board_at[m, design.tx[one, 'route']]
+    id = design.tx[one, 'id']
+    if k lt 0
+        if design.n_of[m, 'dashboards'] gt 0
+            found = push[found, 'the page `id` has no dashboard in the manifest; Build lists it as one']
+        return found
+    b = design.item_of[design.listed[m, 'dashboards'], k]
+    name = design.tx[b, 'name']
+    label = design.tx[one, 'label']
+    want = ''
+    if name ne label
+        want = label
+    nav = design.tx[b, 'nav']
+    if nav ne want
+        found = push[found, 'the dashboard `name` has the nav “`nav`”; Build writes “`want`” (the page\'s label, where it is not the dashboard\'s name)']
+    return found
+
+--- the keys beside the app's: those the manifest has and app.yaml lacks
+fn app_extra[m, app, pad]
+    lines = design.no_texts[]
+    status_words = yq[design.tx[m, 'status']]
+    about_words = yq[design.tx[m, 'about']]
+    group_words = yq[design.tx[m, 'group']]
+    data_words = yq[design.tx[m, 'data']]
+    if not design.given_key[app, 'status'] and design.tx[m, 'status'] ne ''
+        lines = push[lines, '`pad`status: `status_words`']
+    if not design.given_key[app, 'about'] and design.tx[m, 'about'] ne ''
+        lines = push[lines, '`pad`about: `about_words`']
+    if not design.given_key[app, 'navigation'] and design.tx[m, 'group'] ne ''
+        lines = push[lines, '`pad`navigation:']
+        lines = push[lines, '`pad`  group: `group_words`']
+    if design.given_key[m, 'data']
+        lines = push[lines, '`pad`data: `data_words`']
+    if design.given_key[m, 'programs']
+        progs = design.texts_of[m, 'programs']
+        if len[progs] eq 0
+            lines = push[lines, '`pad`programs: []']
+        else
+            lines = push[lines, '`pad`programs:']
+            for pr in progs
+                lines = push[lines, '`pad`  - `yq[pr]`']
+    others = design.no_texts[]
+    xs = design.listed[m, 'dashboards']
+    pages = design.listed[app, 'pages']
+    i = 0
+    while i lt design.n_of[m, 'dashboards']
+        b = design.item_of[xs, i]
+        i = i + 1
+        if not routed[pages, design.n_of[app, 'pages'], design.tx[b, 'page']]
+            bn = yq[design.tx[b, 'name']]
+            bp = yq[design.tx[b, 'page']]
+            bv = yq[design.tx[b, 'nav']]
+            others = push[others, '`pad`  - name: `bn`']
+            if design.tx[b, 'page'] ne ''
+                others = push[others, '`pad`    page: `bp`']
+            if design.tx[b, 'nav'] ne ''
+                others = push[others, '`pad`    nav: `bv`']
+            others = concat[others, board_keys[b, '`pad`    ']]
+    if len[others] gt 0
+        lines = push[lines, '`pad`dashboards:']
+        lines = concat[lines, others]
+    if design.given_key[m, 'jobs']
+        n = design.n_of[m, 'jobs']
+        if n eq 0
+            lines = push[lines, '`pad`jobs: []']
+        else
+            lines = push[lines, '`pad`jobs:']
+            js = design.listed[m, 'jobs']
+            i = 0
+            while i lt n
+                lines = push[lines, '`pad`  `job_line[design.item_of[js, i]]`']
+                i = i + 1
+    if design.given_key[m, 'settings']
+        st = design.listed[m, 'settings']
+        names = sort[design.keys_of[st]]
+        if len[names] eq 0
+            lines = push[lines, '`pad`settings: {}']
+        else
+            lines = push[lines, '`pad`settings:']
+            i = 0
+            while i lt len[names]
+                v = yq[design.tx[st, names[i]]]
+                lines = push[lines, '`pad`  `names[i]`: `v`']
+                i = i + 1
+    return lines
+
+fn job_line[jb]
+    nb = yq[design.tx[jb, 'notebook']]
+    ev = yn[design.tx[jb, 'every']]
+    sn = yq[design.tx[jb, 'since']]
+    return '- { notebook: `nb`, every: `ev`, since: `sn` }'
+
+--- whether a route is a page's of app.yaml
+fn routed[pages, n, route]
+    if route eq ''
+        return false
+    i = 0
+    while i lt n
+        if design.tx[design.item_of[pages, i], 'route'] eq route
+            return true
+        i = i + 1
+    return false
+
+--- ---- app.yaml's lines, with the new ones put in ----
+
+--- how far in a line is written (-1 for a blank line or a comment)
+fn indent_of[line]
+    body = trim[line]
+    if body eq '' or starts[body, '#']
+        return -1
+    return len[split[line, body][0]]
+
+fn spaces[n]
+    pieces = design.no_texts[]
+    i = 0
+    while i lt n
+        pieces = push[pieces, ' ']
+        i = i + 1
+    return join[pieces, '']
+
+--- the place to put lines that close a block ending before `e`: before its
+--- trailing blank lines and comments
+fn closing_at[lines, s, e]
+    k = e
+    while k gt s + 1 and indent_of[lines[k - 1]] lt 0
+        k = k - 1
+    return k
+
+fn merged_lines[lines, m, app]
+    n = len[lines]
+    --- (the application's block)
+    a0 = -1
+    i = 0
+    while i lt n and a0 lt 0
+        if indent_of[lines[i]] eq 0 and starts[lines[i], 'application:']
+            a0 = i
+        i = i + 1
+    if a0 lt 0
+        halt['app.yaml has no application: block']
+        return lines
+    a1 = n
+    i = a0 + 1
+    while i lt n and a1 eq n
+        if indent_of[lines[i]] eq 0
+            a1 = i
+        i = i + 1
+    --- (its pages: the line `pages:`, each item's first line)
+    ind = -1
+    p0 = -1
+    i = a0 + 1
+    while i lt a1
+        w = indent_of[lines[i]]
+        if w gt 0 and ind lt 0
+            ind = w
+        if w eq ind and starts[trim[lines[i]], 'pages:'] and p0 lt 0
+            p0 = i
+        i = i + 1
+    if p0 lt 0
+        halt['app.yaml lists no pages under application:']
+        return lines
+    p1 = a1
+    starts_at = design.no_texts[]
+    item = -1
+    i = p0 + 1
+    while i lt a1 and p1 eq a1
+        w = indent_of[lines[i]]
+        if w gte 0 and w lte ind
+            p1 = i
+        else if w gt ind and starts[trim[lines[i]], '- ']
+            if item lt 0
+                item = w
+            if w eq item
+                starts_at = push[starts_at, '`i`']
+        i = i + 1
+    pad = spaces[item + 2]
+    app_pad = spaces[ind]
+    pages = design.listed[app, 'pages']
+    --- (each item's end, where its new keys go)
+    ends_at = design.no_texts[]
+    k = 0
+    while k lt len[starts_at]
+        s = design.whole_of[starts_at[k]]
+        e = p1
+        if k + 1 lt len[starts_at]
+            e = design.whole_of[starts_at[k + 1]]
+        ends_at = push[ends_at, '`closing_at[lines, s, e]`']
+        k = k + 1
+    app_end = closing_at[lines, a0, a1]
+    out = design.no_texts[]
+    i = 0
+    while i lt n
+        k = 0
+        while k lt len[ends_at]
+            if design.whole_of[ends_at[k]] eq i
+                out = concat[out, page_extra[m, design.item_of[pages, k], pad]]
+            k = k + 1
+        if i eq app_end
+            out = concat[out, app_extra[m, app, app_pad]]
+        out = push[out, lines[i]]
+        i = i + 1
+    k = 0
+    while k lt len[ends_at]
+        if design.whole_of[ends_at[k]] eq n
+            out = concat[out, page_extra[m, design.item_of[pages, k], pad]]
+        k = k + 1
+    if app_end eq n
+        out = concat[out, app_extra[m, app, app_pad]]
+    return out
+
+--- ---- files copied ----
+
+fn copied[src_path, dest]
+    t = read[src_path]
+    if not t.ok
+        halt['`src_path`: `t.reason`']
+        return ''
+    w = write[dest, t]
+    if not w.ok
+        halt['`dest`: `w.reason`']
+        return ''
+    return dest
+
+--- the files of a folder and every folder in it, each as its path inside
+fn files_under[dir]
+    if not exists[dir]
+        return design.no_texts[]
+    t = shell['cd `design.shell_word[dir]` && find . -type f -name \'*.yaml\' | sort']
+    if not t.ok
+        return design.no_texts[]
+    found = design.no_texts[]
+    for line in split[t.stdout, '\n']
+        p = trim[line]
+        if starts[p, './']
+            found = push[found, slice[p, 2, len[p]]]
+    return sort[found]
+
+--- the root key of a definition file ('' where it cannot be read)
+fn root_of[path]
+    j = design.parsed[path]
+    if not j.ok
+        return ''
+    if design.given_key[j, 'flow']
+        return 'flow'
+    if design.given_key[j, 'workflow']
+        return 'workflow'
+    return 'other'
+
+fn made_dir[dir]
+    t = shell['mkdir -p `design.shell_word[dir]`']
+    return dir
+
+--- the whole conversion: every file written, each path said
+fn converted[spec, manifest_path, out]
+    wrote = design.no_texts[]
+    if exists['`out`/app.yaml']
+        halt['`out` holds an app.yaml already: convert into a new folder']
+        return wrote
+    words = read['`spec`/app.yaml']
+    if not words.ok
+        halt['`spec`/app.yaml: `words.reason`']
+        return wrote
+    parsed_app = design.parsed['`spec`/app.yaml']
+    if not parsed_app.ok
+        halt['`parsed_app.reason`']
+        return wrote
+    app = design.listed[parsed_app, 'application']
+    m = json['{}']
+    if manifest_path ne ''
+        mt = read[manifest_path]
+        if not mt.ok
+            halt['`manifest_path`: `mt.reason`']
+            return wrote
+        m = json[mt]
+        if not m.ok
+            halt['`manifest_path` is not JSON: `m.reason`']
+            return wrote
+    notes = design.no_texts[]
+    if manifest_path ne '' and design.tx[m, 'name'] ne design.tx[app, 'id']
+        mn = design.tx[m, 'name']
+        ai = design.tx[app, 'id']
+        notes = push[notes, 'the manifest names the app `mn`, app.yaml `ai`: Build writes the id']
+    pages = design.listed[app, 'pages']
+    i = 0
+    while i lt design.n_of[app, 'pages']
+        notes = concat[notes, page_notes[m, design.item_of[pages, i]]]
+        i = i + 1
+    for n in notes
+        log['note: `n`']
+    made = made_dir[out]
+    top_lines = ['# Converted by lory/packages/design/convert.co from the old spec/app.yaml', '# and the manifest (myna.json): Build writes myna.json from this file now.', '# A page marked by-hand: true has its code written by hand.']
+    lines = split[replace[words, '\r', ''], '\n']
+    body = merged_lines[lines, m, app]
+    w = write['`out`/app.yaml', join[concat[top_lines, body], '\n']]
+    wrote = push[wrote, '`out`/app.yaml']
+    for name in sort[ls['`spec`/pages']]
+        if ends[name, '.yaml']
+            made2 = made_dir['`out`/pages']
+            wrote = push[wrote, copied['`spec`/pages/`name`', '`out`/pages/`name`']]
+    for rel in files_under['`spec`/flows']
+        src_path = '`spec`/flows/`rel`'
+        if root_of[src_path] eq 'flow'
+            parts = split[rel, '/']
+            made3 = made_dir['`out`/flows']
+            wrote = push[wrote, copied[src_path, '`out`/flows/`parts[len[parts] - 1]`']]
+        else
+            dest = '`out`/journeys/`rel`'
+            parts = split[dest, '/']
+            made4 = made_dir[join[slice[parts, 0, len[parts] - 1], '/']]
+            wrote = push[wrote, copied[src_path, dest]]
+    if exists['`spec`/samples']
+        for name in sort[ls['`spec`/samples']]
+            made5 = made_dir['`out`/samples']
+            wrote = push[wrote, copied['`spec`/samples/`name`', '`out`/samples/`name`']]
+    return wrote
+
+fn main[]
+    given = args[]
+    if len[given] lt 2 or len[given] gt 3
+        log['crow run -i convert.co <spec folder> [<myna.json>] <design folder to write>']
+        exit[2]
+    manifest_path = ''
+    if len[given] eq 3
+        manifest_path = given[1]
+    for f in converted[given[0], manifest_path, given[len[given] - 1]]
+        log['wrote `f`']
+
+main[]

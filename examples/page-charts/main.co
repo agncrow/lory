@@ -1,0 +1,1759 @@
+--- Kite's charts for a page, drawn by Lory: one canvas holding a grid of
+--- charts — candlesticks in a VWAP scanner card's look, small charts of a
+--- grid of them, bars and lines — mounted in a page by the kit's chart
+--- widget (lory/packages/kit/widgets/chart.js; a page writes it with
+--- kit.charts). Built for the web here (`crow build --target web
+--- main.co`, into main_web/, which packages/kite/web/build links and Myna
+--- links again as its web/charts: every app it hosts serves it at
+--- /charts/). The page and the program speak
+--- through what the page gives as input and what the program prints:
+---
+---   the page gives               the program prints
+---   props, then text (the        @height N    the canvas's height in CSS
+---     charts to draw, as JSON)                 pixels, as its columns fall
+---                                @pick id i   a press on bar i of a chart
+---                                             that offers its bars
+---
+--- The JSON names the grid — `min_w` (a chart's least width in CSS
+--- pixels: the columns follow from the canvas's), `max_cols`, `h` (a
+--- chart's height), `ground` (the page's colour around the charts), `bars`
+--- and `candles` (where the app answers a symbol's bars of a day and every
+--- symbol's candles: '' where it answers none) — and its `charts`, each
+--- with an `id`, a `kind`, a `title` and a `note`:
+---
+---   candles   `day` and `symbol` (the program asks the app for their
+---             one-second bars, GET <bars>?day=…&symbol=…, once), `span`
+---             (the seconds a candle holds), `from`, `to` and `head` (the
+---             window of the day, and the second the chart has reached:
+---             later bars are not shown), `playing` (the head moves with
+---             the clock, a second a second, until the page says where
+---             it is again), `last` (only so many seconds before the
+---             head; 0 for all), `visible` (the candles in view at
+---             first), `vwap`, `volume`, `ladder`, and the trades:
+---             `marks` (s, p, w, side), `lines` (p, w, color) and `bands`
+---             (from, to, tone)
+---   mini      a small chart of a grid of them, one a symbol: `day`,
+---             `symbol`, `span`, `from`, `to` and `head` as a candle
+---             chart's, and `base` (the seconds of the candles the
+---             program asks the app for — every symbol's at once, GET
+---             <candles>?day=…&span=…&from=…&to=… — and folds into the
+---             chart's: only the ones the head has passed whole are
+---             shown), `vwap`, `edge` (a colour around it), `pick` (a
+---             press on it is the page's); it takes no pointer: the wheel
+---             is the page's
+---   bars,     `labels`, `values` and `tips` (a bar's or a point's words
+---   line      under the pointer), `color` (sign, blue, grey, red,
+---             green), `unit` (usd, pct, shares, count), `y0` and `y1`
+---             (a range fixed), `area`, `dots`, `pick`
+---   lines     several lines on one chart, by numbers across: `names`
+---             (a line each, in its own colour, said in the legend),
+---             `counts` (each line's points, in the names' order), then
+---             the points one line after another, `xs` across and
+---             `values` up, `tips` (a point's words), `unit`
+---   points    one value against another, a dot a point: `xs` across,
+---             `values` up, `tips` (a point's words: what it is), `color`,
+---             `unit`
+---
+--- The bars an app answers are `{prev, s, t, o, h, l, c, v}` by column (a
+--- bar's second of the day, its time in milliseconds, its prices and
+--- volume; `prev` the previous close, 0 for none), and its candles
+--- `{t0, symbols, counts, s, o, h, l, c, v, pv}` (kit.charts writes both
+--- from a frame: `bars_json`, `candles_json`).
+---
+--- A frame draws only when something happened — input, an answer, a new
+--- size, new charts, a second of a playing head — so idle charts cost
+--- nothing. What the program holds between frames is light (the charts
+--- given, what each shows); a day's bars are kept under a name of their
+--- own in the process's memory and recalled only by a frame that draws.
+use sys
+use math
+use memory
+use lory
+use lory.plot
+use kite
+use kite.scanner
+use kite.store
+use kite.indicators
+
+--- ---- what the page gives ----
+
+--- a fill marked on a chart: the second of the day, the price, its words
+--- (`B 100`) and its side (`buy`, `sell`)
+struct Mark [s, p, w, side]
+
+--- a price drawn across a chart: the price, its words, its colour
+struct Level [p, w, color]
+
+--- a stretch of the day shaded (a trade held): from and to, in seconds,
+--- and its tone (`won`, `lost`, `open`)
+struct Band [from, to, tone]
+
+--- one chart of the grid, as the page gave it (`form` is its kind)
+struct Cell [id, form, title, note, day, symbol, span, base, from, to, head, playing, last, visible, vwap, volume, ladder, edge, marks, levels, bands, labels, values, tips, color, area, dots, unit, y0, y1, pick, xs, names, counts]
+
+--- the grid: a chart's least width and its height (CSS pixels), the most
+--- columns (0: as many as fit), the colour around the charts, where the
+--- app answers a day's bars and every symbol's candles ('' for nowhere),
+--- the charts, and why there are none where the page's words could not
+--- be read
+struct Group [min_w, max_cols, cell_h, ground, bars, candles, cells, problem]
+
+--- a list of no numbers yet (a list as `push` grows one — Kite's lines
+--- and bars are lists — where `[0.0]` written out would be a tensor)
+fn _no_floats[]
+    out = []
+    for i in range[0]
+        out = push[out, 0.0]
+    out
+
+fn _no_ints[]
+    out = []
+    for i in range[0]
+        out = push[out, 0]
+    out
+
+fn _no_texts[]
+    slice[[''], 0, 0]
+
+fn _no_marks[]
+    slice[[Mark[0, 0.0, '', '']], 0, 0]
+
+fn _no_levels[]
+    slice[[Level[0.0, '', '']], 0, 0]
+
+fn _no_bands[]
+    slice[[Band[0, 0, '']], 0, 0]
+
+--- a field of a parsed value as text, a number, a whole number, a truth,
+--- or the fallback where it has none
+fn _words[j, name, fallback]
+    v = j[name]
+    if not v.ok
+        return fallback
+    '`v`'
+
+fn _number[j, name, fallback]
+    v = j[name]
+    if not v.ok
+        return fallback
+    n = float['`v`']
+    if not n.ok
+        return fallback
+    n
+
+fn _whole[j, name, fallback]
+    int[_number[j, name, 0.0 + fallback]]
+
+fn _flag[j, name]
+    v = j[name]
+    if not v.ok
+        return false
+    '`v`' eq 'true'
+
+fn _numbers[j, name]
+    out = _no_floats[]
+    v = j[name]
+    if not v.ok
+        return out
+    for x in v
+        out = push[out, 0.0 + x]
+    out
+
+fn _wholes[j, name]
+    out = _no_ints[]
+    v = j[name]
+    if not v.ok
+        return out
+    for x in v
+        out = push[out, int[0.0 + x]]
+    out
+
+fn _texts[j, name]
+    out = _no_texts[]
+    v = j[name]
+    if not v.ok
+        return out
+    for x in v
+        out = push[out, '`x`']
+    out
+
+fn _marks[j]
+    out = _no_marks[]
+    v = j['marks']
+    if not v.ok
+        return out
+    for m in v
+        out = push[out, Mark[_whole[m, 's', 0], _number[m, 'p', 0.0], _words[m, 'w', ''], _words[m, 'side', 'buy']]]
+    out
+
+fn _levels[j]
+    out = _no_levels[]
+    v = j['lines']
+    if not v.ok
+        return out
+    for m in v
+        out = push[out, Level[_number[m, 'p', 0.0], _words[m, 'w', ''], _words[m, 'color', '#9ca3af']]]
+    out
+
+fn _bands[j]
+    out = _no_bands[]
+    v = j['bands']
+    if not v.ok
+        return out
+    for m in v
+        out = push[out, Band[_whole[m, 'from', 0], _whole[m, 'to', 86400], _words[m, 'tone', 'open']]]
+    out
+
+fn _cell[j, at]
+    Cell[_words[j, 'id', 'c`at`'], _words[j, 'kind', 'candles'], _words[j, 'title', ''], _words[j, 'note', ''], _words[j, 'day', ''], _words[j, 'symbol', ''], max[1, _whole[j, 'span', 1]], max[1, _whole[j, 'base', 10]], _whole[j, 'from', 0], _whole[j, 'to', 86400], _whole[j, 'head', 86400], _flag[j, 'playing'], _whole[j, 'last', 0], _whole[j, 'visible', 0], _flag[j, 'vwap'], _flag[j, 'volume'], _flag[j, 'ladder'], _words[j, 'edge', ''], _marks[j], _levels[j], _bands[j], _texts[j, 'labels'], _numbers[j, 'values'], _texts[j, 'tips'], _words[j, 'color', 'sign'], _flag[j, 'area'], _flag[j, 'dots'], _words[j, 'unit', 'usd'], _number[j, 'y0', 0.0], _number[j, 'y1', 0.0], _flag[j, 'pick'], _numbers[j, 'xs'], _texts[j, 'names'], _wholes[j, 'counts']]
+
+fn _no_cells[]
+    slice[[_cell[json['{}'], 0]], 0, 0]
+
+fn _no_group[why]
+    Group[420.0, 0, 300.0, '#111827', '', '', _no_cells[], why]
+
+--- the grid the page's words name
+fn group_of[words]
+    j = json[words]
+    if not j.ok
+        return _no_group['the page gave no charts']
+    cells = _no_cells[]
+    v = j['charts']
+    if v.ok
+        at = 0
+        while at lt len[v]
+            cells = push[cells, _cell[v[at], at]]
+            at = at + 1
+    Group[_number[j, 'min_w', 420.0], _whole[j, 'max_cols', 0], _number[j, 'h', 300.0], _words[j, 'ground', '#111827'], _words[j, 'bars', ''], _words[j, 'candles', ''], cells, '']
+
+--- ---- the grid laid out ----
+
+--- the columns and rows the charts fall into in a canvas `width` CSS
+--- pixels wide, a chart's width and height, the gap between two, and the
+--- height of them all
+struct Lay [cols, rows, cell_w, cell_h, gap, height]
+
+fn laid[g, width]
+    n = len[g.cells]
+    gap = 10.0
+    cols = 1
+    if n gt 0
+        fit = int[floor[(width + gap) / (g.min_w + gap)]]
+        cols = max[1, min[fit, n]]
+        if g.max_cols gt 0
+            cols = min[cols, g.max_cols]
+    rows = 0
+    if n gt 0
+        rows = (n + cols - 1) / cols
+    cell_w = (width - gap * (0.0 + cols - 1)) / (0.0 + cols)
+    height = 0.0
+    if rows gt 0
+        height = (0.0 + rows) * g.cell_h + gap * (0.0 + rows - 1)
+    Lay[cols, rows, cell_w, g.cell_h, gap, height]
+
+--- the chart at a place (CSS pixels), -1 for none
+fn _cell_at[lay, n, x, y]
+    col = int[floor[x / (lay.cell_w + lay.gap)]]
+    row = int[floor[y / (lay.cell_h + lay.gap)]]
+    if col lt 0 or col gte lay.cols or row lt 0
+        return -1
+    at = row * lay.cols + col
+    if at gte n
+        return -1
+    at
+
+--- ---- a day's bars, as the app answers them ----
+
+--- a symbol's one-second bars of a day: who they are (`day|symbol`), how
+--- the asking stands (`asked`, `ok`, `none`, `failed`) and why it failed,
+--- each bar's second of New York's day, its time (milliseconds since
+--- 1970), open, high, low, close and volume, what its VWAP is of (`pv`:
+--- its close times its volume, or, of a candle folded from bars, the sum
+--- of theirs), and the previous close (0 where the copy has none)
+struct Day [key, state, why, s, t, o, h, l, c, v, pv, prev]
+
+fn _day_asked[key]
+    nf = _no_floats[]
+    Day[key, 'asked', '', _no_ints[], nf, nf, nf, nf, nf, nf, nf, 0.0]
+
+fn _no_days[]
+    slice[[_day_asked['']], 0, 0]
+
+fn _day_at[days, key]
+    at = 0
+    while at lt len[days]
+        if days[at].key eq key
+            return at
+        at = at + 1
+    -1
+
+--- the app's answer read: the bars, or why there are none
+fn day_of[key, status, body]
+    d = _day_asked[key]
+    if status ne 200
+        d.state = 'failed'
+        d.why = 'the app answered `status`'
+        return d
+    j = json[body]
+    if not j.ok
+        d.state = 'failed'
+        d.why = 'the answer was not read'
+        return d
+    secs = _no_ints[]
+    sv = j['s']
+    if sv.ok
+        for x in sv
+            secs = push[secs, int[0.0 + x]]
+    d.s = secs
+    d.t = _numbers[j, 't']
+    d.o = _numbers[j, 'o']
+    d.h = _numbers[j, 'h']
+    d.l = _numbers[j, 'l']
+    d.c = _numbers[j, 'c']
+    d.v = _numbers[j, 'v']
+    d.prev = _number[j, 'prev', 0.0]
+    d.state = 'ok'
+    n = len[secs]
+    if n eq 0
+        d.state = 'none'
+    if len[d.t] ne n or len[d.o] ne n or len[d.h] ne n or len[d.l] ne n or len[d.c] ne n or len[d.v] ne n
+        d.state = 'failed'
+        d.why = 'the answer\'s columns differ in length'
+        return d
+    amounts = _no_floats[]
+    at = 0
+    while at lt n
+        amounts = push[amounts, d.c[at] * d.v[at]]
+        at = at + 1
+    d.pv = amounts
+    d
+
+--- ---- every symbol's candles, as the app answers them ----
+
+--- a read of every symbol's candles asked for: its key (`m|day|base|
+--- from|to`), how the asking stands and why it failed, and the keys of
+--- the days it brought (`key|symbol`, each kept under its own name)
+struct Batch [key, state, why, symbols]
+
+fn _no_batches[]
+    slice[[Batch['', '', '', _no_texts[]]], 0, 0]
+
+fn _batch_at[batches, key]
+    at = 0
+    while at lt len[batches]
+        if batches[at].key eq key
+            return at
+        at = at + 1
+    -1
+
+--- the read a small chart's candles come with, and a chart's bars' key:
+--- a symbol's day, or its place in such a read
+fn _batch_key[cell]
+    'm|`cell.day`|`cell.base`|`cell.from`|`cell.to`'
+
+fn _key_of[cell]
+    if cell.form eq 'mini'
+        return '`_batch_key[cell]`|`cell.symbol`'
+    '`cell.day`|`cell.symbol`'
+
+--- the name a day's bars are kept under in the process's memory
+fn _bars_name[key]
+    'kite.page.bars.`key`'
+
+--- the app's answer to such a read: a day of candles a symbol, each keyed
+--- `bkey|symbol` (none where the answer could not be read)
+fn days_of_batch[bkey, body]
+    out = _no_days[]
+    j = json[body]
+    if not j.ok
+        return out
+    t0 = _number[j, 't0', 0.0]
+    names = _texts[j, 'symbols']
+    counts = _numbers[j, 'counts']
+    ss = _numbers[j, 's']
+    os = _numbers[j, 'o']
+    hs = _numbers[j, 'h']
+    lws = _numbers[j, 'l']
+    cs = _numbers[j, 'c']
+    vs = _numbers[j, 'v']
+    pvs = _numbers[j, 'pv']
+    n = len[ss]
+    if len[os] ne n or len[hs] ne n or len[lws] ne n or len[cs] ne n or len[vs] ne n or len[pvs] ne n
+        return out
+    from_at = 0
+    at = 0
+    while at lt len[names] and at lt len[counts]
+        many = int[counts[at]]
+        if from_at + many lte n
+            d = _day_asked['`bkey`|`names[at]`']
+            secs = _no_ints[]
+            ts = _no_floats[]
+            i = from_at
+            while i lt from_at + many
+                secs = push[secs, int[ss[i]]]
+                ts = push[ts, t0 + ss[i] * 1000.0]
+                i = i + 1
+            d.s = secs
+            d.t = ts
+            d.o = slice[os, from_at, from_at + many]
+            d.h = slice[hs, from_at, from_at + many]
+            d.l = slice[lws, from_at, from_at + many]
+            d.c = slice[cs, from_at, from_at + many]
+            d.v = slice[vs, from_at, from_at + many]
+            d.pv = slice[pvs, from_at, from_at + many]
+            d.state = 'ok'
+            out = push[out, d]
+        from_at = from_at + many
+        at = at + 1
+    out
+
+--- the last bar at or before a second (-1 for none), and the first at or
+--- after it (the count for none): the bars are in time order
+fn last_at[s, secs]
+    lo = 0
+    hi = len[s] - 1
+    found = -1
+    while lo lte hi
+        mid = (lo + hi) / 2
+        if s[mid] lte secs
+            found = mid
+            lo = mid + 1
+        else
+            hi = mid - 1
+    found
+
+fn first_at[s, secs]
+    lo = 0
+    hi = len[s] - 1
+    found = len[s]
+    while lo lte hi
+        mid = (lo + hi) / 2
+        if s[mid] gte secs
+            found = mid
+            hi = mid - 1
+        else
+            lo = mid + 1
+    found
+
+--- ---- candles from the bars, up to the head ----
+
+--- what a chart shows of its day: the chart's id, what it was built from
+--- (`sig`), the first and last bar taken, the candle growing (the second
+--- its span begins at, -1 for none; its time and its numbers), the sums
+--- the VWAPs are of (the day's from its first bar, and the last minute's
+--- from bar `win`), each candle's cumulative and rolling VWAP, and what
+--- is drawn over it (`deco`)
+struct Shown [id, sig, start, upto, cur, t, o, h, l, c, v, pv, vol, cum, roll, win, win_pv, win_v, deco]
+
+fn _no_shown[id]
+    Shown[id, '', 0, -1, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, _no_floats[], _no_floats[], 0, 0.0, 0.0, '?']
+
+fn _no_showns[]
+    slice[[_no_shown['']], 0, 0]
+
+fn _shown_at[showns, id]
+    at = 0
+    while at lt len[showns]
+        if showns[at].id eq id
+            return at
+        at = at + 1
+    -1
+
+--- a VWAP: the sum of price times volume over the volume, none (NaN)
+--- where nothing traded
+fn _vwap[pv, vol]
+    if vol gt 0.0
+        return pv / vol
+    indicators.none[]
+
+--- candles built from bars `start` to `target`: what is shown, and each
+--- candle's time, open, high, low, close and volume
+struct Built [sh, t, o, h, l, c, v]
+
+--- the candles of `span` seconds from bar `start` to bar `target` of the
+--- day, the last one still growing; the cumulative VWAP runs from the
+--- day's first bar and the rolling one over the minute before each bar,
+--- as finch's scanner reckons them (a bar's close times its volume: the
+--- day's `pv`)
+fn built[d, span, begin_at, target, sig, id]
+    b_s = d.s
+    b_t = d.t
+    b_o = d.o
+    b_h = d.h
+    b_l = d.l
+    b_c = d.c
+    b_v = d.v
+    b_pv = d.pv
+    n = len[b_s]
+    pv = 0.0
+    vol = 0.0
+    at = 0
+    while at lt begin_at and at lt n
+        pv = pv + b_pv[at]
+        vol = vol + b_v[at]
+        at = at + 1
+    --- (the minute before the first bar shown)
+    win = min[begin_at, n]
+    win_pv = 0.0
+    win_v = 0.0
+    if begin_at lt n
+        while win gt 0 and b_s[win - 1] gt b_s[begin_at] - 60
+            win = win - 1
+            win_pv = win_pv + b_pv[win]
+            win_v = win_v + b_v[win]
+    ts = _no_floats[]
+    os = _no_floats[]
+    hs = _no_floats[]
+    lws = _no_floats[]
+    cs = _no_floats[]
+    vs = _no_floats[]
+    cums = _no_floats[]
+    rolls = _no_floats[]
+    cur = -1
+    ct = 0.0
+    co = 0.0
+    ch = 0.0
+    cl = 0.0
+    cc = 0.0
+    cv = 0.0
+    cum_now = indicators.none[]
+    roll_now = indicators.none[]
+    at = begin_at
+    while at lte target and at lt n
+        sec = b_s[at]
+        span_at = sec / span * span
+        if span_at ne cur
+            if cur gte 0
+                ts = push[ts, ct]
+                os = push[os, co]
+                hs = push[hs, ch]
+                lws = push[lws, cl]
+                cs = push[cs, cc]
+                vs = push[vs, cv]
+                cums = push[cums, cum_now]
+                rolls = push[rolls, roll_now]
+            cur = span_at
+            ct = b_t[at] - (0.0 + sec - span_at) * 1000.0
+            co = b_o[at]
+            ch = b_h[at]
+            cl = b_l[at]
+            cv = 0.0
+        ch = max[ch, b_h[at]]
+        cl = min[cl, b_l[at]]
+        cc = b_c[at]
+        cv = cv + b_v[at]
+        pv = pv + b_pv[at]
+        vol = vol + b_v[at]
+        win_pv = win_pv + b_pv[at]
+        win_v = win_v + b_v[at]
+        while win lt at and b_s[win] lte sec - 60
+            win_pv = win_pv - b_pv[win]
+            win_v = win_v - b_v[win]
+            win = win + 1
+        cum_now = _vwap[pv, vol]
+        roll_now = _vwap[win_pv, win_v]
+        at = at + 1
+    if cur gte 0
+        ts = push[ts, ct]
+        os = push[os, co]
+        hs = push[hs, ch]
+        lws = push[lws, cl]
+        cs = push[cs, cc]
+        vs = push[vs, cv]
+        cums = push[cums, cum_now]
+        rolls = push[rolls, roll_now]
+    upto = min[target, n - 1]
+    if upto lt begin_at
+        upto = begin_at - 1
+    sh = Shown[id, sig, begin_at, upto, cur, ct, co, ch, cl, cc, cv, pv, vol, cums, rolls, win, win_pv, win_v, '?']
+    Built[sh, ts, os, hs, lws, cs, vs]
+
+--- one more bar taken into what is shown: its candle begun or grown, the
+--- VWAPs after it
+fn taken[sh, d, at, span]
+    sec = d.s[at]
+    price = d.c[at]
+    size = d.v[at]
+    span_at = sec / span * span
+    begun = span_at ne sh.cur
+    if begun
+        sh.cur = span_at
+        sh.t = d.t[at] - (0.0 + sec - span_at) * 1000.0
+        sh.o = d.o[at]
+        sh.h = d.h[at]
+        sh.l = d.l[at]
+        sh.v = 0.0
+    sh.h = max[sh.h, d.h[at]]
+    sh.l = min[sh.l, d.l[at]]
+    sh.c = price
+    sh.v = sh.v + size
+    sh.pv = sh.pv + d.pv[at]
+    sh.vol = sh.vol + size
+    sh.win_pv = sh.win_pv + d.pv[at]
+    sh.win_v = sh.win_v + size
+    while sh.win lt at and d.s[sh.win] lte sec - 60
+        sh.win_pv = sh.win_pv - d.pv[sh.win]
+        sh.win_v = sh.win_v - d.v[sh.win]
+        sh.win = sh.win + 1
+    cums = sh.cum
+    rolls = sh.roll
+    if begun
+        cums = push[cums, _vwap[sh.pv, sh.vol]]
+        rolls = push[rolls, _vwap[sh.win_pv, sh.win_v]]
+    else
+        n = len[cums]
+        if n gt 0
+            cums[n - 1] = _vwap[sh.pv, sh.vol]
+            rolls[n - 1] = _vwap[sh.win_pv, sh.win_v]
+    sh.cum = cums
+    sh.roll = rolls
+    sh.upto = at
+    sh
+
+--- ---- the colours and the words ----
+
+fn _ink[]
+    lory.hex['#e5e7eb']
+
+fn _muted[]
+    lory.hex['#9ca3af']
+
+fn _panel[]
+    lory.hex['#181b22']
+
+fn _grid[]
+    lory.hex['#2b313c']
+
+fn _zero[]
+    lory.hex['#6b7280']
+
+fn _green[]
+    lory.hex['#00a449']
+
+fn _red[]
+    lory.hex['#d91e2b']
+
+fn _blue[]
+    lory.hex['#57aefb']
+
+--- a bar's or a line's colour: by its value's sign, or the one named
+fn _tone[name, v]
+    if name eq 'blue'
+        return _blue[]
+    if name eq 'grey'
+        return _muted[]
+    if name eq 'red'
+        return _red[]
+    if name eq 'green'
+        return _green[]
+    if v lt 0.0
+        return _red[]
+    _green[]
+
+--- a band's colour: a trade won, lost, or still open
+fn _band_tone[name]
+    if name eq 'won'
+        return lory.rgba[0.0, 0.643, 0.286, 0.14]
+    if name eq 'lost'
+        return lory.rgba[0.851, 0.118, 0.169, 0.14]
+    lory.rgba[0.341, 0.682, 0.984, 0.10]
+
+fn _fixed[v, places]
+    t = fmt[v, decimals = places, commas = true]
+    '`t`'
+
+--- dollars said short: $0, $1.50, $250, $1.2K, -$3.4M
+fn _usd_short[v]
+    minus = ''
+    m = abs[v]
+    if v lt 0.0
+        minus = '-'
+    if m gte 1000000.0
+        return '`minus`$`_fixed[m / 1000000.0, 1]`M'
+    if m gte 1000.0
+        return '`minus`$`_fixed[m / 1000.0, 1]`K'
+    if m eq floor[m]
+        return '`minus`$`_fixed[m, 0]`'
+    '`minus`$`_fixed[m, 2]`'
+
+--- a count said short: 1.2M, 34K, 5.5K, 420
+fn _count_short[v]
+    m = abs[v]
+    if m gte 1000000.0
+        return '`_fixed[v / 1000000.0, 1]`M'
+    if m gte 10000.0
+        return '`_fixed[v / 1000.0, 0]`K'
+    if m gte 1000.0
+        return '`_fixed[v / 1000.0, 1]`K'
+    plot.label_of[v, 1.0]
+
+--- a value as its axis says it
+fn _unit_label[v, unit, tick]
+    if unit eq 'usd'
+        return _usd_short[v]
+    if unit eq 'pct'
+        return '`plot.label_of[v, tick]`%'
+    if unit eq 'shares'
+        return _count_short[v]
+    plot.label_of[v, tick]
+
+--- ---- a chart's title, and words in place of a chart ----
+
+fn _headed[c, cell, x, y, w]
+    s = lory.px[c]
+    c = lory.text[c, x + 2.0 * s, y + 3.0 * s, cell.title, 13.0 * s, _ink[]]
+    if cell.note ne ''
+        c = lory.text_right[c, x + w - 2.0 * s, y + 5.0 * s, cell.note, 11.0 * s, _muted[]]
+    c
+
+fn _worded[c, words, x, y, w, h]
+    s = lory.px[c]
+    c = lory.round_rect[c, x, y, w, h, 6.0 * s, _panel[]]
+    lory.text_centered[c, x + w / 2.0, y + h / 2.0, words, 13.0 * s, _muted[]]
+
+--- ---- bars and lines (the Reports page's) ----
+
+--- a chart of bars or of a line drawn in its box (several lines, or
+--- points, by numbers across: `plotted_xy`)
+fn plotted[c, cell, x, y, w, h]
+    if cell.form eq 'lines' or cell.form eq 'points'
+        return plotted_xy[c, cell, x, y, w, h]
+    s = lory.px[c]
+    c = lory.round_rect[c, x, y, w, h, 6.0 * s, _panel[]]
+    n = len[cell.values]
+    if n eq 0
+        return lory.text_centered[c, x + w / 2.0, y + h / 2.0, 'No data', 13.0 * s, _muted[]]
+    --- the range: the values and zero, with a little room, or the one given
+    lo = 0.0
+    hi = 0.0
+    for v in cell.values
+        lo = min[lo, v]
+        hi = max[hi, v]
+    if cell.y1 gt cell.y0
+        lo = cell.y0
+        hi = cell.y1
+    else
+        if hi eq lo
+            hi = lo + 1.0
+        room = (hi - lo) * 0.08
+        if lo lt 0.0
+            lo = lo - room
+        if hi gt 0.0
+            hi = hi + room
+    px = x + 10.0 * s
+    py = y + 12.0 * s
+    pw = w - 68.0 * s
+    ph = h - 42.0 * s
+    if pw lte 0.0 or ph lte 0.0
+        return c
+    size = 11.0 * s
+    --- the grid and the values along the right
+    ys = plot.ticks[lo, hi, ph / (44.0 * s)]
+    tick = 1.0
+    if len[ys] gt 1
+        tick = ys[1] - ys[0]
+    for v in ys
+        yy = py + ph - (v - lo) / (hi - lo) * ph
+        c = lory.rect[c, px, yy, pw, 1.0 * s, _grid[]]
+        c = lory.text[c, px + pw + 6.0 * s, yy - lory.line_height[c, size] / 2.0, _unit_label[v, cell.unit, tick], size, _muted[]]
+    zero = py + ph - (max[lo, min[hi, 0.0]] - lo) / (hi - lo) * ph
+    c = lory.rect[c, px, zero, pw, 1.0 * s, _zero[]]
+    slot = pw / (0.0 + n)
+    --- the marks
+    if cell.form eq 'bars'
+        bw = min[60.0 * s, slot * 0.7]
+        at = 0
+        while at lt n
+            v = cell.values[at]
+            cx = px + slot * (0.5 + (0.0 + at))
+            yy = py + ph - (v - lo) / (hi - lo) * ph
+            c = lory.rect[c, cx - bw / 2.0, min[yy, zero], bw, max[1.0 * s, abs[zero - yy]], _tone[cell.color, v]]
+            at = at + 1
+    else
+        xs = _no_floats[]
+        yys = _no_floats[]
+        at = 0
+        while at lt n
+            xs = push[xs, px + slot * (0.5 + (0.0 + at))]
+            yys = push[yys, py + ph - (cell.values[at] - lo) / (hi - lo) * ph]
+            at = at + 1
+        ink = _tone[cell.color, cell.values[n - 1]]
+        if cell.area
+            wash = lory.fade[ink, 0.18]
+            at = 1
+            while at lt n
+                c = lory.fill[c, [xs[at - 1], xs[at], xs[at], xs[at - 1]], [yys[at - 1], yys[at], zero, zero], wash]
+                at = at + 1
+        c = lory.path[c, xs, yys, 1.6 * s, ink]
+        if cell.dots or n eq 1
+            at = 0
+            while at lt n
+                c = lory.circle[c, xs[at], yys[at], 2.6 * s, ink]
+                at = at + 1
+    --- the labels along the bottom, as many as have room
+    room_for = max[1.0, pw / (64.0 * s)]
+    every = max[1, int[ceil[(0.0 + n) / room_for]]]
+    at = 0
+    while at lt n
+        if at % every eq 0 and at lt len[cell.labels]
+            c = lory.text_centered[c, px + slot * (0.5 + (0.0 + at)), py + ph + 14.0 * s, cell.labels[at], size, _muted[]]
+        at = at + 1
+    --- under the pointer: the bar's column lit, and its words
+    if lory.pointing[c]
+        mx = lory.pointer_x[c]
+        my = lory.pointer_y[c]
+        if mx gte px and mx lt px + pw and my gte y and my lt y + h
+            over = min[n - 1, int[floor[(mx - px) / slot]]]
+            c = lory.rect[c, px + slot * (0.0 + over), py, slot, ph, lory.rgba[1.0, 1.0, 1.0, 0.05]]
+            if cell.pick
+                c = lory.cursor[c, 'pointer']
+            if over lt len[cell.tips] and cell.tips[over] ne ''
+                words = cell.tips[over]
+                if over lt len[cell.labels]
+                    words = '`cell.labels[over]` · `cell.tips[over]`'
+                tw = lory.measure[c, words, 12.0 * s] + 16.0 * s
+                tx = min[max[x + 2.0 * s, mx + 12.0 * s], x + w - tw - 2.0 * s]
+                ty = max[y + 2.0 * s, my - 32.0 * s]
+                c = lory.round_rect[c, tx, ty, tw, 24.0 * s, 4.0 * s, lory.hex['#1f2937']]
+                c = lory.round_outline[c, tx, ty, tw, 24.0 * s, 4.0 * s, 1.0 * s, lory.hex['#4b5563']]
+                c = lory.text[c, tx + 8.0 * s, ty + 12.0 * s - lory.line_height[c, 12.0 * s] / 2.0, words, 12.0 * s, _ink[]]
+    c
+
+--- ---- several lines, and points (the workbench's runs compared) ----
+
+--- the colour of the line `at` of several: Kite's blue first, then
+--- colours apart from it and from one another
+fn _line_ink[at]
+    k = at % 8
+    if k eq 0
+        return _blue[]
+    if k eq 1
+        return lory.hex['#f59e0b']
+    if k eq 2
+        return lory.hex['#22c55e']
+    if k eq 3
+        return lory.hex['#ec4899']
+    if k eq 4
+        return lory.hex['#a78bfa']
+    if k eq 5
+        return lory.hex['#14b8a6']
+    if k eq 6
+        return lory.hex['#f97316']
+    lory.hex['#e5e7eb']
+
+--- the least and greatest of numbers, widened where they are one (a
+--- range a scale can stand on), with a little room on each side
+struct Span [lo, hi]
+
+fn spanned[vs, room]
+    if len[vs] eq 0
+        return Span[0.0, 1.0]
+    lo = vs[0]
+    hi = vs[0]
+    for v in vs
+        lo = min[lo, v]
+        hi = max[hi, v]
+    if hi eq lo
+        lo = lo - 0.5
+        hi = hi + 0.5
+    more = (hi - lo) * room
+    Span[lo - more, hi + more]
+
+--- the line each point is of, by the counts the lines hold (a point past
+--- the counts is the last line's)
+fn line_of_point[counts, i]
+    at = 0
+    seen = 0
+    while at lt len[counts]
+        seen = seen + counts[at]
+        if i lt seen
+            return at
+        at = at + 1
+    max[0, len[counts] - 1]
+
+--- the point nearest the pointer (within `reach` pixels), -1 for none:
+--- its place across and up drawn from `xs` and `values` by the scales
+fn nearest_point[cell, px, py, pw, ph, sx, sy, mx, my, reach]
+    best = -1
+    gap = reach * reach
+    at = 0
+    while at lt len[cell.values] and at lt len[cell.xs]
+        ax = px + (cell.xs[at] - sx.lo) / (sx.hi - sx.lo) * pw
+        ay = py + ph - (cell.values[at] - sy.lo) / (sy.hi - sy.lo) * ph
+        d = (ax - mx) * (ax - mx) + (ay - my) * (ay - my)
+        if d lt gap
+            gap = d
+            best = at
+        at = at + 1
+    best
+
+--- several lines on one chart, or points, by numbers across: the grid
+--- and the values along the right and the bottom, a line a name in its
+--- colour (the names said along the top), or a dot a point; under the
+--- pointer the nearest point's words
+fn plotted_xy[c, cell, x, y, w, h]
+    s = lory.px[c]
+    c = lory.round_rect[c, x, y, w, h, 6.0 * s, _panel[]]
+    n = min[len[cell.values], len[cell.xs]]
+    if n eq 0
+        return lory.text_centered[c, x + w / 2.0, y + h / 2.0, 'No data', 13.0 * s, _muted[]]
+    xs = slice[cell.xs, 0, n]
+    sx = spanned[xs, 0.02]
+    sy = spanned[slice[cell.values, 0, n], 0.08]
+    size = 11.0 * s
+    --- (the legend: a line's colour and its name, as many as fit a row)
+    legend = 0.0
+    if cell.form eq 'lines' and len[cell.names] gt 0
+        legend = 16.0 * s
+    px = x + 10.0 * s
+    py = y + 10.0 * s + legend
+    pw = w - 68.0 * s
+    ph = h - 40.0 * s - legend
+    if pw lte 0.0 or ph lte 0.0
+        return c
+    if legend gt 0.0
+        lx = px
+        at = 0
+        while at lt len[cell.names]
+            words = cell.names[at]
+            wide = lory.measure[c, words, size]
+            if lx + 14.0 * s + wide lte px + pw
+                c = lory.rect[c, lx, y + 9.0 * s, 10.0 * s, 3.0 * s, _line_ink[at]]
+                c = lory.text[c, lx + 14.0 * s, y + 10.5 * s - lory.line_height[c, size] / 2.0, words, size, _muted[]]
+            lx = lx + 24.0 * s + wide
+            at = at + 1
+    --- the grid, the values up along the right and across along the bottom
+    ys = plot.ticks[sy.lo, sy.hi, ph / (44.0 * s)]
+    tick = 1.0
+    if len[ys] gt 1
+        tick = ys[1] - ys[0]
+    for v in ys
+        yy = py + ph - (v - sy.lo) / (sy.hi - sy.lo) * ph
+        c = lory.rect[c, px, yy, pw, 1.0 * s, _grid[]]
+        c = lory.text[c, px + pw + 6.0 * s, yy - lory.line_height[c, size] / 2.0, _unit_label[v, cell.unit, tick], size, _muted[]]
+    across = plot.ticks[sx.lo, sx.hi, pw / (72.0 * s)]
+    step_x = 1.0
+    if len[across] gt 1
+        step_x = across[1] - across[0]
+    for v in across
+        xx = px + (v - sx.lo) / (sx.hi - sx.lo) * pw
+        c = lory.rect[c, xx, py, 1.0 * s, ph, _grid[]]
+        c = lory.text_centered[c, xx, py + ph + 14.0 * s, plot.label_of[v, step_x], size, _muted[]]
+    --- the marks: each line through its points, or a dot a point
+    if cell.form eq 'lines'
+        first = 0
+        at = 0
+        while at lt len[cell.counts]
+            upto = min[n, first + cell.counts[at]]
+            lx = _no_floats[]
+            ly = _no_floats[]
+            i = first
+            while i lt upto
+                lx = push[lx, px + (cell.xs[i] - sx.lo) / (sx.hi - sx.lo) * pw]
+                ly = push[ly, py + ph - (cell.values[i] - sy.lo) / (sy.hi - sy.lo) * ph]
+                i = i + 1
+            ink = _line_ink[at]
+            if len[lx] gt 1
+                c = lory.path[c, lx, ly, 1.6 * s, ink]
+            j = 0
+            while j lt len[lx]
+                c = lory.circle[c, lx[j], ly[j], 2.2 * s, ink]
+                j = j + 1
+            first = upto
+            at = at + 1
+    else
+        ink = _tone[cell.color, 1.0]
+        i = 0
+        while i lt n
+            c = lory.circle[c, px + (cell.xs[i] - sx.lo) / (sx.hi - sx.lo) * pw, py + ph - (cell.values[i] - sy.lo) / (sy.hi - sy.lo) * ph, 4.0 * s, ink]
+            i = i + 1
+    --- under the pointer: the nearest point ringed, and its words
+    if lory.pointing[c]
+        mx = lory.pointer_x[c]
+        my = lory.pointer_y[c]
+        if mx gte x and mx lt x + w and my gte y and my lt y + h
+            hit = nearest_point[cell, px, py, pw, ph, sx, sy, mx, my, 24.0 * s]
+            if hit gte 0
+                hx = px + (cell.xs[hit] - sx.lo) / (sx.hi - sx.lo) * pw
+                hy = py + ph - (cell.values[hit] - sy.lo) / (sy.hi - sy.lo) * ph
+                c = lory.circle[c, hx, hy, 5.0 * s, lory.rgba[1.0, 1.0, 1.0, 0.35]]
+                words = '`plot.label_of[cell.xs[hit], step_x]`, `_unit_label[cell.values[hit], cell.unit, tick]`'
+                if hit lt len[cell.tips] and cell.tips[hit] ne ''
+                    words = cell.tips[hit]
+                tw = lory.measure[c, words, 12.0 * s] + 16.0 * s
+                tx = min[max[x + 2.0 * s, mx + 12.0 * s], x + w - tw - 2.0 * s]
+                ty = max[y + 2.0 * s, my - 32.0 * s]
+                c = lory.round_rect[c, tx, ty, tw, 24.0 * s, 4.0 * s, lory.hex['#1f2937']]
+                c = lory.round_outline[c, tx, ty, tw, 24.0 * s, 4.0 * s, 1.0 * s, lory.hex['#4b5563']]
+                c = lory.text[c, tx + 8.0 * s, ty + 12.0 * s - lory.line_height[c, 12.0 * s] / 2.0, words, 12.0 * s, _ink[]]
+    c
+
+--- the line a press on a bar prints — the chart's id and the bar's number
+--- — or '' where the frame's events hold no press on a bar the chart
+--- offers (`s`: the pixels a CSS pixel is)
+fn plot_pick[cell, x, y, w, h, evs, s]
+    n = len[cell.values]
+    if not cell.pick or n eq 0
+        return ''
+    px = x + 10.0 * s
+    pw = w - 68.0 * s
+    if pw lte 0.0
+        return ''
+    slot = pw / (0.0 + n)
+    line = ''
+    for ev in evs
+        if ev.on eq 'down' and ev.x gte px and ev.x lt px + pw and ev.y gte y and ev.y lt y + h
+            hit = min[n - 1, int[floor[(ev.x - px) / slot]]]
+            line = '@pick `cell.id` `hit`'
+    line
+
+--- ---- candles (Kite's) ----
+
+--- the frame's events that are a chart's: the ones in its box, every one
+--- while a press that began in it is held, and a pointer gone elsewhere
+--- as its leaving (so its crosshair goes too)
+fn _events_for[evs, at, grab, x, y, w, h]
+    out = slice[evs, 0, 0]
+    for ev in evs
+        if ev.on eq 'down' or ev.on eq 'move' or ev.on eq 'up' or ev.on eq 'wheel' or ev.on eq 'double'
+            inside = ev.x gte x and ev.x lt x + w and ev.y gte y and ev.y lt y + h
+            if grab eq at or (grab lt 0 and inside)
+                out = push[out, ev]
+            else
+                if ev.on eq 'move'
+                    gone = ev
+                    gone.on = 'leave'
+                    out = push[out, gone]
+        else
+            if ev.on eq 'leave'
+                out = push[out, ev]
+    out
+
+--- a chart of no bars yet, in the scanner card's look: its symbol, what a
+--- candle spans, New York's clock
+fn _styled[k, cell, d]
+    k = kite.styled[k, scanner.theme[]]
+    places = 2
+    n = len[d.c]
+    if n gt 0 and d.c[n - 1] lt 1.0
+        places = 4
+    k = kite.symbol[k, cell.symbol, places, 0]
+    if cell.span gte 60
+        k = kite.period[k, 'minute', cell.span / 60]
+    else
+        k = kite.period[k, 'second', cell.span]
+    k = kite.zone[k, 'America/New_York']
+    kite.locale[k, 'en-abbr']
+
+--- what is drawn over a chart, as text: the fills the head has reached
+--- and the prices across it (drawn again when this changes)
+fn _deco_sig[cell, head]
+    parts = _no_texts[]
+    for m in cell.marks
+        if m.s lte head
+            parts = push[parts, '`m.s`:`m.p`:`m.w`']
+    for lv in cell.levels
+        parts = push[parts, '`lv.p`:`lv.w`']
+    join[parts, ',']
+
+--- the fills the head has reached and the prices across the chart, as
+--- Kite's overlays: a fill an annotation over its candle (a buy blue, a
+--- sell amber), a price a tagged line
+fn decorated[k, cell, d, head]
+    k = kite.clear_overlays[k]
+    if len[d.t] eq 0 or kite.count[k] eq 0
+        return k
+    t0 = d.t[0] - (0.0 + d.s[0]) * 1000.0
+    for m in cell.marks
+        if m.s lte head
+            span_at = m.s / cell.span * cell.span
+            k = kite.overlay[k, 'simpleAnnotation', [kite.point[k, t0 + (0.0 + span_at) * 1000.0, m.p]], 'candle_pane', m.w]
+            oid = kite.last_overlay[k]
+            ink = '#60a5fa'
+            if m.side eq 'sell'
+                ink = '#f59e0b'
+            k = kite.overlay_style[k, oid, 'line.color', ink]
+            k = kite.overlay_style[k, oid, 'polygon.color', ink]
+            k = kite.overlay_style[k, oid, 'text.backgroundColor', ink]
+            k = kite.overlay_style[k, oid, 'text.color', '#0b0d10']
+            k = kite.lock_overlay[k, oid, true]
+    for lv in cell.levels
+        k = kite.overlay[k, 'simpleTag', [kite.point[k, t0 + (0.0 + d.s[0]) * 1000.0, lv.p]], 'candle_pane', lv.w]
+        oid = kite.last_overlay[k]
+        k = kite.overlay_style[k, oid, 'line.color', lv.color]
+        k = kite.overlay_style[k, oid, 'text.backgroundColor', lv.color]
+        k = kite.overlay_style[k, oid, 'text.color', '#0b0d10']
+        k = kite.lock_overlay[k, oid, true]
+    k
+
+--- the stretches a trade was held, shaded over the candles up to the head
+fn _banded[c, k, cell, d, head]
+    if len[cell.bands] eq 0 or len[d.t] eq 0 or kite.count[k] eq 0
+        return c
+    p = store.pane[k, 'candle_pane']
+    t0 = d.t[0] - (0.0 + d.s[0]) * 1000.0
+    kept = lory.clipped[c]
+    top = (k.y + p.top) * k.s
+    c = lory.clip[c, k.x * k.s, top, k.main_w * k.s, p.h * k.s]
+    for b in cell.bands
+        if b.from lte head
+            upto = min[b.to, head]
+            i0 = store.index_at_time[k, t0 + (0.0 + b.from / cell.span * cell.span) * 1000.0]
+            i1 = store.index_at_time[k, t0 + (0.0 + upto / cell.span * cell.span) * 1000.0]
+            x0 = kite.x_of[k, i0] - k.space / 2.0
+            x1 = kite.x_of[k, i1] + k.space / 2.0
+            c = lory.rect[c, (k.x + x0) * k.s, top, (x1 - x0) * k.s, p.h * k.s, _band_tone[b.tone]]
+    lory.unclip[c, kept]
+
+--- how a chart's bars stand: their key, whether they are `asked`, `ok`,
+--- `none` or `failed`, and why they failed (the bars themselves are kept
+--- under `_bars_name` of the key)
+struct Have [key, state, why]
+
+fn _no_haves[]
+    slice[[Have['', '', '']], 0, 0]
+
+fn _have_at[haves, key]
+    at = 0
+    while at lt len[haves]
+        if haves[at].key eq key
+            return at
+        at = at + 1
+    -1
+
+--- what the program holds between frames: whether the next text is the
+--- charts, the grid, how each day's bars asked for stand, the reads of
+--- every symbol's candles asked for, what each candle chart shows, the
+--- canvas's size as last drawn, whether it drew yet, the height last told
+--- the page, whether a chart was still moving (a glide), the frame's time
+--- when the charts were given and the seconds since as last drawn, and
+--- the chart a held press began in. It is recalled and kept every frame,
+--- so it holds nothing heavy: the bars are in memory under names of
+--- their own
+struct App [loading, group, haves, batches, showns, w, h, drew, told, moving, given_at, sec, grab]
+
+fn fresh[]
+    App[false, _no_group[''], _no_haves[], _no_batches[], _no_showns[], -1.0, -1.0, false, -1.0, false, 0.0, -1, -1]
+
+--- whether a chart's bars are there (`ok`), or the words to show in the
+--- chart's place while they are not (`g`: the grid, which says where its
+--- app answers them)
+fn _status_of[g, haves, batches, cell]
+    if cell.form eq 'mini' and g.candles eq ''
+        return 'The page names no place to ask the candles'
+    if cell.form eq 'candles' and g.bars eq ''
+        return 'The page names no place to ask the bars'
+    if cell.form eq 'mini'
+        bi = _batch_at[batches, _batch_key[cell]]
+        if bi lt 0
+            return 'Loading bars…'
+        bt = batches[bi]
+        if bt.state eq 'asked'
+            return 'Loading bars…'
+        if bt.state eq 'failed'
+            return 'The bars did not load: `bt.why`'
+        if _key_of[cell] in bt.symbols
+            return 'ok'
+        return 'No bars yet'
+    hi = _have_at[haves, _key_of[cell]]
+    if hi lt 0
+        return 'No bars were asked for'
+    hv = haves[hi]
+    if hv.state eq 'asked'
+        return 'Loading bars…'
+    if hv.state eq 'failed'
+        return 'The bars did not load: `hv.why`'
+    if hv.state eq 'none'
+        return 'No bars for `cell.symbol` on `cell.day` in the copy'
+    'ok'
+
+--- a candle chart made ready for a frame: Kite's chart with the bars up
+--- to the head and the frame's events taken, what it shows, where the
+--- head is, words to draw in its place (none: ''), and whether it is
+--- still moving
+struct Ready [k, sh, head, words, moving]
+
+--- a chart's bars (`d`) brought up to the head — built again where the
+--- chart is new, the head went back or far on; a bar at a time otherwise
+--- — the fills and prices drawn over it, and the frame's events taken
+--- (the canvas's are this chart's alone when this is called). A small
+--- chart shows only the candles the head has passed whole, fits them all
+--- in its width, and takes no pointer
+fn readied[c, d, sh, cell, x, y, w, h, sec]
+    quiet = cell.form eq 'mini'
+    --- the head: where the page said it was, moved on by the clock while
+    --- it plays
+    head = cell.head
+    if cell.playing
+        head = cell.head + sec
+    head = min[head, cell.to]
+    reach = head
+    if quiet
+        reach = head - cell.base
+    target = last_at[d.s, reach]
+    sig = '`d.key`|`cell.span`|`cell.from`|`cell.to`|`cell.last`|`cell.vwap`|`cell.volume`'
+    k = kite.chart[cell.id]
+    --- (a head a few seconds behind what a playing chart shows is the
+    --- page's clock and this one's differing, not a seek back)
+    back = sh.sig eq sig and sh.upto gt target
+    if back and cell.playing and d.s[sh.upto] - head lte 3
+        back = false
+    far = sh.sig eq sig and target - sh.upto gt 240
+    if sh.sig ne sig or back or far
+        begin_at = first_at[d.s, cell.from]
+        if cell.last gt 0
+            begin_at = max[begin_at, first_at[d.s, head - cell.last]]
+        kite.drop[cell.id]
+        k = _styled[kite.chart[cell.id], cell, d]
+        b = built[d, cell.span, begin_at, target, sig, cell.id]
+        sh = b.sh
+        k = kite.data[k, kite.bars[b.t, b.o, b.h, b.l, b.c, b.v]]
+        if cell.volume
+            k = kite.indicator[k, 'VOL', [], 'volume_pane']
+            k = scanner.volume_colors[k]
+        if cell.vwap
+            k = scanner.vwap[k, sh.cum, sh.roll]
+        if cell.visible gt 0
+            space = (w / lory.px[c] - 70.0) / (0.0 + cell.visible)
+            k = kite.bar_space[k, max[1.0, min[20.0, space]]]
+        if quiet
+            k = kite.offset_right[k, 4.0]
+    else
+        if target gt sh.upto
+            i = sh.upto + 1
+            while i lte target
+                sh = taken[sh, d, i, cell.span]
+                k = kite.tick[k, sh.t, sh.o, sh.h, sh.l, sh.c, sh.v]
+                i = i + 1
+            if cell.vwap
+                k = scanner.vwap[k, sh.cum, sh.roll]
+    if kite.count[k] eq 0
+        if quiet
+            return Ready[k, sh, head, 'No bars yet', false]
+        return Ready[k, sh, head, 'No bars yet at this time: play or seek on to the first trade', false]
+    deco = _deco_sig[cell, head]
+    if deco ne sh.deco
+        k = decorated[k, cell, d, head]
+        sh.deco = deco
+    if quiet
+        fit = (w / lory.px[c] - 58.0) / (1.0 + kite.count[k])
+        k = kite.bar_space[k, max[1.0, min[10.0, fit]]]
+    with_ladder = cell.ladder and cell.vwap and not quiet
+    if with_ladder
+        pressed = scanner.take_zoom[c, k]
+        if pressed ne ''
+            k = kite.unfix[k, 'candle_pane']
+    k = kite.update[c, k, x, y, w, h]
+    if with_ladder
+        k = scanner.y_zoom[k]
+    Ready[k, sh, head, '', not quiet and len[kite.actions[k]] gt 0]
+
+--- a chart readied drawn in its box — Kite's drawing, the scanner
+--- card's over it, the trades' shading — or the words in its place; the
+--- chart kept for the next frame
+fn painted[c, k, cell, d, head, words, x, y, w, h]
+    if words ne ''
+        kite.keep[k]
+        return _worded[c, words, x, y, w, h]
+    c = kite.draw[c, k]
+    if cell.ladder and cell.vwap and cell.form ne 'mini'
+        c = scanner.draw[c, k, d.prev]
+    c = _banded[c, k, cell, d, head]
+    kite.keep[k]
+    c
+
+fn _kept_shown[showns, si, sh]
+    if si gte 0
+        showns[si] = sh
+        return showns
+    push[showns, sh]
+
+--- ---- one frame ----
+
+--- a frame stepped: the canvas (drawn or not), the state, the lines to
+--- print, and whether it drew
+struct Stepped [c, a, lines, painted]
+
+--- the days' bars a grid no longer shows let go, the newest five kept
+--- beside the ones it shows
+fn _trimmed[haves, cells]
+    if len[haves] lt 6
+        return haves
+    out = _no_haves[]
+    at = 0
+    while at lt len[haves]
+        used = at gte len[haves] - 5
+        for cell in cells
+            if cell.form eq 'candles' and _key_of[cell] eq haves[at].key
+                used = true
+        if used
+            out = push[out, haves[at]]
+        else
+            forget[_bars_name[haves[at].key]]
+        at = at + 1
+    out
+
+--- the reads of every symbol's candles but the newest let go, with the
+--- days they brought
+fn _fewer[batches]
+    if len[batches] lt 2
+        return batches
+    out = _no_batches[]
+    at = 0
+    while at lt len[batches]
+        if at gte len[batches] - 1
+            out = push[out, batches[at]]
+        else
+            for key in batches[at].symbols
+                forget[_bars_name[key]]
+        at = at + 1
+    out
+
+fn step[c, a]
+    lines = _no_texts[]
+    changed = false
+    --- the page's own events: props, then the charts as text
+    for ev in lory.events[c]
+        if ev.on eq 'props'
+            a.loading = true
+        if ev.on eq 'text' and a.loading
+            a.group = group_of[ev.words]
+            a.loading = false
+            a.given_at = lory.time[c]
+            a.sec = -1
+            --- (the height is told again with every new grid: the page
+            --- may have put the canvas in another element, at another
+            --- height, since it was last told)
+            a.told = -1.0
+            changed = true
+    --- the app's answers: a symbol's bars of a day, or every symbol's
+    --- candles, each day kept under its own name
+    for said in lory.said[c]
+        if '`said.what`' eq 'answer'
+            key = '`said.id`'
+            failed = 'failed' in said
+            bi = _batch_at[a.batches, key]
+            hi = _have_at[a.haves, key]
+            if bi gte 0
+                bt = a.batches[bi]
+                if failed
+                    bt.state = 'failed'
+                    bt.why = '`said.failed`'
+                else
+                    answered = int[0.0 + said.status]
+                    if answered ne 200
+                        bt.state = 'failed'
+                        bt.why = 'the app answered `answered`'
+                    else
+                        brought = _no_texts[]
+                        for d in days_of_batch[key, '`said.body`']
+                            remember[_bars_name[d.key], d]
+                            brought = push[brought, d.key]
+                        bt.state = 'ok'
+                        bt.symbols = brought
+                batches = a.batches
+                batches[bi] = bt
+                a.batches = batches
+                changed = true
+            if bi lt 0 and hi gte 0
+                hv = a.haves[hi]
+                if failed
+                    hv.state = 'failed'
+                    hv.why = '`said.failed`'
+                else
+                    d = day_of[key, int[0.0 + said.status], '`said.body`']
+                    remember[_bars_name[key], d]
+                    hv.state = d.state
+                    hv.why = d.why
+                haves = a.haves
+                haves[hi] = hv
+                a.haves = haves
+                changed = true
+    --- the bars not asked for yet are asked for (with this frame's
+    --- drawing): a symbol's day for a candle chart, every symbol's candles
+    --- once for the small charts of a grid
+    asked = false
+    for cell in a.group.cells
+        if cell.day ne '' and cell.symbol ne ''
+            if cell.form eq 'candles' and a.group.bars ne ''
+                key = _key_of[cell]
+                if _have_at[a.haves, key] lt 0
+                    a.haves = push[_trimmed[a.haves, a.group.cells], Have[key, 'asked', '']]
+                    c = lory.request[c, key, 'GET', '`a.group.bars`?day=`cell.day`&symbol=`cell.symbol`', '']
+                    asked = true
+            if cell.form eq 'mini' and a.group.candles ne ''
+                bkey = _batch_key[cell]
+                if _batch_at[a.batches, bkey] lt 0
+                    a.batches = push[_fewer[a.batches], Batch[bkey, 'asked', '', _no_texts[]]]
+                    c = lory.request[c, bkey, 'GET', '`a.group.candles`?day=`cell.day`&span=`cell.base`&from=`cell.from`&to=`cell.to`', '']
+                    asked = true
+    --- the grid in the canvas's width, and its height told the page
+    s = lory.px[c]
+    n = len[a.group.cells]
+    lay = laid[a.group, lory.width[c] / s]
+    if lay.height ne a.told
+        a.told = lay.height
+        lines = push[lines, '@height `int[lay.height]`']
+    --- a press on a small chart is the page's (it needs no drawing)
+    for ev in lory.events[c]
+        if ev.on eq 'down'
+            hit = _cell_at[lay, n, ev.x / s, ev.y / s]
+            if hit gte 0
+                pressed = a.group.cells[hit]
+                if pressed.form eq 'mini' and pressed.pick
+                    lines = push[lines, '@pick `pressed.id` 0']
+    --- the seconds since the charts were given: a playing head's
+    sec = int[floor[(lory.time[c] - a.given_at) / 1000.0]]
+    playing = false
+    lively = false
+    for cell in a.group.cells
+        if cell.form eq 'candles' and cell.playing
+            playing = true
+        if cell.form ne 'mini'
+            lively = true
+    ticked = playing and sec ne a.sec
+    resized = a.w ne lory.width[c] or a.h ne lory.height[c]
+    --- (small charts take no pointer: a grid of them alone is not drawn
+    --- again for the pointer's moves)
+    stirred = len[lory.said[c]] gt 0
+    if lively and len[lory.events[c]] gt 0
+        stirred = true
+    must = not a.drew or changed or asked or resized or ticked or a.moving or stirred
+    a.w = lory.width[c]
+    a.h = lory.height[c]
+    if not must
+        return Stepped[c, a, lines, false]
+    a.sec = sec
+    a.drew = true
+    c = lory.clear[c, lory.hex[a.group.ground]]
+    c = lory.cursor[c, 'default']
+    if not lively and n gt 0
+        c = lory.cursor[c, 'pointer']
+    if a.group.problem ne ''
+        c = lory.text[c, 4.0 * s, 4.0 * s, a.group.problem, 13.0 * s, _muted[]]
+    --- the chart a press began in has the pointer till it is let go
+    every = c.events
+    grab = a.grab
+    for ev in every
+        if ev.on eq 'down'
+            grab = _cell_at[lay, n, ev.x / s, ev.y / s]
+    showns = a.showns
+    moving = false
+    top = 24.0 * s
+    at = 0
+    while at lt n
+        cell = a.group.cells[at]
+        x = (0.0 + at % lay.cols) * (lay.cell_w + lay.gap) * s
+        y = (0.0 + at / lay.cols) * (lay.cell_h + lay.gap) * s
+        w = lay.cell_w * s
+        h = lay.cell_h * s
+        c = _headed[c, cell, x, y, w]
+        if cell.form eq 'candles' or cell.form eq 'mini'
+            status = _status_of[a.group, a.haves, a.batches, cell]
+            if status ne 'ok'
+                c = _worded[c, status, x, y + top, w, h - top]
+            else
+                --- (the canvas's events are this chart's alone while it is
+                --- readied; a small chart is given none)
+                d = recall[_bars_name[_key_of[cell]], _day_asked['']]
+                si = _shown_at[showns, cell.id]
+                sh = _no_shown[cell.id]
+                if si gte 0
+                    sh = showns[si]
+                if cell.form eq 'candles'
+                    c.events = _events_for[every, at, grab, x, y + top, w, h - top]
+                else
+                    c.events = slice[every, 0, 0]
+                rd = readied[c, d, sh, cell, x, y + top, w, h - top, sec]
+                c.events = every
+                c = painted[c, rd.k, cell, d, rd.head, rd.words, x, y + top, w, h - top]
+                showns = _kept_shown[showns, si, rd.sh]
+                moving = moving or rd.moving
+            if cell.edge ne ''
+                c = lory.round_outline[c, x, y + top, w, h - top, 6.0 * s, 2.0 * s, lory.hex[cell.edge]]
+        else
+            c = plotted[c, cell, x, y + top, w, h - top]
+            line = plot_pick[cell, x, y + top, w, h - top, every, s]
+            if line ne ''
+                lines = push[lines, line]
+        at = at + 1
+    a.showns = showns
+    a.moving = moving
+    for ev in every
+        if ev.on eq 'up'
+            grab = -1
+    a.grab = grab
+    Stepped[c, a, lines, true]
+
+fn draw[frame]
+    a = recall['kite.page', fresh[]]
+    st = step[lory.begin[frame], a]
+    for line in st.lines
+        log[line]
+    remember['kite.page', st.a]
+    --- (a frame that drew nothing hands the page nothing: the last drawing
+    --- stays; what Lory holds — the font's atlas — is kept by the frames
+    --- that draw, and every frame that brings an answer draws)
+    if st.painted
+        lory.end[st.c]
+
+sys.frames[draw]
+
+--- ---- tests ----
+
+fn _frame[t, given, said]
+    json['{"t": `t`, "width": 900, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 300, "projection": [], "camera": []}], "input": [`given`], "pointers": [], "controllers": [], "said": [`said`]}']
+
+fn _given[words]
+    '{"type": "props"}, {"type": "text", "text": `encode[words]`}'
+
+--- ten minutes of one-second bars from 09:30:00 (34200), a bar every
+--- second but none in the tenth minute's first half, as the app answers
+fn _answer_body[]
+    ss = _no_ints[]
+    ts = _no_floats[]
+    os = _no_floats[]
+    hs = _no_floats[]
+    lws = _no_floats[]
+    cs = _no_floats[]
+    vs = _no_floats[]
+    at = 0
+    while at lt 600
+        if at lt 540 or at gte 570
+            x = 0.0 + at
+            ss = push[ss, 34200 + at]
+            ts = push[ts, 1793889000000.0 + x * 1000.0]
+            os = push[os, 3.0 + x * 0.001]
+            hs = push[hs, 3.0 + x * 0.001 + 0.01]
+            lws = push[lws, 3.0 + x * 0.001 - 0.01]
+            cs = push[cs, 3.0 + x * 0.001 + 0.005]
+            vs = push[vs, 100.0]
+        at = at + 1
+    '{"prev": 2.9, "s": `encode[ss]`, "t": `encode[ts]`, "o": `encode[os]`, "h": `encode[hs]`, "l": `encode[lws]`, "c": `encode[cs]`, "v": `encode[vs]`}'
+
+fn _answer[key, body]
+    '{"what": "answer", "id": "`key`", "status": 200, "body": `encode[body]`}'
+
+fn _requests[c]
+    out = _no_texts[]
+    for call in lory.batch[c]
+        if call[0] eq '@request'
+            out = push[out, call[3]]
+    out
+
+test the_grid_is_read_and_laid_out_by_the_canvas_width[]
+    g = group_of['{"min_w": 400, "max_cols": 2, "h": 220, "charts": [{"id": "a", "kind": "bars", "title": "P&L", "labels": ["Mon", "Tue"], "values": [1.5, -2], "tips": ["up", "down"], "pick": true}, {"id": "b", "kind": "line", "values": [1, 2, 3], "area": true}, {"id": "c", "kind": "candles", "day": "2026-11-05", "symbol": "FLYE", "span": 30, "head": 34500, "marks": [{"s": 34210, "p": 3.01, "w": "B 100", "side": "buy"}], "lines": [{"p": 3.2, "w": "stop", "color": "#ef4444"}], "bands": [{"from": 34210, "to": 34300, "tone": "won"}]}]}']
+    g.problem eq ''
+    len[g.cells] eq 3
+    g.cells[0].form eq 'bars'
+    g.cells[0].values eq [1.5, -2.0]
+    g.cells[0].tips eq ['up', 'down']
+    g.cells[0].pick eq true
+    g.cells[1].area eq true
+    g.cells[2].span eq 30
+    g.cells[2].marks[0].w eq 'B 100'
+    g.cells[2].levels[0].color eq '#ef4444'
+    g.cells[2].bands[0].tone eq 'won'
+    --- (two columns at most: three charts take two rows)
+    wide = laid[g, 1200.0]
+    wide.cols eq 2
+    wide.rows eq 2
+    wide.height eq 450.0
+    --- (a narrow canvas: one column, three rows)
+    narrow = laid[g, 500.0]
+    narrow.cols eq 1
+    narrow.height eq 680.0
+    _cell_at[wide, 3, 700.0, 100.0] eq 1
+    _cell_at[wide, 3, 700.0, 300.0] eq -1
+    --- (words that are not the charts say so)
+    group_of['nothing'].problem ne ''
+
+test several_lines_and_points_are_read_and_drawn[]
+    g = group_of['{"h": 240, "charts": [{"id": "l", "kind": "lines", "title": "loss", "names": ["small", "large"], "counts": [3, 2], "xs": [0, 1, 2, 0, 1], "values": [1, 0.5, 0.33, 2, 1], "tips": ["small 0: 1", "", "", "", ""], "unit": "count"}, {"id": "p", "kind": "points", "xs": [0.1, 0.01], "values": [0.5, 0.25], "tips": ["small", "large"], "color": "blue", "unit": "count"}]}']
+    len[g.cells] eq 2
+    g.cells[0].form eq 'lines'
+    g.cells[0].names eq ['small', 'large']
+    g.cells[0].counts eq [3, 2]
+    g.cells[0].xs eq [0.0, 1.0, 2.0, 0.0, 1.0]
+    g.cells[1].form eq 'points'
+    g.cells[1].values eq [0.5, 0.25]
+    --- (the line each point is of, by the counts)
+    line_of_point[[3, 2], 0] eq 0
+    line_of_point[[3, 2], 3] eq 1
+    line_of_point[[3, 2], 9] eq 1
+    --- (a range of one value is widened; room is kept on each side)
+    sp = spanned[[2.0, 2.0], 0.0]
+    sp.lo eq 1.5
+    sp.hi eq 2.5
+    wide = spanned[[0.0, 10.0], 0.1]
+    wide.lo eq -1.0
+    wide.hi eq 11.0
+    --- (the point nearest the pointer, within reach)
+    sx = spanned[[0.0, 10.0], 0.0]
+    sy = spanned[[0.0, 10.0], 0.0]
+    one = group_of['{"charts": [{"id": "q", "kind": "points", "xs": [0, 10], "values": [0, 10]}]}'].cells[0]
+    nearest_point[one, 0.0, 0.0, 100.0, 100.0, sx, sy, 98.0, 3.0, 10.0] eq 1
+    nearest_point[one, 0.0, 0.0, 100.0, 100.0, sx, sy, 50.0, 50.0, 10.0] eq -1
+    --- (both drawn in a frame: a chart is painted, nothing asked of the app)
+    st = step[lory.begin[_frame[0, _given['{"h": 240, "charts": [{"id": "l", "kind": "lines", "names": ["a", "b"], "counts": [2, 1], "xs": [0, 1, 0], "values": [1, 2, 3]}, {"id": "p", "kind": "points", "xs": [1, 2], "values": [3, 4]}]}'], '']], fresh[]]
+    st.painted eq true
+    len[_requests[st.c]] eq 0
+
+test candles_built_whole_and_bar_by_bar_agree[]
+    d = day_of['2026-11-05|FLYE', 200, _answer_body[]]
+    d.state eq 'ok'
+    len[d.s] eq 570
+    d.prev eq 2.9
+    last_at[d.s, 34200 + 100] eq 100
+    --- (the gap: no bar from 09:39:00 to 09:39:29)
+    last_at[d.s, 34200 + 555] eq 539
+    first_at[d.s, 34200 + 555] eq 540
+    last_at[d.s, 34199] eq -1
+    whole = built[d, 30, 0, 569, 'x', 'c']
+    len[whole.t] eq 19
+    whole.o[0] eq 3.0
+    whole.c[0] eq 3.0 + 29.0 * 0.001 + 0.005
+    whole.v[0] eq 3000.0
+    whole.t[1] - whole.t[0] eq 30000.0
+    --- (the half minute of the gap has no candle: eighteen, then 09:39:30's)
+    whole.t[18] - whole.t[17] eq 60000.0
+    len[whole.sh.cum] eq 19
+    --- (built to bar 100, then the rest taken one by one: the same)
+    part = built[d, 30, 0, 100, 'x', 'c']
+    sh = part.sh
+    at = 101
+    while at lt 570
+        sh = taken[sh, d, at, 30]
+        at = at + 1
+    sh.cur eq whole.sh.cur
+    sh.c eq whole.sh.c
+    sh.v eq whole.sh.v
+    len[sh.cum] eq 19
+    abs[sh.cum[18] - whole.sh.cum[18]] lt 0.0000001
+    abs[sh.roll[18] - whole.sh.roll[18]] lt 0.0000001
+    abs[sh.pv - whole.sh.pv] lt 0.0001
+
+test a_frame_asks_for_the_bars_tells_its_height_and_draws_when_answered[]
+    words = '{"min_w": 400, "h": 280, "bars": "/app/bars", "charts": [{"id": "c1", "kind": "candles", "title": "FLYE · 30 s", "day": "2026-11-05", "symbol": "FLYE", "span": 30, "from": 34200, "to": 36000, "head": 34500, "vwap": true, "volume": true, "ladder": true, "marks": [{"s": 34210, "p": 3.01, "w": "B 100", "side": "buy"}]}]}'
+    st = step[lory.begin[_frame[0, _given[words], '']], fresh[]]
+    st.painted eq true
+    '@height 280' in st.lines
+    _requests[st.c] eq ['=/app/bars?day=2026-11-05&symbol=FLYE']
+    st.a.haves[0].state eq 'asked'
+    --- (a still frame draws nothing)
+    idle = step[lory.begin[_frame[100, '', '']], st.a]
+    idle.painted eq false
+    --- (the answer brings the candles: eleven of 30 s up to 09:35:00)
+    got = step[lory.begin[_frame[200, '', _answer['2026-11-05|FLYE', _answer_body[]]]], idle.a]
+    got.painted eq true
+    got.a.haves[0].state eq 'ok'
+    k = kite.chart['c1']
+    kite.count[k] eq 11
+    got.a.showns[0].upto eq 300
+    --- (the page moves the head on: the candles grow, the chart is kept)
+    moved_on = replace[words, '"head": 34500', '"head": 34530']
+    on = step[lory.begin[_frame[300, _given[moved_on], '']], got.a]
+    --- (a new grid tells its height again, the same or not)
+    '@height 280' in on.lines
+    kite.count[kite.chart['c1']] eq 12
+    on.a.showns[0].upto eq 330
+    --- (a head moved back builds the chart again)
+    back = replace[words, '"head": 34500', '"head": 34260']
+    was = step[lory.begin[_frame[400, _given[back], '']], on.a]
+    kite.count[kite.chart['c1']] eq 3
+
+test a_playing_head_moves_with_the_clock[]
+    words = '{"h": 280, "bars": "/app/bars", "charts": [{"id": "p1", "kind": "candles", "day": "2026-11-05", "symbol": "FLYE", "span": 1, "from": 34200, "to": 36000, "head": 34210, "playing": true, "last": 3600}]}'
+    st = step[lory.begin[_frame[1000, _given[words], '']], fresh[]]
+    got = step[lory.begin[_frame[1100, '', _answer['2026-11-05|FLYE', _answer_body[]]]], st.a]
+    kite.count[kite.chart['p1']] eq 11
+    --- (five seconds on, with nothing from the page: five more bars)
+    on = step[lory.begin[_frame[6100, '', '']], got.a]
+    on.painted eq true
+    kite.count[kite.chart['p1']] eq 16
+    --- (within the same second nothing is drawn)
+    same = step[lory.begin[_frame[6200, '', '']], on.a]
+    same.painted eq false
+
+--- (a grid that names no place for its bars asks for none, and says so
+--- where its chart would be)
+test a_grid_that_names_no_place_for_its_bars_asks_none[]
+    words = '{"h": 280, "charts": [{"id": "q1", "kind": "candles", "day": "2026-11-05", "symbol": "FLYE", "span": 30, "head": 34500}]}'
+    st = step[lory.begin[_frame[0, _given[words], '']], fresh[]]
+    st.painted eq true
+    len[_requests[st.c]] eq 0
+    len[st.a.haves] eq 0
+    _status_of[st.a.group, st.a.haves, st.a.batches, st.a.group.cells[0]] eq 'The page names no place to ask the bars'
+
+test a_press_on_a_bar_is_the_pages[]
+    words = '{"h": 240, "charts": [{"id": "pnl", "kind": "bars", "labels": ["Mon", "Tue", "Wed"], "values": [5, -3, 2], "tips": ["a", "b", "c"], "pick": true}]}'
+    st = step[lory.begin[_frame[0, _given[words], '']], fresh[]]
+    --- (the plot is 900 - 68 - 10 wide from x = 10: the third bar's slot)
+    press = '{"type": "down", "device": "mouse", "id": 1, "x": 700, "y": 150, "button": 0}'
+    hit = step[lory.begin[_frame[100, press, '']], st.a]
+    '@pick pnl 2' in hit.lines
+
+--- two symbols' ten-second candles from 09:30:00, as the app answers a
+--- grid's read: AAA trades in every ten seconds of five minutes, BBB
+--- from 09:32:00 on
+fn _batch_body[]
+    ss = _no_ints[]
+    os = _no_floats[]
+    hs = _no_floats[]
+    lws = _no_floats[]
+    cs = _no_floats[]
+    vs = _no_floats[]
+    pvs = _no_floats[]
+    at = 0
+    while at lt 48
+        from_s = 34200 + at * 10
+        if at gte 30
+            from_s = 34320 + (at - 30) * 10
+        x = 0.0 + at
+        ss = push[ss, from_s]
+        os = push[os, 3.0 + x * 0.01]
+        hs = push[hs, 3.0 + x * 0.01 + 0.02]
+        lws = push[lws, 3.0 + x * 0.01 - 0.02]
+        cs = push[cs, 3.0 + x * 0.01 + 0.01]
+        vs = push[vs, 100.0]
+        pvs = push[pvs, (3.0 + x * 0.01 + 0.01) * 100.0]
+        at = at + 1
+    '{"t0": 1793854800000, "symbols": ["AAA", "BBB"], "counts": [30, 18], "s": `encode[ss]`, "o": `encode[os]`, "h": `encode[hs]`, "l": `encode[lws]`, "c": `encode[cs]`, "v": `encode[vs]`, "pv": `encode[pvs]`}'
+
+test small_charts_ask_once_for_every_symbols_candles_and_take_a_press[]
+    one = '"kind": "mini", "day": "2026-11-05", "span": 60, "base": 10, "from": 34200, "to": 36000, "head": 34325, "vwap": true, "pick": true'
+    words = '{"min_w": 250, "h": 190, "candles": "/app/candles", "charts": [{"id": "g-AAA", "title": "AAA", "symbol": "AAA", "edge": "#16a34a", `one`}, {"id": "g-BBB", "title": "BBB", "symbol": "BBB", `one`}, {"id": "g-CCC", "title": "CCC", "symbol": "CCC", `one`}]}'
+    st = step[lory.begin[_frame[0, _given[words], '']], fresh[]]
+    --- (one read for the three charts, in three columns of a row)
+    _requests[st.c] eq ['=/app/candles?day=2026-11-05&span=10&from=34200&to=36000']
+    '@height 190' in st.lines
+    st.a.batches[0].state eq 'asked'
+    got = step[lory.begin[_frame[100, '', _answer['m|2026-11-05|10|34200|36000', _batch_body[]]]], st.a]
+    got.painted eq true
+    got.a.batches[0].state eq 'ok'
+    got.a.batches[0].symbols eq ['m|2026-11-05|10|34200|36000|AAA', 'm|2026-11-05|10|34200|36000|BBB']
+    d = recall[_bars_name['m|2026-11-05|10|34200|36000|BBB'], _day_asked['']]
+    len[d.s] eq 18
+    d.s[0] eq 34320
+    d.t[0] eq 1793854800000.0 + 34320.0 * 1000.0
+    --- (the head at 09:32:05: the ten-second candles it has passed whole
+    --- begin at 09:31:50 at the latest — AAA's minutes of 09:30 and 09:31;
+    --- BBB, which began at 09:32:00, has none yet)
+    kite.count[kite.chart['g-AAA']] eq 2
+    kite.count[kite.chart['g-BBB']] eq 0
+    --- (a small chart takes no pointer: a move draws nothing, and a press
+    --- prints the chart's name without drawing)
+    moved = step[lory.begin[_frame[200, '{"type": "move", "device": "mouse", "id": 1, "x": 100, "y": 100}', '']], got.a]
+    moved.painted eq false
+    press = step[lory.begin[_frame[300, '{"type": "down", "device": "mouse", "id": 1, "x": 400, "y": 100, "button": 0}', '']], moved.a]
+    '@pick g-BBB 0' in press.lines
+    press.painted eq false
+    --- (the head moved on to 09:33:00: AAA's third minute, BBB's first;
+    --- nothing is asked of the app again)
+    on = step[lory.begin[_frame[400, _given[replace[words, '"head": 34325', '"head": 34380']], '']], press.a]
+    on.painted eq true
+    _requests[on.c] eq _no_texts[]
+    kite.count[kite.chart['g-AAA']] eq 3
+    kite.count[kite.chart['g-BBB']] eq 1
+    on.a.showns[0].upto eq 17

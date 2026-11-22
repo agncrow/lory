@@ -1,0 +1,423 @@
+--- GENERATED from the design by Build (lory/packages/design/generate.co).
+--- Never edited: Build writes it again.
+--- Page things, "Things".
+--- Its flows: add-thing, change-thing, heavy-on-things, recount-thing, remove-thing, thing-details.
+use web, ui, frame, magpie
+use myna.workbench
+use myna.workspace
+use myna.design
+use myna.access
+use design.rows as table_rows
+use kit.views
+use kit.cells
+
+--- ---- what the flows take: each input, bound to its control ----
+
+things_name = ''
+things_count = 0
+things_new_count = 0
+
+--- ---- the row a reader picked in each table, by its key ----
+
+things_list_picked = ''
+
+--- ---- questions an action asks again: each time it has acted ----
+
+all_things_rounds = 0
+
+--- ---- each dialog and drawer: what it asks, and whether it is open ----
+
+things_recount_dialog_1 = 0
+things_recount_dialog_open = false
+things_details_drawer_open = false
+
+--- ---- what the flows take from flows of other pages ----
+
+--- weighed: an output of weigh-things (page counts), its question asked here again
+--- asks weighed: a query over heavy-things, the latest of each key
+fn weighed_asked[]
+    f = table_rows.latest_of[workspace.at['heavy-things']]
+    if len[f] eq 0
+        return f
+    return frame.select[f, ['name', 'count']]
+
+derive weighed
+    return weighed_asked[]
+
+--- ---- each table an action writes, as data.yaml declares it ----
+
+--- things: its columns, their kinds, its key and the columns a row needs
+fn things_declared[]
+    return table_rows.declared['things', ['id', 'name', 'day', 'count'], ['whole', 'text', 'text', 'whole'], ['id'], ['name']]
+
+--- ---- who may: the reader's role in the app (Myna's grants) ----
+
+--- who may run heavy-on-things: an owner or an editor
+fn heavy_on_things_may_run[]
+    return 'owner editor'
+
+--- whether the reader may (its handlers ask again, whatever the page sends)
+derive heavy_on_things_runs
+    return table_rows.may[access.app_role, heavy_on_things_may_run[]]
+
+--- who may run remove-thing: an owner
+fn remove_thing_may_run[]
+    return 'owner'
+
+--- whether the reader may (its handlers ask again, whatever the page sends)
+derive remove_thing_runs
+    return table_rows.may[access.app_role, remove_thing_may_run[]]
+
+--- ---- flow add-thing: A thing is added, and the list shows it ----
+
+--- asks all-things: a query over things, the latest of each key
+fn all_things_asked[]
+    f = table_rows.asked_rows[workspace.at['things'], ['id', 'name', 'day', 'count'], ['whole', 'text', 'text', 'whole']]
+    if not f.ok
+        return f
+    f = table_rows.live[f]
+    f = sort[f, 'id', desc = true]
+    f = head[f, 50]
+    return frame.select[f, ['name', 'day', 'count', 'id']]
+
+derive all_things
+    rounds = all_things_rounds
+    return all_things_asked[]
+
+--- does add: writes a new row of things, then empties Name and Count, when things-add is pressed
+fn things_add_pressed[]
+    done = table_rows.written[workspace.at['things'], things_declared[], 'write', ['name', 'count', 'day'], ['`things_name`', '`things_count`', '2026-11-19'], '', ['id']]
+    if not done.ok
+        notice['Add: `done.reason`']
+        return
+    things_name = ''
+    things_count = 0
+    all_things_rounds = all_things_rounds + 1
+
+--- shows things-list: all-things as the design names and formats its columns
+--- (and marks the row picked: its id is things_list_picked)
+fn things_list_shown[f, picked]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    marks = [false]
+    marks = slice[marks, 0, 0]
+    i = 0
+    while i lt len[f]
+        marks = push[marks, '`f.id[i]`' eq picked]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g._picked = marks
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'day', 'Day']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _things_list[]
+    asked = all_things
+    if not asked.ok
+        return views.refused['all-things could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['No things yet']
+    return table[things_list_shown[asked, things_list_picked], click = things_list_chose, key = 'id', mark = '_picked', hide = ['id', '_picked'], page = 50]
+
+--- a row of things-list pressed: it is the row picked
+fn things_list_chose[k]
+    things_list_picked = '`k`'
+
+--- the row picked in things-list, none where none is
+fn things_list_row_of[f, picked]
+    if len[f] eq 0
+        return f
+    marks = [false]
+    marks = slice[marks, 0, 0]
+    i = 0
+    while i lt len[f]
+        marks = push[marks, '`f.id[i]`' eq picked]
+        i = i + 1
+    g = f
+    g._picked = marks
+    return g[g._picked eq true]
+
+derive things_list_row
+    f = all_things
+    if not f.ok
+        return f
+    return things_list_row_of[f, things_list_picked]
+
+--- ---- flow change-thing: A row is pressed and its count changed ----
+
+--- does change: changes the row of things picked in things-list, then empties New count, when things-change is pressed
+fn things_change_pressed[]
+    if things_list_picked eq ''
+        notice['Change: pick a row of Things first']
+        return
+    done = table_rows.written[workspace.at['things'], things_declared[], 'change', ['count'], ['`things_new_count`'], things_list_picked, table_rows.none[]]
+    if not done.ok
+        notice['Change: `done.reason`']
+        return
+    things_new_count = 0
+    all_things_rounds = all_things_rounds + 1
+
+--- shows things-picked: the name of things-list
+view _things_picked[r]
+    if len[r] eq 0
+        return views.stat['things-picked', 'Picked', '—']
+    return views.stat['things-picked', 'Picked', '`r.name[0]`']
+
+--- ---- flow heavy-on-things: The heavy things the Counts page found are shown on Things ----
+
+--- shows things-heavy: weighed as the design names and formats its columns
+fn things_heavy_shown[f]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _things_heavy[]
+    asked = weighed
+    if not asked.ok
+        return views.refused['weighed could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['Nothing weighed yet']
+    return table[things_heavy_shown[asked], page = 50]
+
+--- ---- flow recount-thing: A row is counted again in a dialog ----
+
+--- does ask-count: opens the dialog things-recount-dialog, handed the row picked in things-list, when things-recount is pressed
+fn things_recount_pressed[]
+    if things_list_picked eq ''
+        notice['Count again: pick a row of Things first']
+        return
+    things_recount_dialog_1 = 0
+    things_recount_dialog_open = true
+
+--- the dialog things-recount-dialog's Save: what it asks held to its bounds, then save-count, which changes the row of things picked in things-list, and the dialog shut
+fn things_recount_dialog_2_pressed[]
+    r = things_list_row
+    if not r.ok
+        notice['Save: `r.reason`']
+        return
+    if len[r] eq 0
+        notice['Save: pick a row first']
+        return
+    if things_recount_dialog_1 lt 0
+        notice['Save: Left is at least 0']
+        return
+    most_things_recount_dialog_1 = r.count[0]
+    if things_recount_dialog_1 gt most_things_recount_dialog_1
+        notice['Save: Left is at most `most_things_recount_dialog_1`']
+        return
+    if things_list_picked eq ''
+        notice['Save: pick a row of Things first']
+        return
+    done = table_rows.written[workspace.at['things'], things_declared[], 'change', ['count'], ['`things_recount_dialog_1`'], things_list_picked, table_rows.none[]]
+    if not done.ok
+        notice['Save: `done.reason`']
+        return
+    all_things_rounds = all_things_rounds + 1
+    things_recount_dialog_open = false
+
+--- the dialog things-recount-dialog's Cancel: nothing done, the dialog shut
+fn things_recount_dialog_3_pressed[]
+    things_recount_dialog_open = false
+
+--- the dialog things-recount-dialog: "How many are left?", the row picked in things-list in it
+view _things_recount_dialog[r]
+    if len[r] eq 0
+        return modal[views.dialog['things-recount-dialog', 'How many are left?', stack[views.blank['No row picked'], field['Left', things_recount_dialog_1, type = 'number', id = 'things-recount-dialog-1', class = 'ctl'], row[button['Cancel', click = things_recount_dialog_3_pressed, id = 'things-recount-dialog-3'], button['Save', click = things_recount_dialog_2_pressed, id = 'things-recount-dialog-2', class = 'primary'], gap = 's', justify = 'end', wrap = true]]], open = things_recount_dialog_open]
+    return modal[views.dialog['things-recount-dialog', 'How many are left?', stack[p['`r.name[0]` · `r.count[0]`', color = 'muted', size = 's'], field['Left', things_recount_dialog_1, type = 'number', id = 'things-recount-dialog-1', class = 'ctl'], row[button['Cancel', click = things_recount_dialog_3_pressed, id = 'things-recount-dialog-3'], button['Save', click = things_recount_dialog_2_pressed, id = 'things-recount-dialog-2', class = 'primary'], gap = 's', justify = 'end', wrap = true]]], open = things_recount_dialog_open]
+
+--- ---- flow remove-thing: A row is pressed and removed, asked first ----
+
+--- does remove: removes the row of things picked in things-list, asked first, when things-remove is pressed
+fn things_remove_pressed[]
+    if things_list_picked eq ''
+        notice['Remove: pick a row of Things first']
+        return
+    done = table_rows.written_by[access.app_role, remove_thing_may_run[], workspace.at['things'], things_declared[], 'remove', table_rows.none[], table_rows.none[], things_list_picked, table_rows.none[]]
+    if not done.ok
+        notice['Remove: `done.reason`']
+        return
+    things_list_picked = ''
+    all_things_rounds = all_things_rounds + 1
+
+--- ---- flow thing-details: A row's details are read in a drawer ----
+
+--- does show-details: opens the drawer things-details-drawer, handed the row picked in things-list, when things-details is pressed
+fn things_details_pressed[]
+    if things_list_picked eq ''
+        notice['Details: pick a row of Things first']
+        return
+    things_details_drawer_open = true
+
+--- the drawer things-details-drawer's Close: nothing done, the drawer shut
+fn things_details_drawer_1_pressed[]
+    things_details_drawer_open = false
+
+--- the drawer things-details-drawer: "The thing", the row picked in things-list in it
+view _things_details_drawer[r]
+    if len[r] eq 0
+        return drawer[views.dialog['things-details-drawer', 'The thing', stack[views.blank['No row picked'], row[button['Close', click = things_details_drawer_1_pressed, id = 'things-details-drawer-1'], gap = 's', justify = 'end', wrap = true]]], open = things_details_drawer_open, side = 'right']
+    return drawer[views.dialog['things-details-drawer', 'The thing', stack[views.stat['things-details-drawer-name', 'Name', '`r.name[0]`'], views.stat['things-details-drawer-day', 'Day', '`r.day[0]`'], views.stat['things-details-drawer-count', 'Count', '`r.count[0]`'], row[button['Close', click = things_details_drawer_1_pressed, id = 'things-details-drawer-1'], gap = 's', justify = 'end', wrap = true]]], open = things_details_drawer_open, side = 'right']
+
+--- ---- the page's groups ----
+
+view _things_new[]
+    return views.card['things-new', 'A new thing', form[
+        row[
+            field['Name', things_name, type = 'text', id = 'things-name', class = 'ctl'],
+            field['Count', things_count, type = 'number', id = 'things-count', class = 'ctl'],
+            button['Add', click = things_add_pressed, id = 'things-add', class = 'primary'],
+            gap = 's', align = 'end', wrap = true],
+        submit = things_add_pressed]]
+
+view _things_all[]
+    r_things_list_row = things_list_row
+    return views.card['things-all', 'Things', stack[
+        row[
+            _things_picked[r_things_list_row],
+            field['New count', things_new_count, type = 'number', id = 'things-new-count', class = 'ctl'],
+            button['Change', click = things_change_pressed, disabled = things_list_picked eq '', id = 'things-change'],
+            button['Remove', click = things_remove_pressed, disabled = things_list_picked eq '' or not remove_thing_runs, confirm = 'Remove this thing?', id = 'things-remove'],
+            gap = 's', align = 'end', wrap = true],
+        div[_things_list[], id = 'things-list'],
+        row[
+            button['Count again', click = things_recount_pressed, disabled = things_list_picked eq '', id = 'things-recount'],
+            button['Details', click = things_details_pressed, disabled = things_list_picked eq '', id = 'things-details'],
+            gap = 's', align = 'end', wrap = true],
+        _things_recount_dialog[r_things_list_row],
+        _things_details_drawer[r_things_list_row],
+        _things_all_who_may[],
+        gap = 's']]
+
+--- who may make the presses of things-all a reader may not
+view _things_all_who_may[]
+    if access.app_role eq 'editor' or access.app_role eq 'viewer'
+        return p['Remove: an owner may.', color = 'muted', size = 's', class = 'kit-who-may']
+    return stack[hidden = true, class = 'kit-gone']
+
+view _things_weighed[]
+    return views.card['things-weighed', 'Heavy things, from Counts', views.titled['things-heavy', 'Heavy things', _things_heavy[]]]
+
+--- ---- the page ----
+
+view _body[]
+    return stack[
+        _things_new[],
+        _things_all[],
+        _things_weighed[],
+        gap = 'm']
+
+view render[]
+    return workbench.screen['Things', 'Things', stack[], _body[]]
+
+--- ---- tests: the page held to its design on four device types, and
+--- each flow's steps run on the design's sample rows ----
+
+--- the design's sample rows, written to a test's own data folder
+fn samples_seeded[]
+    w_prices = magpie.batch[workspace.at['prices'], frame.new[shop = ['Market', 'Market', 'Market', 'Corner', 'Corner', 'Corner', 'Corner'], name = ['Lantern', 'Compass', 'Kettle', 'Lantern', 'Compass', 'Kettle', 'Rope'], price = [12.5, 30.0, 18.0, 14.0, 28.5, 16.0, 4.25]], by = ['shop', 'name']]
+    w_stock = magpie.batch[workspace.at['stock'], frame.new[name = ['Kettle', 'Lantern'], shop = ['Market', 'Market'], count = [4, 2], price = [18.0, 12.5]], by = ['name']]
+    w_thing_totals = magpie.batch[workspace.at['thing_totals'], frame.new[day = ['2026-11-05', '2026-11-06'], things = [2, 4], total = [4, 11]], by = ['day']]
+    w_things = magpie.batch[workspace.at['things'], frame.new[id = [1, 2, 3, 4], name = ['Lantern', 'Compass', 'Kettle', 'Rope'], day = ['2026-11-05', '2026-11-05', '2026-11-06', '2026-11-06'], count = [3, 1, 2, 5]], by = ['id']]
+    return 4
+
+test the_page_is_its_design_on_every_display[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    spec = 'design/pages/things.yaml'
+    a = app[render, wide = true]
+    m = app[render, width = 390, wide = true]
+    desk = html[a]
+    phone = html[m]
+    found = concat[design.faults[spec, desk, 'web', ''], design.faults[spec, phone, 'mobile', ''], design.faults[spec, desk, 'vr', ''], design.faults[spec, desk, 'ar', '']]
+    assert[len[found] eq 0, join[found, '\n']]
+
+test flow_add_thing_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_all_things = design.whole[a.all_things]
+    change[a, 'things_name', 'Lamp']
+    change[a, 'things_count', 7]
+    click[a, things_add_pressed]
+    assert[design.whole[a.all_things] ne was_all_things, 'things-list changes']
+    was_all_things = design.whole[a.all_things]
+
+test flow_change_thing_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_all_things = design.whole[a.all_things]
+    k_things_list = '`a.all_things.id[0]`'
+    click[a, things_list_chose[k_things_list]]
+    change[a, 'things_new_count', 9]
+    click[a, things_change_pressed]
+    assert[design.whole[a.all_things] ne was_all_things, 'things-list changes']
+    was_all_things = design.whole[a.all_things]
+
+test flow_heavy_on_things_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    assert['id="things-heavy"' in html[a], 'things-heavy is shown']
+
+test flow_recount_thing_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_all_things = design.whole[a.all_things]
+    k_things_list = '`a.all_things.id[0]`'
+    click[a, things_list_chose[k_things_list]]
+    click[a, things_recount_pressed]
+    click[a, things_recount_dialog_3_pressed]
+    click[a, things_recount_pressed]
+    change[a, 'things_recount_dialog_1', 2]
+    click[a, things_recount_dialog_2_pressed]
+    assert[design.whole[a.all_things] ne was_all_things, 'things-list changes']
+    was_all_things = design.whole[a.all_things]
+
+test flow_remove_thing_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_all_things = design.whole[a.all_things]
+    k_things_list = '`a.all_things.id[0]`'
+    click[a, things_list_chose[k_things_list]]
+    click[a, things_remove_pressed]
+    assert[design.whole[a.all_things] ne was_all_things, 'things-list changes']
+    was_all_things = design.whole[a.all_things]
+
+test flow_thing_details_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    k_things_list = '`a.all_things.id[0]`'
+    click[a, things_list_chose[k_things_list]]
+    click[a, things_details_pressed]
+    assert['id="things-details-drawer"' in html[a], 'things-details-drawer is shown']
+    click[a, things_details_drawer_1_pressed]

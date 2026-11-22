@@ -44,6 +44,7 @@
 use memory
 use lory
 use xr
+use icons
 
 --- a control: what it is (`tag`), the `id` its events name, its words, its
 --- number and range, its choices or a table's header, a table's rows, the
@@ -187,9 +188,14 @@ fn overlay[base, top, anchor = 'top_right']
     n
 
 --- words `size` CSS pixels high in a tone of the look: `ink`, `muted`,
---- `accent`, `danger`, `success`, `warning` (wrapped to the column)
-fn text[words, size = 15.0, tone = 'ink']
-    _worded[words, size, tone]
+--- `accent`, `danger`, `success`, `warning` (wrapped to the column), in
+--- `face`: `mono` for the monospace face (code, figures), '' the font
+--- (a mono line that fits its column keeps its spaces, leading ones too)
+fn text[words, size = 15.0, tone = 'ink', face = '']
+    n = _worded[words, size, tone]
+    if face ne ''
+        n.opts['face'] = face
+    n
 
 --- (gui's own calls name it so: inside gui, `text` is Crow's)
 fn _worded[words, size, tone]
@@ -365,8 +371,31 @@ fn label[words]
 fn note[words]
     _node['note', '', words, _none[]]
 
-fn button[id, words]
-    _node['button', id, words, _none[]]
+--- a button: pressed (or Enter or space with the focus) it tells `press`
+--- with its words. It `shows` its words (`text`), an icon of
+--- `lory.icons` alone (`icon`: a square as tall as a button of words,
+--- its words still its name, told when it is pressed and shown as its
+--- tip while the pointer rests on it), or the icon and then its words
+--- (`both`); an icon is shown only where one is named
+fn button[id, words, icon = '', shows = 'text']
+    n = _node['button', id, words, _none[]]
+    if icon ne '' and (shows eq 'icon' or shows eq 'both')
+        n.opts['icon'] = icon
+        n.opts['shows'] = shows
+        if shows eq 'icon' and words ne ''
+            n = tip[n, words]
+    n
+
+--- what a button shows: `text`, `icon` or `both`
+fn shows_of[n]
+    _opt[n, 'shows', 'text']
+
+--- a button's icon: its size, and the room between it and the words
+fn _icon_w[]
+    18.0
+
+fn _icon_gap[]
+    8.0
 
 --- the button drawn quiet (the field's ground, an edge, the ink's words):
 --- one of several where another is the one to press; and drawn lit (the
@@ -377,6 +406,12 @@ fn quiet[n]
 
 fn lit[n]
     n.nums['look'] = 2.0
+    n
+
+--- the button drawn in the look's danger tone (filled with it, its words
+--- readable over it): one that stops, deletes or sells all
+fn danger[n]
+    n.nums['look'] = 3.0
     n
 
 --- a field to type in, holding `value`: of a `kind` (`text`, `password`
@@ -621,10 +656,16 @@ fn _control_h[]
 fn _row_h[]
     30.0
 
+--- a table's row, and its header with it: gui's own 30, or the least a
+--- theme asks of what is pressed where it asks more (`least`, a
+--- headset's 48 dp: a row pressed picks it)
+fn _table_row_h[p]
+    max[_row_h[], p.least]
+
 --- ---- measuring ----
 
-fn _words_w[p, words, size]
-    lory.measure[p.c, words, size * p.s] / p.s
+fn _words_w[p, words, size, face = '']
+    lory.measure[p.c, words, size * p.s, face = face] / p.s
 
 fn _cols[p, n]
     --- (a table's columns: each as wide as its widest cell)
@@ -655,20 +696,30 @@ fn _measured[p, n, room]
     t = n.tag
     if t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text'
         size = _size_of[n]
-        w = _words_w[p, n.words, size]
+        face = _opt[n, 'face', '']
+        w = _words_w[p, n.words, size, face = face]
         lines = 1.0
         if (w gt room and room gt 0.0) or '\n' in n.words
-            broke = _wrap[p, n.words, size, room]
+            broke = _wrap[p, n.words, size, room, face = face]
             lines = len[broke] + 0.0
             w = 0.0
             for one in broke
-                w = max[w, _words_w[p, one, size]]
+                w = max[w, _words_w[p, one, size, face = face]]
         return Size[w, lines * size * 1.4]
     if t eq 'button'
-        --- (as wide as its words ask, or as it was sized: `sized`)
+        --- (as wide as its words ask, or as it was sized: `sized`; an icon
+        --- alone a square as tall as the button, its icon and words the
+        --- icon's room more)
+        tall = max[_control_h[], p.least]
         if n.wide gt 0.0
-            return Size[n.wide, max[_control_h[], p.least]]
-        return Size[max[_words_w[p, n.words, 15.0] + 28.0, 64.0], max[_control_h[], p.least]]
+            return Size[n.wide, tall]
+        shows = shows_of[n]
+        if shows eq 'icon'
+            return Size[tall, tall]
+        wide = _words_w[p, n.words, 15.0] + 28.0
+        if shows eq 'both'
+            wide = wide + _icon_w[] + _icon_gap[]
+        return Size[max[wide, 64.0], tall]
     if t eq 'field'
         w = 220.0
         if n.wide gt 0.0
@@ -726,7 +777,7 @@ fn _measured[p, n, room]
         w = 0.0
         for cw in _cols[p, n]
             w = w + cw
-        h = _row_h[] * (len[n.rows] + 1.0)
+        h = _table_row_h[p] * (len[n.rows] + 1.0)
         if n.tall gt 0.0
             h = min[h, n.tall]
         return Size[w, h]
@@ -985,27 +1036,31 @@ fn _grid_size[p, n, room]
 --- the words broken into lines no wider than `room` (none where it is 0):
 --- at each line's end (`\n`), between words, and in a word wider than
 --- the room alone, where the room ends (a path, a long number)
-fn _wrap[p, words, size, room]
+fn _wrap[p, words, size, room, face = '']
     lines = slice[[''], 0, 0]
     for para in split[words, '\n']
-        typed = ''
-        for word in split[para, ' ']
-            tried = word
-            if typed ne ''
-                tried = '`typed` `word`'
-            if typed ne '' and room gt 0.0 and _words_w[p, tried, size] gt room
-                lines = push[lines, typed]
-                typed = word
-            else
-                typed = tried
-            if room gt 0.0 and _words_w[p, typed, size] gt room
-                parts = _broken[p, typed, size, room]
-                k = 0
-                while k lt len[parts] - 1
-                    lines = push[lines, parts[k]]
-                    k = k + 1
-                typed = parts[len[parts] - 1]
-        lines = push[lines, typed]
+        --- (a mono line that fits is kept as it is: code's indent stands)
+        if face eq 'mono' and (room lte 0.0 or _words_w[p, para, size, face = face] lte room)
+            lines = push[lines, para]
+        else
+            typed = ''
+            for word in split[para, ' ']
+                tried = word
+                if typed ne ''
+                    tried = '`typed` `word`'
+                if typed ne '' and room gt 0.0 and _words_w[p, tried, size, face = face] gt room
+                    lines = push[lines, typed]
+                    typed = word
+                else
+                    typed = tried
+                if room gt 0.0 and _words_w[p, typed, size, face = face] gt room
+                    parts = _broken[p, typed, size, room, face = face]
+                    k = 0
+                    while k lt len[parts] - 1
+                        lines = push[lines, parts[k]]
+                        k = k + 1
+                    typed = parts[len[parts] - 1]
+            lines = push[lines, typed]
     lines
 
 --- words cut to fit `room` (CSS pixels), an ellipsis where they were cut
@@ -1023,12 +1078,12 @@ fn _fitted[p, words, size, room]
 
 --- a word too wide for the room in pieces each as wide as the room holds
 --- (a piece at least a letter)
-fn _broken[p, word, size, room]
+fn _broken[p, word, size, room, face = '']
     out = slice[[''], 0, 0]
     piece = ''
     for ch in split[word, '']
         tried = '`piece``ch`'
-        if piece ne '' and _words_w[p, tried, size] gt room
+        if piece ne '' and _words_w[p, tried, size, face = face] gt room
             out = push[out, piece]
             piece = ch
         else
@@ -1217,9 +1272,10 @@ fn _drawn_bare[p, n, x, y, w]
             color = look.muted
         if t eq 'text'
             color = _tone[look, _opt[n, 'tone', 'ink']]
+        face = _opt[n, 'face', '']
         ly = y
-        for one in _wrap[p, n.words, size, w / s]
-            p.c = lory.text[p.c, x, ly + 0.2 * size * s, one, size * s, color]
+        for one in _wrap[p, n.words, size, w / s, face = face]
+            p.c = lory.text[p.c, x, ly + 0.2 * size * s, one, size * s, color, face = face]
             ly = ly + size * 1.4 * s
         return p
     if t eq 'button'
@@ -1244,6 +1300,9 @@ fn _drawn_bare[p, n, x, y, w]
         if kind eq 2.0
             fill = lory.mix[look.panel, look.accent, 0.28]
             ink = look.ink
+        if kind eq 3.0
+            fill = look.danger
+            ink = look.on_accent
         if hot
             fill = lory.mix[fill, lory.white[], 0.12]
         if p.held.press eq n.id and lory.pressed[p.c]
@@ -1254,7 +1313,24 @@ fn _drawn_bare[p, n, x, y, w]
         if kind eq 2.0
             p.c = lory.round_outline[p.c, x, y, bw, h, _corner[p, 8.0], 2.0 * s, look.accent]
         p = _focus_ring[p, n.id, x, y, bw, h, 8.0 * s]
-        p.c = lory.text_centered[p.c, x + bw / 2.0, y + h / 2.0, n.words, 15.0 * s, _readable[ink, fill]]
+        face = _readable[ink, fill]
+        shows = shows_of[n]
+        if shows eq 'text'
+            p.c = lory.text_centered[p.c, x + bw / 2.0, y + h / 2.0, n.words, 15.0 * s, face]
+        else
+            --- (its icon in the words' colour: alone in the middle, or
+            --- before the words with the two centred together)
+            size = _icon_w[] * s
+            name = _opt[n, 'icon', '']
+            top = y + (h - size) / 2.0
+            if shows eq 'icon'
+                p.c = icons.draw[p.c, name, x + (bw - size) / 2.0, top, size, face]
+            else
+                wide = lory.measure[p.c, n.words, 15.0 * s]
+                left = x + (bw - size - _icon_gap[] * s - wide) / 2.0
+                p.c = icons.draw[p.c, name, left, top, size, face]
+                line = lory.line_height[p.c, 15.0 * s]
+                p.c = lory.text[p.c, left + size + _icon_gap[] * s, y + (h - line) / 2.0, n.words, 15.0 * s, face]
         if hot
             p = _cursor[p, n.id, 'pointer']
         return p
@@ -3029,7 +3105,7 @@ fn _table[p, n, x, y, w, h]
     s = p.s
     look = p.look
     cols = _cols[p, n]
-    rh = _row_h[] * s
+    rh = _table_row_h[p] * s
     p.c = lory.round_rect[p.c, x, y, w, h, _corner[p, 8.0], look.panel]
     p.c = lory.round_outline[p.c, x, y, w, h, _corner[p, 8.0], 1.0 * s, look.edge]
     --- (the header)
@@ -3414,10 +3490,13 @@ fn forget_kept[]
 --- pressed by the ray as any control is: each press is typed into the
 --- field as a phone's keyboard's would be.
 
+--- (the foot's row: a date's and a time's marks before the space, `-`
+--- `/` `:`, and on the same keys' shifted face `_` `@` `+`; the keys
+--- above keep their places, `keys_of[c, false][25]` is `h`)
 fn _key_rows[caps]
     if caps
-        return [split['1234567890', ''], split['QWERTYUIOP', ''], split['ASDFGHJKL', ''], ['⇧', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '⌫'], [',', ' ', '.', '⏎']]
-    [split['1234567890', ''], split['qwertyuiop', ''], split['asdfghjkl', ''], ['⇧', 'z', 'x', 'c', 'v', 'b', 'n', 'm', '⌫'], [',', ' ', '.', '⏎']]
+        return [split['1234567890', ''], split['QWERTYUIOP', ''], split['ASDFGHJKL', ''], ['⇧', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '⌫'], [',', '_', '@', '+', ' ', '.', '⏎']]
+    [split['1234567890', ''], split['qwertyuiop', ''], split['asdfghjkl', ''], ['⇧', 'z', 'x', 'c', 'v', 'b', 'n', 'm', '⌫'], [',', '-', '/', ':', ' ', '.', '⏎']]
 
 --- a key and its box
 struct Key [face, x, y, w, h]
@@ -3445,8 +3524,10 @@ fn keys_of[c, caps]
         widths = []
         for face in faces
             wide = 1.0
+            --- (the space as wide as leaves the row ten keys wide, as the
+            --- rows above it are)
             if face eq ' '
-                wide = 5.0
+                wide = 3.5
             if face eq '⏎' or face eq '⇧' or face eq '⌫'
                 wide = 1.5
             widths = push[widths, wide]
@@ -3977,6 +4058,23 @@ test a_table_held_short_chooses_only_a_row_that_is_seen[]
     hidden = show[_frame_of[_press_at[300.0, foot + 26.0], '[]'], tree]
     len[hidden.events] eq 0
 
+--- a table's rows and its header are a headset's least tall where the
+--- theme asks it (`least`, 34 CSS pixels: 49 dp at the headset's scale),
+--- and gui's own 30 where it asks less; a press on the second row's middle
+--- picks it there
+test a_tables_rows_are_the_least_a_theme_asks_of_what_is_pressed[]
+    rows = [['a'], ['b'], ['c']]
+    tree = column[[table['rows', ['name'], rows, 0.0]]]
+    plain = show[_still[], tree].boxes['rows']
+    plain[3] eq 30.0 * 4.0
+    tall = show_at[_still[], tree, 24.0, 24.0, 852.0, dark[], least = 34.0]
+    box = tall.boxes['rows']
+    box[3] eq 34.0 * 4.0
+    picked = show_at[_frame_of[_press_at[300.0, box[1] + 34.0 * 2.0 + 17.0], '[]'], tree, 24.0, 24.0, 852.0, dark[], least = 34.0]
+    len[picked.events] eq 1
+    picked.events[0].words eq 'b'
+    picked.events[0].num eq 1.0
+
 --- the placing rule's plain cases
 test a_layer_is_placed_against_its_control_and_flipped_where_the_page_ends[]
     under = anchored[100.0, 100.0, 80.0, 34.0, 160.0, 120.0, 'bottom', 'center', 6.0, 900.0, 700.0, 8.0]
@@ -4229,6 +4327,73 @@ test a_disclosure_and_a_bar_of_progress[]
     none = show[_still[], column[[progress[0.0]]]]
     len[half.canvas.verts] gt len[none.canvas.verts]
 
+--- a frame in a headset, 900 by 700, with the input given (a field with
+--- the focus raises the drawn keyboard there)
+fn _headset_frame[given]
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+--- the key of a face on a board ('' its face where there is none)
+fn _key_of_face[board, face]
+    for k in board
+        if k.face eq face
+            return k
+    Key['', 0.0, 0.0, 0.0, 0.0]
+
+fn _key_pressed[k, tree]
+    show[_headset_frame[_press_at[k.x + k.w / 2.0, k.y + k.h / 2.0]], tree]
+
+--- words typed into the field `id` of a tree on the drawn keyboard, a key
+--- a frame, as a reader in a headset types them: a face the keys show on
+--- their other face alone pressed with the shift before it and after it,
+--- so the shift is left as it was found. Answers what the field last
+--- told, or `no key for` the character that has none
+fn _typed_on_board[tree, id, words]
+    show[_headset_frame[_press_at[1.0, 1.0]], tree]
+    f = show[_headset_frame['[]'], tree].boxes[id]
+    show[_headset_frame[_press_at[f[0] + f[2] - 5.0, f[1] + 5.0]], tree]
+    field_words = ''
+    chars = split[words, '']
+    i = 0
+    while i lt len[chars]
+        c = _headset_frame['[]']
+        k = _key_of_face[keys_of[c, keys_caps[]], chars[i]]
+        shifted = false
+        if k.face eq ''
+            k = _key_of_face[keys_of[c, not keys_caps[]], chars[i]]
+            if k.face eq ''
+                return 'no key for `chars[i]`'
+            shifted = true
+            _key_pressed[_key_of_face[keys_of[c, keys_caps[]], '⇧'], tree]
+        typed_now = _key_pressed[k, tree]
+        for e in typed_now.events
+            if e.id eq id and e.act eq 'edit'
+                field_words = e.words
+        if shifted
+            _key_pressed[_key_of_face[keys_of[c, keys_caps[]], '⇧'], tree]
+        i = i + 1
+    field_words
+
+--- in a headset a date, a time and words of marks are typed on the drawn
+--- keyboard: `-`, `/` and `:` on its foot's row before the space, and
+--- `_`, `@` and `+` on the same keys' shifted face; the rows above keep
+--- their places and every row is ten keys wide
+test a_date_and_marks_are_typed_on_a_headsets_drawn_keyboard[]
+    was = keys_caps[]
+    _typed_on_board[column[[field['when', '']]], 'when', '2026-11-06'] eq '2026-11-06'
+    _typed_on_board[column[[field['who', '']]], 'who', 'a_b@c+d'] eq 'a_b@c+d'
+    keys_caps[] eq was
+    _typed_on_board[column[[field['at', '']]], 'at', '09:30 1/2'] eq '09:30 1/2'
+    _typed_on_board[column[[field['odd', '']]], 'odd', 'a#'] eq 'no key for #'
+    c = _headset_frame['[]']
+    board = keys_of[c, false]
+    board[25].face eq 'h' and board[3].face eq '4'
+    foot = _key_of_face[board, ',']
+    last = _key_of_face[board, '⏎']
+    top = board[0]
+    nine = board[9]
+    abs[(last.x + last.w - foot.x) - (nine.x + nine.w - top.x)] lt 0.01
+    _key_of_face[keys_of[c, true], '@'].x eq _key_of_face[board, '/'].x
+
 test a_field_is_typed_in_at_its_caret[]
     tree = column[[field['name', 'Ada', hint = 'Your name']]]
     f = show[_still[], tree].boxes['name']
@@ -4366,3 +4531,116 @@ test a_kept_part_is_put_back_where_it_stands[]
     other = kept_as[column[[button['a', 'B'], text['words here'], field['f', 'typed']]], 'k', 'two']
     show_at[_frame_of['[]', '[]'], column[[other]], 24.0, 24.0, 400.0, dark[]]
     starts[recall['lory.gui.kept/k', _no_kept[]].sig, 'two|']
+
+--- the icons and words written down of a frame audited (`lory.audited`):
+--- each icon's name and each text's words drawn, as `i:name` and `t:words`
+fn _drawn_parts[c]
+    out = slice[[''], 0, 0]
+    for one in lory.audits[c]
+        j = json[one]
+        if j.ok
+            kind = '`j[0]`'
+            if kind eq 'i' or kind eq 't'
+                out = push[out, '`kind`:`j[9]`']
+    out
+
+--- a button shows its words, an icon alone or the icon and its words: of
+--- an icon alone, a square as tall as a button of words beside it, its
+--- words its tip; of both, the icon's room wider than of its words; each
+--- the same height, pressed as a button of words is and telling its
+--- words; and what is drawn of each is what it shows (an icon is drawn
+--- only where it shows one, words only where it shows words)
+test a_button_shows_its_words_an_icon_or_both[]
+    tree = row[[button['w', 'Refresh'], button['i', 'Refresh', icon = 'refresh', shows = 'icon'], button['b', 'Refresh', icon = 'refresh', shows = 'both'], lit[button['l', 'Start', icon = 'play', shows = 'icon']]]]
+    shown = show[_still[], tree]
+    w = shown.boxes['w']
+    i = shown.boxes['i']
+    b = shown.boxes['b']
+    i[3] eq w[3]
+    i[2] eq i[3]
+    b[3] eq w[3]
+    b[2] eq w[2] + _icon_w[] + _icon_gap[]
+    shown.boxes['l'][2] eq w[3]
+    shows_of[tree.kids[0]] eq 'text'
+    shows_of[tree.kids[1]] eq 'icon'
+    shows_of[tree.kids[2]] eq 'both'
+    _opt[tree.kids[1], 'tip', ''] eq 'Refresh'
+    _opt[tree.kids[2], 'tip', ''] eq ''
+    --- (no icon named: its words alone, as a button of words)
+    shows_of[button['n', 'N', shows = 'icon']] eq 'text'
+    --- (pressed by the pointer or by its keys, the icon alone tells its words)
+    pressed = show[_frame_of[_press_at[i[0] + 5.0, i[1] + 5.0], '[]'], tree]
+    _told[pressed, 'i', 'press'] eq true
+    _told_words[pressed, 'i', 'Refresh'] eq true
+    _told_words[show[_frame_of[_key_typed['Enter', false], '[]'], tree], 'i', 'Refresh'] eq true
+    _told_words[show[_frame_of[_press_at[b[0] + 5.0, b[1] + 5.0], '[]'], tree], 'b', 'Refresh'] eq true
+    --- (its words shown as its tip once the pointer has rested on it)
+    over = _pointer_at[i[0] + 5.0, i[1] + 5.0]
+    show[_frame_at[1000.0, '[]', over], tree]
+    'tip:i' in show[_frame_at[1800.0, '[]', over], tree].boxes
+    --- (drawn: the icon of the second, the third and the fourth, none of
+    --- the first; a test's canvas holds no glyphs, so its words are drawn
+    --- only where a page has its font: the drawn page's sweep reads them)
+    c = lory.audited[_still[], true]
+    parts = _drawn_parts[show[c, tree].canvas]
+    assert[parts eq ['i:refresh', 'i:refresh', 'i:play'], join[parts, ' ']]
+
+--- the boxes drawn in a colour, of what was written down (`audited`)
+fn _boxes_in[c, color]
+    out = slice[[''], 0, 0]
+    for one in lory.audits[c]
+        j = json[one]
+        if j.ok
+            if '`j[0]`' eq 'b' and '`j[10]` `j[11]` `j[12]`' eq '`color.r` `color.g` `color.b`'
+                out = push[out, one]
+    out
+
+--- a danger button is filled with the look's danger tone, of the size of
+--- any other button of its words; a button of no tone never is
+test a_danger_button_is_drawn_in_the_looks_danger_tone[]
+    tree = row[[button['p', 'Sell all'], danger[button['d', 'Sell all']]]]
+    _num[tree.kids[1], 'look', 0.0] eq 3.0
+    shown = show[lory.audited[_still[], true], tree]
+    shown.boxes['d'][2] eq shown.boxes['p'][2]
+    shown.boxes['d'][3] eq shown.boxes['p'][3]
+    len[_boxes_in[shown.canvas, dark[].danger]] eq 1
+    plain = show[lory.audited[_still[], true], row[[button['p', 'Sell all'], quiet[button['q', 'Reload']], lit[button['l', 'On']]]]]
+    len[_boxes_in[plain.canvas, dark[].danger]] eq 0
+
+--- a still frame whose page made the font's atlas and, `mono`, the
+--- monospace one: `i` and a space 10 and 29 pixels across at 48
+fn _lettered_frame[mono]
+    glyphs = '[{"char": "i", "x": 0, "y": 0, "width": 20, "height": 62, "advance": 10}, {"char": " ", "x": 20, "y": 0, "width": 14, "height": 62, "advance": 10}]'
+    said = '{"what": "atlas", "id": 7, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": `glyphs`}'
+    if mono
+        wide = '[{"char": "i", "x": 0, "y": 0, "width": 34, "height": 62, "advance": 29}, {"char": " ", "x": 34, "y": 0, "width": 14, "height": 62, "advance": 29}]'
+        said = '`said`, {"what": "atlas", "id": 90, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": `wide`}'
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [`said`]}']]
+
+--- how many glyphs' vertices were laid from the monospace atlas
+fn _mono_laid[c]
+    n = 0
+    i = 0
+    while i lt len[c.verts]
+        if c.verts[i + 8] eq 3.0 and c.verts[i + 10] eq 1.0
+            n = n + 1
+        i = i + 16
+    n
+
+--- words in the monospace face are measured and laid from its atlas (a
+--- line that fits keeps its leading spaces); until the page has made it,
+--- they are the font's
+test words_in_the_monospace_face_are_its_own[]
+    c = _lettered_frame[true]
+    mono = show[c, row[[text['ii', 48.0, face = 'mono'], button['b', 'B']]]]
+    mono.boxes['b'][0] eq 24.0 + 58.0 + _gap[]
+    _mono_laid[mono.canvas] eq 12
+    plain = show[c, row[[text['ii', 48.0], button['b', 'B']]]]
+    plain.boxes['b'][0] eq 24.0 + 20.0 + _gap[]
+    _mono_laid[plain.canvas] eq 0
+    indented = show[c, row[[text['  ii', 48.0, face = 'mono'], button['b', 'B']]]]
+    indented.boxes['b'][0] eq 24.0 + 4.0 * 29.0 + _gap[]
+    early = show[_lettered_frame[false], row[[text['ii', 48.0, face = 'mono'], button['b', 'B']]]]
+    early.boxes['b'][0] eq 24.0 + 20.0 + _gap[]
+    _mono_laid[early.canvas] eq 0
+    early.canvas.held.mono

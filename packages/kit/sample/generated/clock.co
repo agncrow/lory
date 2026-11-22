@@ -1,0 +1,219 @@
+--- GENERATED from the design by Build (lory/packages/design/generate.co).
+--- Never edited: Build writes it again.
+--- Page clock, "Clock".
+--- Its flows: count-up, day-totals, sum-up-things.
+use web, ui, frame, magpie
+use myna.workbench
+use myna.workspace
+use myna.design
+use design.rows as table_rows
+use kit.views
+use kit.cells
+
+--- ---- what the flows take: each input, bound to its control ----
+
+clock_on = false
+
+--- ---- each timer's clock: when it last started, its runs before then ----
+
+count_up_from = 0.0
+count_up_held = 0
+
+--- ---- flow count-up: The ticks count up while Counting is on, at most five ----
+
+--- asks counted-things: a query over things, the latest of each key
+fn counted_things_asked[]
+    f = table_rows.asked_rows[workspace.at['things'], ['id', 'name', 'day', 'count'], ['whole', 'text', 'text', 'whole']]
+    if not f.ok
+        return f
+    f = table_rows.live[f]
+    f = sort[f, 'id', desc = true]
+    return frame.select[f, ['name', 'count']]
+
+derive counted_things
+    timer_count_up = count_up_runs
+    return counted_things_asked[]
+
+--- (on a timer: every second while Counting is on, at most 5 runs. Crow has
+--- no timer of its own: the server's refresh tick renders the page, and the
+--- runs are counted from the clock, so a run that takes longer than its
+--- interval stacks nothing: the next is counted when it ends)
+fn count_up_counted[held, began, t]
+    counted = held + int[floor[(t - began) / 1.0]]
+    if counted gt 5
+        return 5
+    return counted
+
+--- the runs of count-up so far
+derive count_up_runs
+    if not clock_on
+        return count_up_held
+    return count_up_counted[count_up_held, count_up_from, float[now[]]]
+
+--- ticks: one value, to the page (flow count-up, action tick): 0, and 1
+--- more each run
+derive ticks
+    return 0 + count_up_runs * 1
+
+--- shows clock-ticks: ticks, one value
+view _clock_ticks[v]
+    return views.stat['clock-ticks', 'Ticks', '`v`']
+
+--- shows clock-things: counted-things as the design names and formats its columns
+fn clock_things_shown[f]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _clock_things[]
+    asked = counted_things
+    if not asked.ok
+        return views.refused['counted-things could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['Nothing to show yet']
+    return table[clock_things_shown[asked], page = 50]
+
+--- ---- flow day-totals: The day's totals, newest first ----
+
+--- asks totals: a query over thing_totals, the latest of each key
+fn totals_asked[]
+    if not exists[workspace.at['thing_totals']]
+        return frame.new[]
+    f = table_rows.asked_rows[workspace.at['thing_totals'], ['day', 'things', 'total'], ['text', 'whole', 'whole']]
+    if not f.ok
+        return f
+    f = table_rows.live[f]
+    f = sort[f, 'day', desc = true]
+    f = head[f, 10]
+    return frame.select[f, ['day', 'things', 'total']]
+
+derive totals
+    asked_at = now[]
+    ran_sum_up_things = table_rows.ran[workspace.at['_schedule_runs'], 'sum-up-things']
+    return totals_asked[]
+
+--- shows clock-totals: totals as the design names and formats its columns
+fn clock_totals_shown[f]
+    c_things = []
+    c_total = []
+    i = 0
+    while i lt len[f]
+        c_things = push[c_things, cells.whole[f.things[i]]]
+        c_total = push[c_total, cells.whole[f.total[i]]]
+        i = i + 1
+    g = f
+    g.things = c_things
+    g.total = c_total
+    g = rename[g, 'day', 'Day']
+    g = rename[g, 'things', 'Things']
+    g = rename[g, 'total', 'Total']
+    return g
+
+view _clock_totals[]
+    asked = totals
+    if not asked.ok
+        return views.refused['totals could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['No totals yet']
+    return table[clock_totals_shown[asked], page = 50]
+
+--- ---- flow sum-up-things: The things are summed up each market day ----
+
+--- (on a schedule, each market day at 16:05, America/New_York: it runs on
+--- the server with no page open, as scheduled/sum_up_things.co; nothing of
+--- it is on the page)
+
+--- Counting turned: on, its timers run from now; off, their runs are kept
+fn clock_on_turned[]
+    if clock_on
+        count_up_from = float[now[]]
+    else
+        count_up_held = count_up_counted[count_up_held, count_up_from, float[now[]]]
+
+--- ---- the page's groups ----
+
+view _clock_timer[]
+    r_ticks = ticks
+    return views.card['clock-timer', 'Every second', row[
+        toggle['Counting', clock_on, id = 'clock-on', class = 'ctl', change = clock_on_turned],
+        _clock_ticks[r_ticks],
+        gap = 's', align = 'end', wrap = true]]
+
+view _clock_counted[]
+    return views.card['clock-counted', 'Things counted', div[_clock_things[], id = 'clock-things']]
+
+view _clock_day[]
+    return views.card['clock-day', 'Day totals', div[_clock_totals[], id = 'clock-totals']]
+
+--- ---- the page ----
+
+view _body[]
+    return stack[
+        _clock_timer[],
+        _clock_counted[],
+        _clock_day[],
+        gap = 'm']
+
+view render[]
+    return workbench.screen['Clock', 'Clock', stack[], _body[]]
+
+--- ---- tests: the page held to its design on four device types, and
+--- each flow's steps run on the design's sample rows ----
+
+--- the design's sample rows, written to a test's own data folder
+fn samples_seeded[]
+    w_prices = magpie.batch[workspace.at['prices'], frame.new[shop = ['Market', 'Market', 'Market', 'Corner', 'Corner', 'Corner', 'Corner'], name = ['Lantern', 'Compass', 'Kettle', 'Lantern', 'Compass', 'Kettle', 'Rope'], price = [12.5, 30.0, 18.0, 14.0, 28.5, 16.0, 4.25]], by = ['shop', 'name']]
+    w_stock = magpie.batch[workspace.at['stock'], frame.new[name = ['Kettle', 'Lantern'], shop = ['Market', 'Market'], count = [4, 2], price = [18.0, 12.5]], by = ['name']]
+    w_thing_totals = magpie.batch[workspace.at['thing_totals'], frame.new[day = ['2026-11-05', '2026-11-06'], things = [2, 4], total = [4, 11]], by = ['day']]
+    w_things = magpie.batch[workspace.at['things'], frame.new[id = [1, 2, 3, 4], name = ['Lantern', 'Compass', 'Kettle', 'Rope'], day = ['2026-11-05', '2026-11-05', '2026-11-06', '2026-11-06'], count = [3, 1, 2, 5]], by = ['id']]
+    return 4
+
+test the_page_is_its_design_on_every_display[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    spec = 'design/pages/clock.yaml'
+    a = app[render, wide = true]
+    m = app[render, width = 390, wide = true]
+    desk = html[a]
+    phone = html[m]
+    found = concat[design.faults[spec, desk, 'web', ''], design.faults[spec, phone, 'mobile', ''], design.faults[spec, desk, 'vr', ''], design.faults[spec, desk, 'ar', '']]
+    assert[len[found] eq 0, join[found, '\n']]
+
+test flow_count_up_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    began = float[now[]]
+    waited = 0.0
+    was_ticks = '`a.ticks`'
+    change[a, 'clock_on', true]
+    waited = waited + 3.0
+    change[a, 'now', moment[began + waited]]
+    assert['`a.ticks`' ne was_ticks, 'clock-ticks changes']
+    was_ticks = '`a.ticks`'
+    waited = waited + 4.0
+    change[a, 'now', moment[began + waited]]
+    assert['`a.ticks`' ne was_ticks, 'clock-ticks changes']
+    was_ticks = '`a.ticks`'
+    waited = waited + 3.0
+    change[a, 'now', moment[began + waited]]
+    assert['`a.ticks`' eq was_ticks, 'clock-ticks stays as it was']
+
+test flow_day_totals_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    assert['id="clock-totals"' in html[a], 'clock-totals is shown']

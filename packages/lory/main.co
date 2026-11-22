@@ -27,7 +27,10 @@ use math
 --- (`audit`: while it is set, each text and box drawn is written down in
 --- `audits`, where it stands and what it is clipped to — what a sweep of a
 --- page checks its layout by: `audited`)
-struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits]
+--- (`mono`: whether words were asked in the monospace face, whose atlas
+--- is then made too, of the same characters, and held as the font's is:
+--- `masked`, `mglyphs`, `msize` …)
+struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits, mono, masked, mglyphs, msize, mascent, mdescent, mpad, mspread, maw, mah]
 
 --- one frame being drawn: its size and views, its input, the vertices so
 --- far (FLOATS numbers each), the colour it clears to, the texts it drew
@@ -99,6 +102,14 @@ fn _atlas_unit_id[]
 fn _image_unit_id[]
     9
 
+--- (the monospace face's atlas and its unit: past the scene's uniforms,
+--- before its buffers)
+fn _mono_atlas_id[]
+    90
+
+fn _mono_unit_id[]
+    91
+
 --- (a folded page's panels and their width: past the scene's objects)
 fn _fold_id[]
     50
@@ -112,6 +123,14 @@ fn _pane_id[]
 
 fn _font[]
     'system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif'
+
+--- the monospace face: a page's code and figures (Crow's `font = 'mono'`)
+fn _mono_font[]
+    'ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace'
+
+--- the texture unit the monospace atlas is bound to (the scene's use 2 to 4)
+fn _mono_unit[]
+    5
 
 --- the atlas's size in pixels: drawn at any size, sharp
 fn _atlas_px[]
@@ -127,7 +146,7 @@ fn _first_chars[]
     ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz{|}~·•–—…°×÷±≤≥←→↑↓✓✕▲▼€£¥‘’“”‹›«»●○◀▶◆■□★☆⏎⇧⌫'
 
 fn _fresh[]
-    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, [], false, slice[[''], 0, 0]]
+    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, [], false, slice[[''], 0, 0], false, false, map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
 
 --- ---- colours ----
 
@@ -187,6 +206,20 @@ fn _take_atlas[held, said]
     held.spread = 0.0 + said.spread
     held.aw = 0.0 + said.width
     held.ah = 0.0 + said.height
+    held
+
+--- the monospace atlas the page made, held beside the font's
+fn _take_mono_atlas[held, said]
+    held.mglyphs = map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]]
+    for g in said.glyphs
+        held.mglyphs[g.char] = [0.0 + g.x, 0.0 + g.y, 0.0 + g.width, 0.0 + g.height, 0.0 + g.advance]
+    held.msize = 0.0 + said.size
+    held.mascent = 0.0 + said.ascent
+    held.mdescent = 0.0 + said.descent
+    held.mpad = 0.0 + said.pad
+    held.mspread = 0.0 + said.spread
+    held.maw = 0.0 + said.width
+    held.mah = 0.0 + said.height
     held
 
 --- a flag the page may leave out (JSON's null where it does)
@@ -275,6 +308,8 @@ fn _begun[frame, r]
         if s.what eq 'atlas'
             if s.id eq _atlas_id[]
                 held = _take_atlas[held, s]
+            if s.id eq _mono_atlas_id[]
+                held = _take_mono_atlas[held, s]
     c = Canvas[frame, 0.0 + frame.width, 0.0 + frame.height, 0.0 + frame.ratio, 0.0 + frame.t, frame.xr eq true, [], Color[0.0, 0.0, 0.0, 1.0], '', held, 1.6, _unclipped[], [0], [0], [], [], -1.0, -1.0, false, false, frame.said, [], identity[], [0.0, 0.0, 0.0], 0.0, identity[], [0.0, 0.0, 0.0, 0.0], [], r, [0.0, 0.0, 0.0], 'opaque']
     --- (a page from before 2026-11-14 says nothing of it: its drawing hid
     --- what was behind)
@@ -634,6 +669,14 @@ fn audited[c, on]
 fn audits[c]
     c.held.audits
 
+--- a part drawn written down while `audited` is on, of a `kind` the
+--- drawing names (`i` an icon, its name its words): what a sweep reads
+--- besides the texts and boxes
+fn noted[c, kind, x, y, w, h, words, color]
+    if not c.held.audit
+        return c
+    _noted[c, kind, x, y, w, h, words, color]
+
 fn _noted[c, kind, x, y, w, h, words, color]
     k = c.clip
     said = encode[words]
@@ -841,9 +884,27 @@ fn _glyph[held, ch]
         return held.glyphs[ch]
     held.glyphs['?']
 
---- how wide the text is at `size` pixels
+fn _mono_glyph[held, ch]
+    if ch in held.mglyphs
+        return held.mglyphs[ch]
+    held.mglyphs['?']
+
+--- whether words in `face` are drawn from the monospace atlas: asked in
+--- it, and it has come (until it has, they are the font's)
+fn _in_mono[held, face]
+    face eq 'mono' and held.msize gt 0.0
+
+--- how wide the text is at `size` pixels, in `face` (`mono`: the
+--- monospace face; '' the font)
 --- (the atlas read where it is held: a copy of it is its every glyph)
-fn measure[c, words, size]
+fn measure[c, words, size, face = '']
+    if _in_mono[c.held, face]
+        scale = size / c.held.msize
+        w = 0.0
+        for ch in split[words, '']
+            g = _mono_glyph[c.held, ch]
+            w = w + g[4] * scale
+        return w
     if c.held.size eq 0.0
         return len[words] * size * 0.55
     scale = size / c.held.size
@@ -854,7 +915,9 @@ fn measure[c, words, size]
     w
 
 --- the height of a line of text at `size` pixels
-fn line_height[c, size]
+fn line_height[c, size, face = '']
+    if _in_mono[c.held, face]
+        return (c.held.mascent + c.held.mdescent) * size / c.held.msize
     if c.held.size eq 0.0
         return size * 1.25
     (c.held.ascent + c.held.descent) * size / c.held.size
@@ -869,11 +932,20 @@ fn _lacking[held, words]
                     out = push[out, ch]
     join[out, '']
 
---- the text drawn with its line's top left at (x, y), `size` pixels high
-fn text[c, x, y, words, size, color]
+--- the text drawn with its line's top left at (x, y), `size` pixels high,
+--- in `face` (`mono`: the monospace face, its atlas asked of the page the
+--- first time; the font's until it has come)
+fn text[c, x, y, words, size, color, face = '']
     lacking = _lacking[c.held, words]
     if lacking ne ''
         c.missing = '`c.missing``lacking`'
+    if face eq 'mono'
+        if not c.held.mono
+            held = c.held
+            held.mono = true
+            c.held = held
+        if c.held.msize gt 0.0
+            return _mono_text[c, x, y, words, size, color]
     if c.held.size eq 0.0
         return c
     --- (the atlas read where it is held, not copied: a copy is its every
@@ -903,17 +975,43 @@ fn text[c, x, y, words, size, color]
         c = _noted[c, 't', x, y, pen - x, size, words, color]
     c
 
+--- the text laid from the monospace atlas: as `text` lays it from the
+--- font's, each glyph's vertices saying which (their third mode number)
+fn _mono_text[c, x, y, words, size, color]
+    scale = size / c.held.msize
+    pad = c.held.mpad
+    aw = c.held.maw
+    ah = c.held.mah
+    soft = 1.0 / (2.0 * c.held.mspread * scale)
+    top = y - pad * scale
+    pen = x
+    vs = c.verts
+    for ch in split[words, '']
+        g = _mono_glyph[c.held, ch]
+        if ch ne ' '
+            x0 = pen - pad * scale
+            u0 = g[0] / aw
+            v0 = g[1] / ah
+            u1 = (g[0] + g[2]) / aw
+            v1 = (g[1] + g[3]) / ah
+            vs = _quad[vs, x0, top, x0 + g[2] * scale, top + g[3] * scale, u0, v0, u1, v1, color, 3.0, soft, 1.0, 0.0, c.clip]
+        pen = pen + g[4] * scale
+    c.verts = vs
+    if c.held.audit
+        c = _noted[c, 't', x, y, pen - x, size, words, color]
+    c
+
 --- the text drawn with its line centred on (x, y)
 --- (measured first: the canvas then given whole to `text`, not copied)
-fn text_centered[c, x, y, words, size, color]
-    wide = measure[c, words, size]
-    tall = line_height[c, size]
-    text[c, x - wide / 2.0, y - tall / 2.0, words, size, color]
+fn text_centered[c, x, y, words, size, color, face = '']
+    wide = measure[c, words, size, face = face]
+    tall = line_height[c, size, face = face]
+    text[c, x - wide / 2.0, y - tall / 2.0, words, size, color, face = face]
 
 --- the text drawn with its line's top right at (x, y)
-fn text_right[c, x, y, words, size, color]
-    wide = measure[c, words, size]
-    text[c, x - wide, y, words, size, color]
+fn text_right[c, x, y, words, size, color, face = '']
+    wide = measure[c, words, size, face = face]
+    text[c, x - wide, y, words, size, color, face = face]
 
 --- ---- words laid once ----
 
@@ -932,7 +1030,7 @@ struct LaidFrom [whole]
 --- what the letters are drawn from now: the atlas's characters and its
 --- size (words laid from an older atlas are laid again)
 fn lettering[c]
-    '`len[c.held.chars]`|`c.held.aw`|`c.held.ah`'
+    '`len[c.held.chars]`|`c.held.aw`|`c.held.ah`|`c.held.maw`|`c.held.mah`'
 
 --- the kept vertices of the words of that name, where they were laid from
 --- the same words (`whole`); none where they must be laid
@@ -1160,6 +1258,7 @@ in vec2 v_at;
 flat in int v_k;
 uniform sampler2D atlas;
 uniform sampler2D image;
+uniform sampler2D mono;
 uniform vec4 pane[8];
 uniform vec2 folded;
 out vec4 out_color;
@@ -1185,7 +1284,7 @@ void main() {
   } else if (mode > 1.5 && mode < 2.5) {
     a = clamp(v_mode.y - abs(v_uv.x) + 0.5, 0.0, 1.0);
   } else if (mode > 2.5 && mode < 3.5) {
-    float d = texture(atlas, v_uv).r;
+    float d = v_mode.z > 0.5 ? texture(mono, v_uv).r : texture(atlas, v_uv).r;
     a = clamp((d - 0.5) / v_mode.y + 0.5, 0.0, 1.0);
   } else if (mode > 3.5 && mode < 4.5) {
     float line = fract(mode) * 128.0;
@@ -1205,7 +1304,7 @@ fn _setup[calls]
     vs = shaders[0]
     fs = shaders[1]
     stride = str[floats[] * 4]
-    more = [[_id[_vertex_shader_id[]], 'createShader', 'VERTEX_SHADER'], ['shaderSource', _id[_vertex_shader_id[]], '=`vs`'], ['compileShader', _id[_vertex_shader_id[]]], [_id[_fragment_shader_id[]], 'createShader', 'FRAGMENT_SHADER'], ['shaderSource', _id[_fragment_shader_id[]], '=`fs`'], ['compileShader', _id[_fragment_shader_id[]]], [_id[_program_id[]], 'createProgram'], ['attachShader', _id[_program_id[]], _id[_vertex_shader_id[]]], ['attachShader', _id[_program_id[]], _id[_fragment_shader_id[]]], ['linkProgram', _id[_program_id[]]], [_id[_matrix_id[]], 'getUniformLocation', _id[_program_id[]], '=matrix'], [_id[_atlas_unit_id[]], 'getUniformLocation', _id[_program_id[]], '=atlas'], [_id[_image_unit_id[]], 'getUniformLocation', _id[_program_id[]], '=image'], [_id[_fold_id[]], 'getUniformLocation', _id[_program_id[]], '=fold'], [_id[_folded_id[]], 'getUniformLocation', _id[_program_id[]], '=folded'], [_id[_pane_id[]], 'getUniformLocation', _id[_program_id[]], '=pane'], [_id[_array_id[]], 'createVertexArray'], ['bindVertexArray', _id[_array_id[]]], [_id[_buffer_id[]], 'createBuffer'], ['bindBuffer', 'ARRAY_BUFFER', _id[_buffer_id[]]], ['enableVertexAttribArray', '0'], ['vertexAttribPointer', '0', '2', 'FLOAT', 'false', stride, '0'], ['enableVertexAttribArray', '1'], ['vertexAttribPointer', '1', '2', 'FLOAT', 'false', stride, '8'], ['enableVertexAttribArray', '2'], ['vertexAttribPointer', '2', '4', 'FLOAT', 'false', stride, '16'], ['enableVertexAttribArray', '3'], ['vertexAttribPointer', '3', '4', 'FLOAT', 'false', stride, '32'], ['enableVertexAttribArray', '4'], ['vertexAttribPointer', '4', '4', 'FLOAT', 'false', stride, '48'], ['bindVertexArray', 'null']]
+    more = [[_id[_vertex_shader_id[]], 'createShader', 'VERTEX_SHADER'], ['shaderSource', _id[_vertex_shader_id[]], '=`vs`'], ['compileShader', _id[_vertex_shader_id[]]], [_id[_fragment_shader_id[]], 'createShader', 'FRAGMENT_SHADER'], ['shaderSource', _id[_fragment_shader_id[]], '=`fs`'], ['compileShader', _id[_fragment_shader_id[]]], [_id[_program_id[]], 'createProgram'], ['attachShader', _id[_program_id[]], _id[_vertex_shader_id[]]], ['attachShader', _id[_program_id[]], _id[_fragment_shader_id[]]], ['linkProgram', _id[_program_id[]]], [_id[_matrix_id[]], 'getUniformLocation', _id[_program_id[]], '=matrix'], [_id[_atlas_unit_id[]], 'getUniformLocation', _id[_program_id[]], '=atlas'], [_id[_image_unit_id[]], 'getUniformLocation', _id[_program_id[]], '=image'], [_id[_mono_unit_id[]], 'getUniformLocation', _id[_program_id[]], '=mono'], [_id[_fold_id[]], 'getUniformLocation', _id[_program_id[]], '=fold'], [_id[_folded_id[]], 'getUniformLocation', _id[_program_id[]], '=folded'], [_id[_pane_id[]], 'getUniformLocation', _id[_program_id[]], '=pane'], [_id[_array_id[]], 'createVertexArray'], ['bindVertexArray', _id[_array_id[]]], [_id[_buffer_id[]], 'createBuffer'], ['bindBuffer', 'ARRAY_BUFFER', _id[_buffer_id[]]], ['enableVertexAttribArray', '0'], ['vertexAttribPointer', '0', '2', 'FLOAT', 'false', stride, '0'], ['enableVertexAttribArray', '1'], ['vertexAttribPointer', '1', '2', 'FLOAT', 'false', stride, '8'], ['enableVertexAttribArray', '2'], ['vertexAttribPointer', '2', '4', 'FLOAT', 'false', stride, '16'], ['enableVertexAttribArray', '3'], ['vertexAttribPointer', '3', '4', 'FLOAT', 'false', stride, '32'], ['enableVertexAttribArray', '4'], ['vertexAttribPointer', '4', '4', 'FLOAT', 'false', stride, '48'], ['bindVertexArray', 'null']]
     for m in more
         calls = push[calls, m]
     calls
@@ -1376,11 +1475,19 @@ fn _made[c]
     if c.missing ne ''
         held.chars = '`held.chars``c.missing`'
         held.asked = false
+        held.masked = false
     if not held.asked
         font = _font[]
         chars = held.chars
         calls = push[calls, [_id[_atlas_id[]], '@atlas', '=`font`', '=`chars`', str[_atlas_px[]]]]
         held.asked = true
+    --- (the monospace atlas once words were asked in it, of the same
+    --- characters, made again when they are)
+    if held.mono and not held.masked
+        mfont = _mono_font[]
+        mchars = held.chars
+        calls = push[calls, [_id[_mono_atlas_id[]], '@atlas', '=`mfont`', '=`mchars`', str[_atlas_px[]]]]
+        held.masked = true
     for a in c.asks
         calls = push[calls, a]
     --- (in a headset, where the ray meets the panel is shown)
@@ -1414,6 +1521,11 @@ fn _made[c]
         calls = push[calls, ['bindTexture', 'TEXTURE_2D', _id[_atlas_id[]]]]
     calls = push[calls, ['uniform1i', _id[_atlas_unit_id[]], '0']]
     calls = push[calls, ['uniform1i', _id[_image_unit_id[]], '1']]
+    if held.msize gt 0.0
+        calls = push[calls, ['activeTexture', 'TEXTURE`_mono_unit[]`']]
+        calls = push[calls, ['bindTexture', 'TEXTURE_2D', _id[_mono_atlas_id[]]]]
+        calls = push[calls, ['activeTexture', 'TEXTURE0']]
+        calls = push[calls, ['uniform1i', _id[_mono_unit_id[]], str[_mono_unit[]]]]
     --- (a room's page is folded onto its panels by the shader)
     r = c.room
     if r.cols gt 0
@@ -1544,3 +1656,75 @@ test words_laid_are_kept_and_put_back[]
     next_frame.verts eq c.verts
     lacked = keep_words[c, 'short', 'from these', 0, 'a letter missing before']
     len[kept_words['short', 'from these']] eq 0
+
+--- a frame whose page says it made the atlases `said` (a JSON list)
+fn _a_frame_said[said]
+    begin[json['{"t": 0, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": `said`}']]
+
+--- an atlas as the page says it made one: its `i` advancing `advance`
+fn _an_atlas[id, advance]
+    '{"what": "atlas", "id": `id`, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": [{"char": "i", "x": 0, "y": 0, "width": 20, "height": 62, "advance": `advance`}, {"char": "m", "x": 20, "y": 0, "width": 40, "height": 62, "advance": 40}]}'
+
+--- the calls of a frame that name an object (`#90`) with a call's name
+fn _calls_of[calls, id, name]
+    n = 0
+    for call in calls
+        if len[call] gt 1
+            if call[0] eq id and call[1] eq name
+                n = n + 1
+            else if call[0] eq name and id in call
+                n = n + 1
+    n
+
+--- words in the monospace face are measured by its atlas's advances and
+--- laid from it, each glyph's vertices saying so, the atlas bound to its
+--- own unit; the font's words are as they were
+test words_in_the_monospace_face_are_measured_and_laid_from_its_atlas[]
+    font = _an_atlas[7, 10]
+    mono = _an_atlas[90, 29]
+    c = _a_frame_said['[`font`, `mono`]']
+    measure[c, 'ii', 48.0] eq 20.0
+    measure[c, 'ii', 48.0, face = 'mono'] eq 58.0
+    measure[c, 'ii', 24.0, face = 'mono'] eq 29.0
+    line_height[c, 48.0, face = 'mono'] eq 48.0
+    plain = text[c, 0.0, 0.0, 'i', 48.0, white[]]
+    len[plain.verts] gt 0
+    plain.verts[8] eq 3.0
+    plain.verts[10] eq 0.0
+    laid = text[c, 0.0, 0.0, 'i', 48.0, white[], face = 'mono']
+    len[laid.verts] eq len[plain.verts]
+    laid.verts[8] eq 3.0
+    laid.verts[10] eq 1.0
+    laid.held.mono
+    calls = batch[laid]
+    _calls_of[calls, '#90', 'bindTexture'] eq 1
+    _calls_of[calls, '#91', 'uniform1i'] eq 1
+    ['activeTexture', 'TEXTURE5'] in calls
+    --- (the atlas made, it is not asked again)
+    _calls_of[calls, '#90', '@atlas'] eq 1
+    _calls_of[batch[plain], '#90', 'bindTexture'] eq 1
+    right = text_right[c, 100.0, 0.0, 'ii', 48.0, white[], face = 'mono']
+    right.verts[0] eq 100.0 - 58.0 - 7.0
+
+--- until the page has made the monospace atlas, words asked in it are
+--- the font's, measured and laid so, and the frame asks the page for it,
+--- of the characters the font's holds; a frame of no such words asks none
+test words_in_the_monospace_face_are_the_fonts_until_its_atlas_comes[]
+    font = _an_atlas[7, 10]
+    c = _a_frame_said['[`font`]']
+    measure[c, 'ii', 48.0, face = 'mono'] eq measure[c, 'ii', 48.0]
+    line_height[c, 48.0, face = 'mono'] eq line_height[c, 48.0]
+    laid = text[c, 0.0, 0.0, 'i', 48.0, white[], face = 'mono']
+    len[laid.verts] gt 0
+    laid.verts[10] eq 0.0
+    laid.held.mono
+    calls = batch[laid]
+    _calls_of[calls, '#90', '@atlas'] eq 1
+    _calls_of[calls, '#90', 'bindTexture'] eq 0
+    asked = slice[[''], 0, 0]
+    for call in calls
+        if call[0] eq '#90'
+            asked = call
+    asked[2] eq '=`_mono_font[]`'
+    asked[3] eq '=`laid.held.chars`'
+    _calls_of[batch[text[c, 0.0, 0.0, 'i', 48.0, white[]]], '#90', '@atlas'] eq 0

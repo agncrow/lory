@@ -1,8 +1,12 @@
 """A running app held against its design, page by page, on every display.
 
 The design is the folders Lory Studio's Design page opens (app.yaml,
-pages/ID.yaml: `studio/README.md`), read by the Studio's own reader
-(`web/spec.js`), so this program and the Design page agree on what a design
+pages/ID.yaml: `studio/README.md`). A definition in the new form (flows/
+with `flow:`, or data.yaml) is read through the design package's one reader
+(`describe.co`, run with --crow from --tools), as play.py and the designer
+read it, and held to the faults its checker finds; a design of the older
+form (workflows/) is read by the Studio's own reader (`web/spec.js`), as
+before. So this program, the designer and Build agree on what a design
 says. The app is the one served at `--at`. Each page is opened as a browser
 shows it (web), as a phone shows it (mobile: 375 wide, a touch pointer), and
 as Lory's drawn page draws it in the Studio's made-up headset (vr, ar:
@@ -19,6 +23,12 @@ For every element of the design, on every display it is on, it checks:
              the headset, a field with its calendar), a select a select, a
              table a table, a chart a chart, and so on
   label      its words hold the design's label
+  look       the look the design picks (`look: { shows: icon, icon: play }`
+             on a button): for an icon alone, an icon drawn in it, no words
+             shown, and its name (its `title` or `aria-label`; in the
+             headset, the name its target is pressed by) holding the label,
+             and on a phone a square of 44 px at least; for an icon and
+             words, both drawn; and the icon the design names
   group      it stands in the group the design puts it in (the group's card
              carries the group's id)
   order      it comes after the element the design lists before it
@@ -30,18 +40,29 @@ For every element of the design, on every display it is on, it checks:
 and of the frame: its own elements, the navigation's groups and entries in
 the design's order, the page's title; and that VR and AR draw the same.
 
-    python3 -I studio/conform.py ../myna/spec ../finchdash/spec --at http://127.0.0.1:3940
+    python3 -I studio/conform.py ../myna/design ../finchdash/design --at http://127.0.0.1:3940
     … --page simulation            one page (its id); may be given again
     … --surface web,vr             only these displays
     … --json report.json           the whole report
     … --list                       every fault, not the first few of each page
+    … --readers r.json --as member held as a scratch workspace's made-up member
+    … --tools ../packages/design --crow crow   the design package and the crow describe runs with
 
-It presses nothing but a page's own tabs. It exits 1 where a fault is found.
+A page whose route varies (`/runs/:run`) is reached as a reader reaches
+it: by the first link to it in the element its `from` names, or, where it
+says `reach: { pick: TABLE, rows: [1, 2], press: BUTTON }`, by those rows
+of that table of another page picked and that button pressed (with no
+`press`, the row's own link to it pressed), on each display.
+
+It presses nothing but a page's own tabs, the rows and button a `reach`
+names (and, with --readers, the sign-in form's button once, first). It
+exits 1 where a fault is found.
 """
 import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -58,14 +79,18 @@ PRESSED = ('button', 'select', 'checkbox', 'slider', 'textfield', 'number', 'dat
 # the design, as the Studio's reader reads it: {apps: [{id, name, type, host, group, shell, pages}]}
 READ = r"""((folders) => {
   const S = LorySpec, model = S.build(folders), bad = S.check(model);
-  const el = (e, tab) => ({id: e.id, type: e.type, label: e.label || '', group: e.group || '', on: S.on_of(e), place: e.place || '', tab: tab || '', caption: e.caption !== false, free: e.order === 'free'});
+  const look = (e) => (e.look && typeof e.look === 'object' && !Array.isArray(e.look) ? e.look : {});
+  // (a button whose group is a toolbar of its page stands in the toolbar's group)
+  let bars = {};
+  const el = (e, tab) => ({id: e.id, type: e.type, label: e.label || '', group: bars[e.group] !== undefined ? bars[e.group] : (e.group || ''), on: S.on_of(e), place: e.place || '', tab: tab || '', caption: e.caption !== false, free: e.order === 'free',
+                           shows: look(e).shows || '', icon: look(e).icon || '', stands: look(e).stands || ''});
   return JSON.stringify({faults: bad, apps: model.apps.map((a) => ({
     id: a.id, name: a.name, type: a.type, host: (S.host_of(model, a) || {}).id || '',
     group: ((a.raw.application || {}).navigation || {}).group || a.name,
     status: (a.raw.application || {}).status || '',
     shell: S.shell_elements(a).filter((e) => e && e.id).map((e) => el(e)),
-    pages: a.pages.map((p) => ({
-      id: p.id, label: p.meta.label || '', route: p.meta.route || '/' + p.id, nav: p.meta.nav !== false, from: p.meta.from || '', on: S.on_of(p.meta), designed: !!p.body,
+    pages: a.pages.map((p) => (bars = Object.fromEntries(((p.body && p.body.elements) || []).filter((e) => e && e.type === 'toolbar').map((e) => [e.id, e.group || ''])), {
+      id: p.id, label: p.meta.label || '', route: p.meta.route || '/' + p.id, nav: p.meta.nav !== false, from: p.meta.from || '', reach: p.meta.reach || null, on: S.on_of(p.meta), designed: !!p.body,
       groups: S.page_groups(p).filter((g) => g && g.id).map((g) => ({id: g.id, label: g.label || ''})),
       tabs: ((p.body && p.body.tabs) || []).filter((t) => t && t.id).map((t) => ({id: t.id, label: t.label || '', on: S.on_of(t)})),
       elements: [...((p.body && p.body.elements) || []).filter((e) => e && e.id).map((e) => el(e)),
@@ -111,7 +136,7 @@ HTML = r"""((ids, groups) => {
             select: has('select'), button: has('button, a.button, summary, [role=button], a[href]'), table: has('table, [role=grid], [data-crow-widget], canvas'),
             chart: has('canvas, svg, [data-crow-widget]'), disabled: has('[disabled]')},
     };
-    // (how it looks, as the design's wireframe draws its kind: a field's label over its box, a figure
+    // (how it looks, as the kit draws its kind: a field's label over its box, a figure
     // boxed with its value large, a card's heading in the case it is written)
     const ctl = e.matches('input, select, textarea') ? e : e.querySelector('input:not([type=checkbox]):not([type=hidden]):not([type=radio]):not([type=range]), select, textarea');
     let lab = e.querySelector('label') || e.closest('label'), above = null;
@@ -125,6 +150,10 @@ HTML = r"""((ids, groups) => {
     for (const k of [e, ...e.querySelectorAll('*')]) if ([...k.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim())) { texts++; big = Math.max(big, parseFloat(getComputedStyle(k).fontSize) || 0); }
     const h3 = e.querySelector('h3');
     got[id].look = {above, texts, boxed: edged(e) || [...e.children].some(edged), big, upper: h3 ? getComputedStyle(h3).textTransform === 'uppercase' : null};
+    // (its icons, each its name (Crow's `svg.icon icon-<name>`), the words it shows, its name)
+    const icons = [...e.querySelectorAll('svg.icon')].filter((k) => k.getBoundingClientRect().width > 0).map((k) => ([...k.classList].find((c) => c.startsWith('icon-')) || 'icon-').slice(5));
+    const named = [e, ...e.querySelectorAll('[title], [aria-label]')].map((k) => [k.getAttribute('aria-label') || '', k.getAttribute('title') || ''].join(' ')).join(' ');
+    got[id].face = {icons, shown: (e.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200), name: named.replace(/\s+/g, ' ').trim().slice(0, 200)};
   }
   const t = document.querySelector('.pagetitle');
   return JSON.stringify({got, ids: all.filter((e) => e.id).map((e) => e.id), title: t ? t.innerText.trim() : null, wide: document.documentElement.scrollWidth, screen: innerWidth,
@@ -189,8 +218,173 @@ class Held(sweep.Swept):
     def where(self):
         return self.js("location.pathname + location.search")
 
+    def sign_in(self, url, who):
+        """A made-up reader signed in as a person signs in: the page at `url` opened on the web, its
+        sign-in form's user and password typed, its button clicked, then waited for until the app's
+        cookie stands (every page and display of this browser is then theirs). `who` is
+        {user, password} from a readers file (readers_of): a scratch workspace's, never a real one's."""
+        self.phone(False)
+        self.go(url)
+        till = time.time() + 20
+        while not self.js("!!document.querySelector('input[type=password]')"):
+            if time.time() > till:
+                raise studio.Refused('%s shows no sign-in form: the app asks for none (a workspace with no users)' % url)
+            time.sleep(0.2)
+        for want, value in (('text', who['user']), ('password', who['password'])):
+            at = json.loads(self.js(r"""((want) => {
+              const f = document.querySelector('input[type=password]').form || document;
+              const c = want === 'password' ? f.querySelector('input[type=password]') : f.querySelector('input:not([type=password]):not([type=hidden])');
+              c.focus(); c.select && c.select();
+              return JSON.stringify({ok: document.activeElement === c});
+            })(%s)""" % json.dumps(want)))
+            if not at['ok']:
+                raise studio.Refused('the sign-in form at %s has no %s field to type in' % (url, want))
+            self.tab.ask('Input.insertText', {'text': value})
+            time.sleep(0.1)
+        b = json.loads(self.js(r"""(() => {
+          const f = document.querySelector('input[type=password]').form;
+          const c = f && (f.querySelector('button[type=submit], button:not([type])') || f.querySelector('button'));
+          if (!c) return JSON.stringify({});
+          const r = c.getBoundingClientRect();
+          return JSON.stringify({x: r.left + r.width / 2, y: r.top + r.height / 2});
+        })()"""))
+        if 'x' not in b:
+            raise studio.Refused('the sign-in form at %s has no button to sign in with' % url)
+        for kind in ('mouseMoved', 'mousePressed', 'mouseReleased'):
+            self.tab.ask('Input.dispatchMouseEvent', {'type': kind, 'x': b['x'], 'y': b['y'], 'button': 'left', 'clickCount': 1})
+        till = time.time() + 20
+        while True:
+            cookies = self.tab.ask('Network.getAllCookies').get('cookies') or []
+            if any(c.get('name') == 'crow_reader' for c in cookies) and not self.js("!!document.querySelector('input[type=password]')"):
+                break
+            if time.time() > till:
+                said = self.js("(document.body.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 160)") or ''
+                raise studio.Refused('the made-up reader %s was not signed in at %s in 20 s (the page says: %s)' % (who['user'], url, said))
+            time.sleep(0.2)
 
-def read_design(sw, folders):
+
+def readers_of(path):
+    """The made-up readers of a scratch workspace by role ({role: {user, password}}): a JSON file
+    its seed wrote, kept in the scratch folder alone (never a real user's, never printed)."""
+    with open(path, encoding='utf-8') as f:
+        got = json.load(f)
+    for role, who in got.items():
+        if not isinstance(who, dict) or not who.get('user') or not who.get('password'):
+            raise SystemExit('%s: the reader %s has no user and password' % (path, role))
+    return got
+
+
+# (a device type of app.yaml's `devices` as a display: phone is the mobile theme)
+DISPLAY_OF = {'web': 'web', 'phone': 'mobile', 'vr': 'vr', 'ar': 'ar'}
+
+
+def devices_in(folder):
+    """A design's app id and the displays it is made for: app.yaml's `devices` (a list on one line, as new.co
+    writes it, or one item a line), every display where it lists none."""
+    try:
+        text = studio.read(os.path.join(folder, 'app.yaml'))
+    except OSError:
+        return '', list(SURFACES)
+    m = re.search(r'^  id:\s*(\S+)', text, re.M)
+    aid = m.group(1).strip('\'"') if m else ''
+    said = []
+    one = re.search(r'^  devices:\s*\[([^\]]*)\]', text, re.M)
+    if one:
+        said = [w.strip().strip('\'"') for w in one.group(1).split(',') if w.strip()]
+    else:
+        many = re.search(r'^  devices:\s*\n((?:\s+- .*\n)+)', text, re.M)
+        if many:
+            said = [l.strip()[2:].strip().strip('\'"') for l in many.group(1).splitlines()]
+    shown = [DISPLAY_OF[d] for d in said if d in DISPLAY_OF]
+    return aid, ([s for s in SURFACES if s in shown] if shown else list(SURFACES))
+
+
+# ---- the design, as the design package's one reader describes it ----
+
+SURFACES_ALL = list(SURFACES)
+
+
+def new_form(folder):
+    """Whether a design is in the new form: data.yaml, or a flow of flows/ (`flow:`)."""
+    if os.path.isfile(os.path.join(folder, 'data.yaml')):
+        return True
+    for root, _dirs, names in os.walk(os.path.join(folder, 'flows')):
+        for n in names:
+            if n.endswith('.yaml') and re.search(r'^flow:', studio.read(os.path.join(root, n)), re.M):
+                return True
+    return False
+
+
+def described(args, folder, among=()):
+    """A definition as describe.co says it (crow run -i describe.co FOLDER --among OTHERS, in the
+    design package): the other folders given are the designs open beside it, its host checked
+    among them (one folder alone: its host is not checked)."""
+    tools = os.path.abspath(args.tools)
+    if not os.path.isfile(os.path.join(tools, 'describe.co')):
+        raise SystemExit('the design package\'s describe.co is not in %s (--tools names its folder)' % tools)
+    try:
+        r = subprocess.run([args.crow, 'run', '-i', 'describe.co', folder] + (['--among'] + list(among) if among else []), cwd=tools, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SystemExit('describe.co could not be run: %s' % e)
+    if r.returncode != 0:
+        raise SystemExit('describe.co could not read %s: %s' % (folder, (r.stderr or r.stdout).strip()[-600:]))
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise SystemExit('describe.co answered what is not JSON for %s' % folder)
+
+
+def on_of(on):
+    """The displays a thing is on: those it lists, every one where it lists none."""
+    return list(on) if on else list(SURFACES_ALL)
+
+
+def model_of(told):
+    """The model this program holds a running app to, from describe's answers (one a folder, the
+    host's first): the same keys the Studio's reader gave it, each as describe says it."""
+    ids = [t.get('app', {}).get('id', '') for t in told]
+    apps, faults = [], []
+    for t in told:
+        a = t.get('app', {})
+        look = lambda e: e.get('look') if isinstance(e.get('look'), dict) else {}
+
+        def el(e, bars):
+            g = e.get('group', '')
+            return {'id': e['id'], 'type': e.get('type', ''), 'label': e.get('label', ''), 'group': bars[g] if g in bars else g,
+                    'on': on_of(e.get('on')), 'place': e.get('place', ''), 'tab': e.get('tab', ''), 'caption': e.get('caption', True) is not False,
+                    'free': e.get('order', '') == 'free', 'shows': look(e).get('shows', ''), 'icon': look(e).get('icon', '')}
+        # (the app whose frame shows it: its host where that is one of the folders, else itself where it is the frame)
+        host = a.get('host', '') if a.get('host', '') in ids else (a.get('id', '') if a.get('type') == 'shell' else '')
+        pages = []
+        for p in t.get('pages', []):
+            # (a button whose group is a toolbar of its page stands in the toolbar's group)
+            bars = {e['id']: e.get('group', '') for e in p.get('elements', []) if e.get('type') == 'toolbar' and not e.get('tab')}
+            pages.append({
+                'id': p['id'], 'label': p.get('label', ''), 'route': p.get('route') or '/' + p['id'], 'nav': p.get('nav', True) is not False,
+                'from': p.get('from', ''), 'reach': p.get('reach') or None, 'on': on_of(p.get('on')), 'designed': bool(p.get('designed', True)),
+                'groups': [{'id': g['id'], 'label': g.get('label', '')} for g in p.get('groups', []) if g.get('id')],
+                'tabs': [{'id': x['id'], 'label': x.get('label', ''), 'on': on_of(x.get('on'))} for x in p.get('tabs', []) if x.get('id')],
+                'elements': [el(e, bars) for e in p.get('elements', []) if e.get('id')],
+            })
+            for f in p.get('faults', []):
+                faults.append({'app': a.get('id', ''), 'file': 'pages/%s.yaml' % p['id'], 'at': p['id'], 'says': f})
+        # (a fault describe says the place of, as the Studio's own checks did: its file and the thing it names)
+        placed = {x.get('says', ''): x for x in t.get('faults_at', [])}
+        for f in t.get('faults', []):
+            x = placed.get(f, {})
+            faults.append({'app': a.get('id', ''), 'file': x.get('file', ''), 'at': x.get('at', ''), 'says': f})
+        apps.append({'id': a.get('id', ''), 'name': a.get('name', ''), 'type': a.get('type', ''), 'host': host,
+                     'group': a.get('group') or a.get('name', ''), 'status': a.get('status', ''),
+                     'shell': [el(e, {}) for e in a.get('shell', []) if e.get('id')], 'pages': pages})
+    return {'faults': faults, 'apps': apps}
+
+
+def read_design(sw, folders, args=None):
+    # (every folder in the new form: read through describe; else the Studio's reader reads them all)
+    if args is not None and all(new_form(f) for f in folders):
+        return model_of([described(args, f, [g for g in folders if g != f]) for f in folders])
+    if args is not None:
+        print('read by the Studio\'s reader (web/spec.js): %s not in the new form' % ', '.join(f for f in folders if not new_form(f)))
     files = []
     for i, folder in enumerate(folders):
         got = {}
@@ -201,7 +395,8 @@ def read_design(sw, folders):
                     got[os.path.relpath(path, folder).replace(os.sep, '/')] = studio.read(path)
         if 'app.yaml' not in got:
             raise studio.Refused('no app.yaml in ' + folder)
-        files.append({'at': i, 'folder': folder, 'files': got})
+        # (and the kit beside it, whose manifests say what each kind of element is and its looks)
+        files.append({'at': i, 'folder': folder, 'files': got, 'kit': studio.kit_files(folder)})
     sw.go('about:blank')
     sw.js(studio.read(os.path.join(studio.WEB, 'spec.js')) + '\n; window.LorySpec = window.LorySpec || (typeof LorySpec !== "undefined" ? LorySpec : null); true')
     return json.loads(sw.js('%s(%s)' % (READ, json.dumps(files))))
@@ -225,8 +420,14 @@ def html_seen(f):
                       'table': h['table'] > 0, 'chart': h['chart'] > 0},
             'found': ', '.join(k for k in ('date', 'time', 'number', 'check', 'range', 'select', 'field', 'button', 'table', 'chart') if h[k]) or g['tag'],
             'presses': True, 'disabled': h['disabled'] > 0,
+            'face': g.get('face'),
         }
     return seen
+
+
+def inside(b, box, slack=2):
+    """Whether the box [left, top, width, height] stands within the box [left, top, right, bottom]."""
+    return b[0] >= box[0] - slack and b[1] >= box[1] - slack and b[0] + b[2] <= box[2] + slack and b[1] + b[3] <= box[3] + slack
 
 
 def drawn_seen(a, ids, groups):
@@ -287,8 +488,22 @@ def drawn_seen(a, ids, groups):
         for t in ts:
             b = [t['x'], t['y'], t['x'] + t['w'], t['y'] + t['h']]
             box = b if box is None else [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
+        # (what was drawn in its box: the icons and the words; and the names its targets are pressed by)
+        face = None
+        if box:
+            icons = [i[8] for i in a.get('icons') or [] if inside(i, box)]
+            shown = ' '.join(t[8] for t in sorted((t for t in a.get('texts') or [] if inside(t, box)), key=lambda t: (round(t[1]), t[0])))
+            face = {'icons': icons, 'shown': shown[:200], 'name': ' '.join(t.get('name') or '' for t in ts)[:200]}
+        # (its words, then the name of each target the words do not hold already: a button's words
+        # are its target's name too, read once, not "Ask again Ask again")
+        words = ' '.join(s.get('words') or '' for s in subs).strip()
+        for t in ts:
+            nm = (t.get('name') or '').strip()
+            if nm and nm not in words:
+                words = (words + ' ' + nm).strip()
         seen[eid] = {
-            'at': at, 'group': group, 'words': ' '.join(s.get('words') or '' for s in subs)[:400], 'box': box, 'shut': False, 'scrolls': True,
+            'face': face,
+            'at': at, 'group': group, 'words': words[:400], 'box': box, 'shut': False, 'scrolls': True,
             'kinds': kinds, 'found': ', '.join(found) or n['tag'], 'presses': bool(ts), 'disabled': any(s.get('disabled') for s in subs),
             'panel': int(box[0] // a['cell']) if box and a.get('cell') else None,
         }
@@ -311,7 +526,10 @@ def held(page, surface, seen, said, state, drawn):
                 faults.append(('surfaces', eid, 'is on %s, which the design leaves it off (on: %s)' % (NAMES[surface], ', '.join(e['on']))))
             continue
         if not s:
-            notes.append(eid)
+            # (a button that stands in a table's rows, `stands: in-rows`, is a button of each row of
+            # that table, which is held as its table: it has no id of its own)
+            if e.get('stands') != 'in-rows':
+                notes.append(eid)
             continue
         want = e['type']
         # (a table or a chart with nothing to show may be a short line that says so: no control in it)
@@ -325,7 +543,7 @@ def held(page, surface, seen, said, state, drawn):
         # (`caption: false`: the label names what the element shows, a value; the page does not write it)
         if e['caption'] and need and not headed and sum(1 for t in need if t in have) < max(1, int(len(need) * 0.6 + 0.999)):
             faults.append(('label', eid, 'the design labels it “%s”; here it reads “%s”' % (e['label'], s['words'][:70])))
-        # (how it looks, on a page of HTML: as the design's wireframe draws an element of its kind)
+        # (how it looks, on a page of HTML: as the kit draws an element of its kind)
         look = s.get('look')
         if look and not e['place']:
             if want in ('textfield', 'number', 'datepicker', 'timepicker', 'select') and look['above'] is False:
@@ -333,6 +551,8 @@ def held(page, surface, seen, said, state, drawn):
             if want == 'stat' and s['box'] is not None and not (look['boxed'] and (look['big'] >= 16 or look['texts'] < 2)):
                 # (a figure with no value now shows its label alone: its size is not asked)
                 faults.append(('look', eid, 'is not drawn as a figure: the design draws a stat as a boxed tile, its value large (here %s, the largest words %d px)' % ('boxed' if look['boxed'] else 'no box', look['big'])))
+        for says in look_faults(e, s, surface, need):
+            faults.append(('look', eid, says))
         if e['group'] and not e['place'] and s['group'] != e['group']:
             faults.append(('group', eid, 'the design puts it in the group %s (“%s”); here it is in %s' % (e['group'], groups.get(e['group'], {}).get('label', '?'), s['group'] or 'no group')))
         # (`order: free`: it stands where its row or its panel does, not where the list has it)
@@ -357,6 +577,30 @@ def held(page, surface, seen, said, state, drawn):
         elif s and tokens(g['label']) and not set(tokens(g['label'])) <= set(tokens(s['words'])):
             faults.append(('label', g['id'], 'the group is headed “%s” in the design; its card does not say so' % g['label']))
     return faults, notes
+
+
+def look_faults(e, s, surface, need):
+    """Where an element is not the look its design picks: an icon alone (an icon drawn, no words
+    shown, its name holding the label, on a phone 44 px square at least), an icon and its words."""
+    out, face = [], s.get('face')
+    if e.get('shows') not in ('icon', 'both') or face is None:
+        return out
+    enough = max(1, int(len(need) * 0.6 + 0.999))
+    lucky = lambda words: sum(1 for t in need if t in set(tokens(words)))
+    if not face['icons']:
+        out.append('the design shows it as %s; no icon is drawn in it' % e['shows'])
+    elif e.get('icon') and e['icon'].replace('_', '-') not in [i.replace('_', '-') for i in face['icons']]:
+        out.append('the design\'s icon is %s; here it is %s' % (e['icon'], ', '.join(face['icons'])))
+    if e['shows'] == 'icon':
+        if tokens(face['shown']):
+            out.append('the design shows an icon alone; it shows the words “%s”' % face['shown'][:70])
+        if need and lucky(face['name']) < enough:
+            out.append('an icon alone is named by its label, “%s”, as its tip; here its name is “%s”' % (e['label'], face['name'][:70]))
+        if surface == 'mobile' and s['box'] is not None and min(s['box'][2] - s['box'][0], s['box'][3] - s['box'][1]) < 44 - 0.5:
+            out.append('an icon alone is %d by %d px on a phone; a press needs 44 by 44 (the kit\'s least)' % (round(s['box'][2] - s['box'][0]), round(s['box'][3] - s['box'][1])))
+    if e['shows'] == 'both' and need and lucky(face['shown']) < enough:
+        out.append('the design shows its icon and its words, “%s”; the words shown are “%s”' % (e['label'], face['shown'][:70]))
+    return out
 
 
 def frame_held(model, app, page, surface, ids, title, bar=None):
@@ -432,6 +676,184 @@ def reached(sw, model, page, base, args):
     return sw.js("""((id, like) => { const e = document.getElementById(id); if (!e) return '';
       const a = [...e.querySelectorAll('a[href]')].find((x) => new RegExp(like).test(new URL(x.href).pathname));
       return a ? new URL(a.href).pathname : ''; })(%s, %s)""" % (json.dumps(page['from']), json.dumps(like))) or ''
+
+
+# (the link to the page a reach opens, in the Nth row of a table of the page it starts on)
+ROW_LINK = r"""((id, place, head) => {
+  const e = document.getElementById(id);
+  if (!e) return JSON.stringify({error: 'no element of id ' + id + ' on the page'});
+  const rows = [...e.querySelectorAll('tbody tr')];
+  if (place < 1 || place > rows.length) return JSON.stringify({error: 'the table ' + id + ' shows ' + rows.length + ' rows, and no row ' + place});
+  const at = (p) => p === head || p.startsWith(head + '/') || p.startsWith(head + '?');
+  const a = [...rows[place - 1].querySelectorAll('a[href]')].find((x) => at(new URL(x.href).pathname));
+  if (!a) return JSON.stringify({error: 'its row ' + place + ' holds no link to ' + head + '/…'});
+  a.scrollIntoView({block: 'center', inline: 'center'});
+  const r = a.getBoundingClientRect();
+  return JSON.stringify({x: r.left + Math.min(r.width / 2, 24), y: r.top + r.height / 2, href: a.getAttribute('href')});
+})(%s, %d, %s)"""
+
+# (the Nth row of a table whose rows are not pressed themselves, a page by hand's: its first control
+# that sends a click, Experiments' pick)
+ROW_CONTROL = r"""((id, place) => {
+  const e = document.getElementById(id);
+  if (!e) return JSON.stringify({error: 'no element of id ' + id + ' on the page'});
+  const rows = [...e.querySelectorAll('tbody tr')];
+  if (place < 1 || place > rows.length) return JSON.stringify({error: 'the table ' + id + ' shows ' + rows.length + ' rows, and no row ' + place});
+  const c = rows[place - 1].querySelector('[data-crow-click]');
+  if (!c) return JSON.stringify({error: 'its row ' + place + ' holds nothing that a press picks'});
+  c.scrollIntoView({block: 'center', inline: 'center'});
+  const r = c.getBoundingClientRect();
+  return JSON.stringify({x: r.left + r.width / 2, y: r.top + r.height / 2, words: (c.innerText || '').trim()});
+})(%s, %d)"""
+
+# (what a pick's own control reads once its row is picked: a row shown picked is not pressed again,
+# which would take the pick back)
+PICKED = ('\u2611', '\u2612', '\u2713', '\u2714')
+
+
+def reach_from(model, page):
+    """The page a reach starts on (the one whose elements hold its `pick`), or None."""
+    pick = (page.get('reach') or {}).get('pick', '')
+    return next((p for a in model['apps'] for p in a['pages'] if p['id'] != page['id'] and any(e['id'] == pick for e in p['elements'])), None)
+
+
+def drawn_hand_row(sw, pick, place, head):
+    """In the headset, the Nth row of a table written by hand chosen by a press on it, then what it
+    holds pressed: its link to `head` (a page's address) where one is named, else its first button."""
+    import play
+    try:
+        sw.drawn_row(pick, place)
+    except play.Played as e:
+        # (a hand table's row chosen sends nothing: the choice is the drawn page's own)
+        if 'sent nothing' not in str(e):
+            raise
+    sw.js('__sw.frames(6)')
+    a = sw.drawn_audit()
+    subs = sw.subtree(a, pick) or []
+    body = next((i for i, x in enumerate(subs) if x.get('tag') == 'tbody'), -1)
+    trs = [i for i, x in enumerate(subs) if i > body and x.get('tag') == 'tr' and x.get('node') == 'element']
+    if place > len(trs):
+        raise play.Played('its table holds %d rows, and no row %d' % (len(trs), place))
+    mine = subs[trs[place - 1]:(trs[place] if place < len(trs) else len(subs))]
+    if head:
+        want = [x for x in mine if (x.get('href') or '').split('?')[0].startswith(head)]
+        what = 'a link to %s/…' % head
+    else:
+        want = [x for x in mine if x.get('tag') == 'button']
+        what = 'a button'
+    if not want:
+        raise play.Played('its row %d holds no %s' % (place, what))
+    key = str(want[0]['key'])
+    at = mine.index(want[0])
+    if not head and at + 1 < len(mine) and mine[at + 1].get('node') == 'text' and (mine[at + 1].get('words') or '').strip() in PICKED:
+        return
+    till = time.time() + 5
+    while True:
+        tid = next((t['id'] for t in a['targets'] if len(t['id'].split(':')) == 2 and t['id'].split(':')[1] == key), '')
+        if tid or time.time() > till:
+            break
+        sw.js('__sw.frames(6)')
+        a = sw.drawn_audit()
+    if not tid:
+        raise play.Played('its row %d was chosen, and %s of it is not drawn to press' % (place, what))
+    sw.drawn_hit(tid)
+    sw.js('__sw.frames(10)')
+
+
+def drawn_picked_already(sw, pick, place):
+    """Whether the Nth row of a drawn table of the kit's shows picked already (its `_picked` cell, or
+    the table's mark): a reader leaves it so, where a press would take the pick back."""
+    subs = sw.subtree(sw.drawn_audit(), pick) or []
+    rows = next((x for x in subs if x.get('node') == 'rows'), {})
+    cells, marked = rows.get('cells') or [], rows.get('marked') or ''
+    if marked and len(marked) >= place:
+        return marked[place - 1] == 'm'
+    head = [str(c) for c in (cells[0] if cells else [])]
+    if '_picked' in head and place < len(cells):
+        return str(cells[place][head.index('_picked')]).lower() == 'true'
+    return False
+
+
+def reached_by(sw, model, page, surface, base, args):
+    """The address of a page whose design says how a reader reaches it (`reach`), reached so on a
+    display: the page holding the table opened, its tab chosen, its rows picked as a reader picks them
+    (a click, a tap, a press in the headset), its button pressed, and where the display then is. With
+    no `press`, the row's own link to the page pressed. Refused, in words, where it is not reached."""
+    import play  # (the player's presses: it holds this module's Held as its own)
+    r = page['reach']
+    pick, press, rows = r.get('pick', ''), r.get('press', ''), r.get('rows') or [1]
+    src = reach_from(model, page)
+    if not src:
+        raise studio.Refused('`%s` is not an element of another page' % pick)
+    head = page['route'].split('/:')[0]
+    drawn, mobile = surface in ('vr', 'ar'), surface == 'mobile'
+    if drawn:
+        sw.phone(False)
+        sw.args.theme = surface
+        sw.drawn_page(base + '/_drawn' + src['route'])
+    else:
+        sw.phone(mobile)
+        sw.html(base + src['route'])
+    tab = next((e['tab'] for e in src['elements'] if e['id'] == pick), '')
+    if tab:
+        label = next(t['label'] for t in src['tabs'] if t['id'] == tab)
+        if not (sw.drawn_tab(label) if drawn else sw.html_tab(label)):
+            raise studio.Refused('no tab reads “%s” on %s to press' % (label, src['route']))
+        if not drawn:
+            time.sleep(args.settle)
+    labels = {e['id']: e['label'] for e in src['elements']}
+    # (a table a page writes by hand, Experiments' runs: in the headset a row is chosen by a press, and
+    # what it holds to press, its link and its buttons, is then drawn under the table)
+    held = (sw.subtree(sw.drawn_audit(), pick) or []) if drawn else []
+    hand = any(x.get('node') == 'element' and x.get('tag') == 'table' for x in held) and not any(x.get('node') == 'rows' for x in held)
+    try:
+        for n in rows:
+            if drawn and hand:
+                drawn_hand_row(sw, pick, int(n), head if not press else '')
+            elif press and drawn:
+                if not drawn_picked_already(sw, pick, int(n)):
+                    sw.drawn_row(pick, int(n), (press,))
+            elif press:
+                try:
+                    sw.html_row(pick, int(n), mobile)
+                except play.Played:
+                    c = json.loads(sw.js(ROW_CONTROL % (json.dumps(pick), int(n))))
+                    if c.get('error'):
+                        raise play.Played(c['error'])
+                    if c.get('words') not in PICKED:
+                        sw.html_point(c['x'], c['y'], mobile)
+                time.sleep(args.settle)
+            elif drawn:
+                raise play.Played('its rows are a table of the kit\'s, whose row holds no link of its own to press')
+            else:
+                c = json.loads(sw.js(ROW_LINK % (json.dumps(pick), int(n), json.dumps(head))))
+                if c.get('error'):
+                    raise play.Played(c['error'])
+                sw.html_point(c['x'], c['y'], mobile)
+        if press:
+            sw.drawn_press_el(press, labels.get(press, '')) if drawn else sw.html_press(press, mobile)
+    except play.Played as e:
+        raise studio.Refused(str(e))
+    # (where the display is once the page is opened: its address, the drawn page's without /_drawn)
+    want = ('/_drawn' if drawn else '') + head
+    till = time.time() + 20
+    while True:
+        at = sw.where() or ''
+        path = at.split('?')[0]
+        if path == want or path.startswith(want + '/'):
+            break
+        if time.time() > till:
+            raise studio.Refused('its rows %s of `%s` were picked%s, and the display stayed at %s' % (
+                ', '.join(str(n) for n in rows), pick, ' and `%s` pressed' % press if press else '', at))
+        time.sleep(0.2)
+    return at[len('/_drawn'):] if drawn else at
+
+
+def reach_words(page):
+    r = page['reach']
+    rows = r.get('rows') or [1]
+    return 'row%s %s of `%s` picked%s' % ('' if len(rows) == 1 else 's', ', '.join(str(n) for n in rows), r.get('pick', ''),
+                                         ', then `%s` pressed' % r['press'] if r.get('press') else ' (its link)')
 
 
 def states_of(page, surface):
@@ -513,14 +935,35 @@ def main():
     p.add_argument('--json', default='', help='write the whole report here')
     p.add_argument('--list', action='store_true', help='every fault, not the first few of each page')
     p.add_argument('--show', action='store_true', help='a browser window, not a headless one')
+    p.add_argument('--readers', default='', help='a scratch workspace\'s made-up readers by role (a JSON file its seed wrote): the pages are held as one of them, signed in')
+    p.add_argument('--as', dest='reader', default='admin', help='the role of --readers to sign in as (admin unless given)')
+    p.add_argument('--tools', default=os.path.join(os.path.dirname(HERE), 'packages', 'design'), help='the folder of describe.co (lory/packages/design, beside this one, unless given)')
+    p.add_argument('--crow', default=os.environ.get('CROW', 'crow'), help='the crow describe.co runs with ($CROW, else the one on PATH)')
     args = p.parse_args()
     args.theme = 'vr'
+    readers = readers_of(args.readers) if args.readers else {}
+    if readers and args.reader not in readers:
+        raise SystemExit('%s holds no reader %s (it holds %s)' % (args.readers, args.reader, ', '.join(readers)))
     surfaces = [s for s in args.surface.split(',') if s in SURFACES]
     base = args.at.rstrip('/')
-    sw = Held(args)
+    # (each app checked on the device types it is made for alone: its app.yaml's devices)
+    made_for = {}
+    for d in args.design:
+        aid, shown = devices_in(os.path.abspath(d))
+        made_for[aid] = shown
+        left = [s for s in surfaces if s not in shown]
+        if left:
+            print('%s is made for %s: not checked on %s' % (aid, ', '.join(NAMES[s] for s in shown), ', '.join(NAMES[s] for s in left)))
+    import play  # (its player: the presses a page's `reach` makes, over this browser)
+    sw = play.Player(args)
     report, bad, t0 = [], 0, time.time()
     try:
-        model = read_design(sw, [os.path.abspath(d) for d in args.design])
+        model = read_design(sw, [os.path.abspath(d) for d in args.design], args)
+        if readers:
+            # (once: the cookie stands for every page and display of this browser)
+            first = next(p for a in model['apps'] for p in a['pages'] if not p['from'])
+            sw.sign_in(base + first['route'], readers[args.reader])
+            print('held as the made-up %s %s, signed in' % (args.reader, readers[args.reader]['user']))
         for f in model['faults']:
             print('the design itself: %s %s %s: %s' % (f.get('app', ''), f.get('file', ''), f.get('at', ''), f.get('says', '')))
             bad += 1
@@ -540,10 +983,20 @@ def main():
                         page = dict(page, route=reached(sw, model, page, base, args))
                         row['route'] = page['route']
                     for s in surfaces:
-                        if s not in page['on']:
+                        if s not in page['on'] or s not in made_for.get(app['id'], SURFACES):
                             continue
+                        held = page
+                        if page.get('reach'):
+                            # (reached on this display as a reader reaches it, then held at that address)
+                            try:
+                                held = dict(page, route=reached_by(sw, model, page, s, base, args))
+                            except studio.Refused as e:
+                                row['faults'][s] = [('reach', page['id'], 'not reached by %s: %s' % (reach_words(page), e))]
+                                continue
+                            if s == 'web':
+                                row['route'] = held['route']
                         try:
-                            got[s], frame = one_surface(sw, model, app, page, s, base, args, kept)
+                            got[s], frame = one_surface(sw, model, app, held, s, base, args, kept)
                             row['faults'][s] = frame + [f for st in got[s].values() for f in st['faults']]
                         except studio.Refused as e:
                             row['faults'][s] = [('shown', page['id'], 'the page could not be held: %s' % e)]
@@ -552,7 +1005,7 @@ def main():
                     everywhere = None
                     for s in got:
                         shown = {eid for st in got[s].values() for eid in st['seen']}
-                        missing = {e['id'] for e in page['elements'] if s in e['on']} - shown
+                        missing = {e['id'] for e in page['elements'] if s in e['on'] and e.get('stands') != 'in-rows'} - shown
                         everywhere = missing if everywhere is None else everywhere & missing
                     row['not_shown'] = sorted(everywhere or [])
                 sw.phone(False)
@@ -569,7 +1022,7 @@ def main():
                 report.append(row)
     finally:
         sw.close()
-    print('-- held %d page%s on %s in %.0f s: %s' % (len(report), '' if len(report) == 1 else 's', ', '.join(NAMES[s] for s in surfaces), time.time() - t0,
+    print('-- held %d page%s on %s in %.0f s: %s' % (len(report), '' if len(report) == 1 else 's', ', '.join(NAMES[s] for s in surfaces if any(s in v for v in made_for.values())), time.time() - t0,
                                                    'the app is its design' if not bad else '%d fault%s' % (bad, '' if bad == 1 else 's')))
     if args.json:
         with open(args.json, 'w', encoding='utf-8') as f:

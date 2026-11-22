@@ -1,0 +1,958 @@
+--- design.sources: where the rows of an app's copied tables come from.
+--- data.yaml says it beside its tables:
+---
+---     sources:  a database the app copies from, read only: its id, its
+---               engine (postgres, clickhouse or sqlite), `access:
+---               read-only`, and `env:` the environment variable that
+---               holds its address. Where a source is and its password are
+---               the machine's settings, never the definition's.
+---     imports:  a table filled from a source: its id, the source, a query
+---               file of queries/ (one SELECT, its `?` given by `with:`)
+---               or custom code (`custom: file.function`, for what a query
+---               cannot say), the table it fills (`into:`, whose
+---               `filled-by:` names the import), its key, and how often: a
+---               schedule written as a flow's (`schedule: { days, at,
+---               zone }`) or `schedule: by-hand`.
+---     after-imports:  custom code handed what every import did, run once
+---               they all have (by imports/all.co).
+---
+--- What is here is read by design.co: the checker's faults of them, what
+--- Build writes (imports/imported.co, a program a import under imports/,
+--- imports/all.co running every one in order, the first lines of the
+--- custom code they name) and what describe gives the designer. The
+--- programs use design.imports as they run and write by design.rows.
+use yaml
+
+--- a source: `said` every key its entry says
+struct Origin [id, engine, access, variable, said]
+--- an argument of an import's query: its name (`name=value` on the
+--- program's words) and the value taken where none is given
+struct ImportArg [name, fallback]
+--- an import: `part` and `called` its custom code (file.function, ''
+--- where a query file is read); `keys` the key it says ([] where it says
+--- none: the table's); `adds` rows added as they come, by no key;
+--- `by_hand` run only when asked, else on `days` at `at` in `zone`
+struct ImportDef [id, label, origin, query, part, called, into, keys, adds, by_hand, days, at, zone, handed_args, said, schedule_said]
+--- a table of data.yaml, as the imports need it
+struct Fed [id, keys, names, kinds, needed, filled_by, writable]
+
+fn no_sx_texts[]
+    return slice[[''], 0, 0]
+
+fn no_origins[]
+    return slice[[Origin['', '', '', '', no_sx_texts[]]], 0, 0]
+
+fn no_import_args[]
+    return slice[[ImportArg['', '']], 0, 0]
+
+fn no_import[]
+    return ImportDef['', '', '', '', '', '', '', no_sx_texts[], false, false, '', '', '', no_import_args[], no_sx_texts[], '']
+
+fn no_imports[]
+    return slice[[no_import[]], 0, 0]
+
+fn no_fed[]
+    return Fed['', no_sx_texts[], no_sx_texts[], no_sx_texts[], no_sx_texts[], '', false]
+
+fn no_feds[]
+    return slice[[no_fed[]], 0, 0]
+
+--- ---- reading data.yaml (one step a function, as design.co reads) ----
+
+fn sx_tx[j, key]
+    v = j[key]
+    if not v.ok
+        return ''
+    return '`v`'
+
+fn sx_text_of[v]
+    if not v.ok
+        return ''
+    return '`v`'
+
+fn sx_listed[j, key]
+    v = j[key]
+    if not v.ok
+        return j
+    return v
+
+fn sx_item[xs, i]
+    v = xs[i]
+    if not v.ok
+        return xs
+    return v
+
+fn sx_count[j, key]
+    v = j[key]
+    if not v.ok
+        return 0
+    return len[v]
+
+fn sx_texts[j, key]
+    found = no_sx_texts[]
+    xs = sx_listed[j, key]
+    i = 0
+    while i lt sx_count[j, key]
+        found = push[found, sx_text_of[sx_item[xs, i]]]
+        i = i + 1
+    return found
+
+fn sx_keys[j]
+    found = no_sx_texts[]
+    for k in keys[j]
+        found = push[found, '`k`']
+    return found
+
+--- whether a field holds a map (a parsed map shows as `[k = v, …]`)
+fn sx_is_map[j, key]
+    t = sx_tx[j, key]
+    return t eq '[]' or (starts[t, '['] and ' = ' in t)
+
+--- data.yaml parsed, or `{}` where there is none or it cannot be read
+fn sx_data[design]
+    path = '`design`/data.yaml'
+    if not exists[path]
+        return json['{}']
+    t = yaml.read_json[path]
+    if not t.ok
+        return json['{}']
+    return json[t]
+
+--- ---- sources, imports and tables, read ----
+
+fn origins_of[design]
+    found = no_origins[]
+    j = sx_data[design]
+    if not j.ok
+        return found
+    xs = sx_listed[j, 'sources']
+    i = 0
+    while i lt sx_count[j, 'sources']
+        s = sx_item[xs, i]
+        found = push[found, Origin[sx_tx[s, 'id'], sx_tx[s, 'kind'], sx_tx[s, 'access'], sx_tx[s, 'env'], sx_keys[s]]]
+        i = i + 1
+    return found
+
+fn import_args_of[im]
+    found = no_import_args[]
+    xs = sx_listed[im, 'with']
+    i = 0
+    while i lt sx_count[im, 'with']
+        a = sx_item[xs, i]
+        found = push[found, ImportArg[sx_tx[a, 'arg'], sx_tx[a, 'default']]]
+        i = i + 1
+    return found
+
+--- custom code as file.function: its file and its function ('' each
+--- where it is not written so)
+fn sx_part[said]
+    bits = split[said, '.']
+    if len[bits] ne 2
+        return ''
+    return bits[0]
+
+fn sx_called[said]
+    bits = split[said, '.']
+    if len[bits] ne 2
+        return ''
+    return bits[1]
+
+fn import_read[im]
+    code_said = sx_tx[im, 'custom']
+    sched = sx_listed[im, 'schedule']
+    said_how = sx_tx[im, 'schedule']
+    by_hand = said_how eq 'by-hand'
+    days = ''
+    at = ''
+    zone = ''
+    if sx_is_map[im, 'schedule']
+        days = sx_tx[sched, 'days']
+        at = sx_tx[sched, 'at']
+        zone = sx_tx[sched, 'zone']
+    return ImportDef[sx_tx[im, 'id'], sx_tx[im, 'label'], sx_tx[im, 'source'], sx_tx[im, 'query'], sx_part[code_said], sx_called[code_said], sx_tx[im, 'into'], sx_texts[im, 'key'], sx_tx[im, 'adds'] eq 'true', by_hand, days, at, zone, import_args_of[im], sx_keys[im], said_how]
+
+fn imports_of[design]
+    found = no_imports[]
+    j = sx_data[design]
+    if not j.ok
+        return found
+    xs = sx_listed[j, 'imports']
+    i = 0
+    while i lt sx_count[j, 'imports']
+        found = push[found, import_read[sx_item[xs, i]]]
+        i = i + 1
+    return found
+
+fn feds_of[design]
+    found = no_feds[]
+    j = sx_data[design]
+    if not j.ok
+        return found
+    xs = sx_listed[j, 'tables']
+    i = 0
+    while i lt sx_count[j, 'tables']
+        t = sx_item[xs, i]
+        names = no_sx_texts[]
+        kinds = no_sx_texts[]
+        needed = no_sx_texts[]
+        cs = sx_listed[t, 'columns']
+        k = 0
+        while k lt sx_count[t, 'columns']
+            c = sx_item[cs, k]
+            names = push[names, sx_tx[c, 'id']]
+            kinds = push[kinds, sx_tx[c, 'kind']]
+            if sx_tx[c, 'needed'] eq 'true'
+                needed = push[needed, sx_tx[c, 'id']]
+            k = k + 1
+        found = push[found, Fed[sx_tx[t, 'id'], sx_texts[t, 'key'], names, kinds, needed, sx_tx[t, 'filled-by'], sx_tx[t, 'writes'] eq 'true']]
+        i = i + 1
+    return found
+
+--- the custom code run once every import has (`after-imports: { custom:
+--- file.function }`), '' where none is said
+fn after_imports_of[design]
+    j = sx_data[design]
+    if not j.ok
+        return ''
+    return sx_tx[sx_listed[j, 'after-imports'], 'custom']
+
+fn origin_named[origins, id]
+    for o in origins
+        if o.id eq id
+            return o
+    return Origin['', '', '', '', no_sx_texts[]]
+
+fn fed_named[feds, id]
+    for t in feds
+        if t.id eq id
+            return t
+    return no_fed[]
+
+fn import_named[ims, id]
+    for im in ims
+        if im.id eq id
+            return im
+    return no_import[]
+
+--- whether a table's `filled-by:` names an import: an id, no path (a
+--- file of samples, a notebook or a program is a path)
+fn filled_by_import[filled_by]
+    return filled_by ne '' and not ('/' in filled_by)
+
+--- the key an import writes by: its own where it says one, else its table's
+fn import_keys[im, t]
+    if len[im.keys] gt 0
+        return im.keys
+    return t.keys
+
+--- ---- the checker ----
+
+--- the keys a source's entry may say
+fn origin_keys[]
+    return ['id', 'kind', 'access', 'env', 'label', 'about']
+
+--- the keys an import's entry may say
+fn import_keys_said[]
+    return ['id', 'label', 'source', 'query', 'custom', 'into', 'key', 'adds', 'schedule', 'with', 'about']
+
+--- words that say where a source is, or how it is opened: the machine's
+fn sx_secret_keys[]
+    return ['address', 'url', 'host', 'port', 'user', 'password', 'database', 'dsn', 'path', 'file']
+
+fn sx_engines[]
+    return ['postgres', 'clickhouse', 'sqlite']
+
+--- whether text is one plain name: a letter, then letters, digits, `_` or `-`
+fn sx_plain[t, capitals]
+    if capitals
+        return t ne '' and sub[t, '^[A-Z][A-Z0-9_]*$', ''] eq ''
+    return t ne '' and sub[t, '^[a-z][a-z0-9_-]*$', ''] eq ''
+
+fn sx_digits[t]
+    return t ne '' and sub[t, '^[0-9]+$', ''] eq ''
+
+--- whether a time of the day is HH:MM on a 24-hour clock
+fn sx_clock[t]
+    if len[t] ne 5 or slice[t, 2, 3] ne ':'
+        return false
+    if not sx_digits[slice[t, 0, 2]] or not sx_digits[slice[t, 3, 5]]
+        return false
+    h = int[slice[t, 0, 2]]
+    m = int[slice[t, 3, 5]]
+    if not h.ok or not m.ok
+        return false
+    return h lte 23 and m lte 59
+
+--- a statement's words in capitals, its quoted words and comments left
+--- out (as design.imports reads it as it runs)
+fn sx_bare[sql]
+    out = ''
+    quoted = false
+    i = 0
+    n = len[sql]
+    while i lt n
+        c = slice[sql, i, i + 1]
+        if quoted
+            if c eq '\''
+                quoted = false
+            i = i + 1
+            continue
+        if c eq '\''
+            quoted = true
+            out = '`out` '
+            i = i + 1
+            continue
+        if c eq '-' and slice[sql, i, i + 2] eq '--'
+            while i lt n and slice[sql, i, i + 1] ne '\n'
+                i = i + 1
+            out = '`out` '
+            continue
+        out = '`out``c`'
+        i = i + 1
+    return upper[out]
+
+fn sx_opening[]
+    return '('
+
+--- why a query file's words are not one statement that only reads ('' where they are)
+fn query_fault[sql]
+    bare = trim[sx_bare[sql]]
+    if ends[bare, ';']
+        bare = trim[slice[bare, 0, len[bare] - 1]]
+    if bare eq ''
+        return 'is empty'
+    if ';' in bare
+        return 'is more than one statement: an import reads one SELECT'
+    spaced = replace[bare, '\n', ' ']
+    spaced = replace[spaced, '\t', ' ']
+    spaced = replace[spaced, sx_opening[], ' ']
+    words = split[spaced, ' ']
+    lead = ''
+    for w in words
+        if lead eq '' and w ne ''
+            lead = w
+    if lead ne 'SELECT' and lead ne 'WITH'
+        return 'starts with `lead`: an import only reads, a SELECT (or WITH … SELECT)'
+    for w in words
+        if w in ['INTO', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'CREATE', 'TRUNCATE', 'GRANT']
+            return 'says `w`: an import only reads'
+    return ''
+
+fn query_holes[sql]
+    bare = sx_bare[sql]
+    n = 0
+    i = 0
+    while i lt len[bare]
+        if slice[bare, i, i + 1] eq '?'
+            n = n + 1
+        i = i + 1
+    return n
+
+--- the ids Build keeps for programs of its own under imports/
+fn import_ids_kept[]
+    return ['all', 'imported']
+
+--- what is wrong with the sources, the imports and the tables they fill:
+--- `app` the app's folder (its queries/ and custom/), `flow_ids` the
+--- flows' ids (an import's runs are kept by its id beside theirs)
+fn import_faults[design, app, flow_ids]
+    found = no_sx_texts[]
+    origins = origins_of[design]
+    ims = imports_of[design]
+    feds = feds_of[design]
+    seen = no_sx_texts[]
+    for o in origins
+        what = 'the source `o.id`'
+        if o.id eq ''
+            found = push[found, 'a source has no id']
+        else if o.id in seen
+            found = push[found, 'two sources have the id `o.id`']
+        seen = push[seen, o.id]
+        if o.engine not in sx_engines[]
+            found = push[found, '`what` is a "`o.engine`" database: postgres, clickhouse or sqlite (kind:)']
+        if o.access ne 'read-only'
+            found = push[found, '`what` is not read only: an app copies from a source and never writes it (access: read-only)']
+        if o.variable eq ''
+            found = push[found, '`what` names no environment variable that holds its address (env: SHOP_DB, say)']
+        else if not sx_plain[o.variable, true]
+            found = push[found, '`what` names the environment variable "`o.variable`": capitals, digits and _']
+        for k in o.said
+            if k in sx_secret_keys[]
+                found = push[found, '`what` says its `k`: where a source is and its password are the machine\'s settings, never the definition\'s (env: names the variable that holds its address)']
+            else if k not in origin_keys[]
+                found = push[found, '`what` says `k`, which a source does not say (id, kind, access, env, label)']
+    ids = no_sx_texts[]
+    into_seen = no_sx_texts[]
+    for im in ims
+        what = 'the import `im.id`'
+        if im.id eq ''
+            found = push[found, 'an import has no id']
+        else if im.id in ids
+            found = push[found, 'two imports have the id `im.id`']
+        else if im.id in flow_ids
+            found = push[found, '`what` has the id of a flow: an import\'s runs are kept by its id beside the flows\'']
+        else if im.id in import_ids_kept[]
+            found = push[found, '`what`: the id `im.id` is Build\'s own program under imports/ (all, imported)']
+        else if not sx_plain[im.id, false]
+            found = push[found, '`what`: an id is small letters, digits and -']
+        ids = push[ids, im.id]
+        for k in im.said
+            if k not in import_keys_said[]
+                found = push[found, '`what` says `k`, which an import does not say (id, label, source, query, custom, into, key, adds, schedule, with)']
+        o = origin_named[origins, im.origin]
+        if im.origin eq ''
+            found = push[found, '`what` names no source (source:)']
+        else if o.id eq ''
+            found = push[found, '`what` reads the source `im.origin`, which data.yaml does not declare (sources:)']
+        by_code = im.part ne '' or im.called ne ''
+        if im.query ne '' and by_code
+            found = push[found, '`what` says a query and custom code: one or the other']
+        else if im.query eq '' and not by_code and 'custom' not in im.said
+            found = push[found, '`what` says neither a query file (query: queries/NAME.sql) nor custom code (custom: file.function)']
+        if 'custom' in im.said and not by_code
+            found = push[found, '`what`: custom code is named as file.function']
+        if im.query ne ''
+            found = concat[found, query_file_faults[what, im, app]]
+        if by_code and im.part ne ''
+            found = concat[found, import_code_faults[what, im.part, im.called, app]]
+            if len[im.handed_args] gt 0
+                found = push[found, '`what` hands its custom code values (with:), which takes the program\'s words itself (given)']
+        t = fed_named[feds, im.into]
+        if im.into eq ''
+            found = push[found, '`what` fills no table (into:)']
+        else if t.id eq ''
+            found = push[found, '`what` fills `im.into`, which data.yaml does not declare']
+        else
+            if im.into in into_seen
+                found = push[found, 'two imports fill `im.into`: one each']
+            into_seen = push[into_seen, im.into]
+            if t.filled_by ne im.id
+                said_by = t.filled_by
+                if said_by eq ''
+                    said_by = 'nothing'
+                found = push[found, '`what` fills `t.id`, which says it is filled by `said_by`: say filled-by: `im.id`']
+            if t.writable
+                found = push[found, '`what` fills `t.id`, which data.yaml marks writes: true: an import\'s rows are the source\'s, and a flow does not write them']
+            if im.adds
+                if len[im.keys] gt 0
+                    found = push[found, '`what` adds its rows as they come (adds: true) and says a key: one or the other']
+            else if len[t.keys] eq 0
+                found = push[found, '`what` writes `t.id` by its key, and the table has none (key:): or say adds: true, rows added as they come']
+            else if len[im.keys] gt 0 and im.keys ne t.keys
+                found = push[found, '`what` writes by [`join[im.keys, \', \']`], and `t.id`\'s key is [`join[t.keys, \', \']`]']
+        found = concat[found, import_schedule_faults[what, im]]
+        anames = no_sx_texts[]
+        for a in im.handed_args
+            if not sx_plain[a.name, false]
+                found = push[found, '`what` hands its query the argument "`a.name`": small letters, digits and _ (arg:)']
+            if a.name in anames
+                found = push[found, '`what` hands its query `a.name` twice']
+            anames = push[anames, a.name]
+    for t in feds
+        if filled_by_import[t.filled_by] and import_named[ims, t.filled_by].id eq ''
+            found = push[found, 'the table `t.id` is filled by `t.filled_by`, which is no import of data.yaml (imports:)']
+    after = after_imports_of[design]
+    if after ne ''
+        if sx_part[after] eq '' or sx_called[after] eq ''
+            found = push[found, 'after-imports: custom code is named as file.function']
+        else
+            found = concat[found, import_code_faults['after-imports', sx_part[after], sx_called[after], app]]
+        if len[ims] eq 0
+            found = push[found, 'after-imports names custom code, and data.yaml has no import']
+    return found
+
+--- what is wrong with an import's query file
+fn query_file_faults[what, im, app]
+    found = no_sx_texts[]
+    q = im.query
+    if not starts[q, 'queries/'] or not ends[q, '.sql'] or '..' in q
+        return push[found, '`what` reads `q`: a query is a .sql file of the app\'s queries/ folder']
+    sql = read['`app`/`q`']
+    if not sql.ok
+        return push[found, '`what` reads `q`, which the app does not have']
+    why = query_fault[sql]
+    if why ne ''
+        found = push[found, '`what`: `q` `why`']
+    holes = query_holes[sql]
+    if holes ne len[im.handed_args]
+        found = push[found, '`what`: `q` holds `holes` ?, and the import hands it `len[im.handed_args]` values (with:)']
+    return found
+
+--- what is wrong with the custom code an import names: its file there
+--- (Build writes its first lines where it is not) with the function
+fn import_code_faults[what, part, called, app]
+    found = no_sx_texts[]
+    if not sx_plain[part, false] or not sx_plain[called, false] or '-' in part or '-' in called
+        return push[found, '`what`: custom code is named as file.function, each a Crow name']
+    path = '`app`/custom/`part`.co'
+    if not exists[path]
+        return found
+    t = read[path]
+    if not t.ok
+        return push[found, '`what` calls custom/`part`.co, which cannot be read']
+    if not ('fn `called`[' in t)
+        found = push[found, '`what` calls `part`.`called`, and custom/`part`.co has no function `called`']
+    return found
+
+fn import_schedule_faults[what, im]
+    found = no_sx_texts[]
+    if im.by_hand
+        return found
+    if im.schedule_said eq ''
+        return push[found, '`what` says not how often: schedule: { days: each, at: \'06:00\', zone: America/New_York }, or schedule: by-hand']
+    if im.days eq '' and im.at eq '' and im.zone eq ''
+        return push[found, '`what` runs on "`im.schedule_said`": a schedule is { days, at, zone }, or by-hand']
+    if im.days not in ['each', 'weekdays', 'market']
+        found = push[found, '`what` runs on "`im.days`" days: each, weekdays or market (the days the NYSE trades)']
+    if not sx_clock[im.at]
+        found = push[found, '`what` runs at "`im.at`": a time of the day is HH:MM (16:05)']
+    if im.zone eq ''
+        found = push[found, '`what` runs on a schedule with no time zone (zone: America/New_York, say)']
+    return found
+
+--- ---- Build ----
+
+--- an id as a Crow name: dashes as underscores, a name Crow keeps given a tail
+fn sx_named[id, kept]
+    n = replace[id, '-', '_']
+    if n in kept
+        return '`n`_v'
+    return n
+
+fn sx_lit[s]
+    sq = '\''
+    bs = '\\'
+    bt = '\`'
+    inner = replace[replace[replace[s, bs, '`bs``bs`'], sq, '`bs``sq`'], bt, '`bs``bt`']
+    return '`sq``inner``sq`'
+
+fn sx_lits[xs]
+    pieces = no_sx_texts[]
+    for x in xs
+        pieces = push[pieces, sx_lit[x]]
+    return '[`join[pieces, \', \']`]'
+
+--- the program of an import, in the app
+fn import_file[im, kept]
+    return 'imports/`sx_named[im.id, kept]`.co'
+
+--- how often an import runs, in words
+fn import_when[im]
+    if im.by_hand
+        return 'by hand'
+    if im.days eq 'each'
+        return 'each day at `im.at`, `im.zone`'
+    if im.days eq 'weekdays'
+        return 'each weekday at `im.at`, `im.zone`'
+    return 'each market day at `im.at`, `im.zone`'
+
+--- an import in words: the table, the source and what is read
+fn import_words[im, origins, feds]
+    o = origin_named[origins, im.origin]
+    t = fed_named[feds, im.into]
+    how = 'by `join[import_keys[im, t], \', \']`'
+    if im.adds
+        how = 'its rows added as they come'
+    read_by = im.query
+    if im.part ne ''
+        read_by = 'custom/`im.part`.co\'s `im.called`'
+    return '`im.into` from `im.origin` (`o.engine`, read only), `read_by`, `how`; `import_when[im]`'
+
+--- words as comment lines, each at most 76 wide
+fn sx_comment[words]
+    lines = no_sx_texts[]
+    cur = ''
+    ws = split[words, ' ']
+    k = 0
+    while k lt len[ws]
+        w = ws[k]
+        k = k + 1
+        if w eq ''
+            continue
+        if cur ne '' and len['--- `cur` `w`'] gt 76
+            lines = push[lines, '--- `cur`']
+            cur = w
+        else if cur eq ''
+            cur = w
+        else
+            cur = '`cur` `w`'
+    if cur ne ''
+        lines = push[lines, '--- `cur`']
+    return lines
+
+fn sx_head[]
+    return ['--- GENERATED from the design by Build (lory/packages/design/generate.co).', '--- Never edited: Build writes it again.']
+
+--- the custom code files the imports (and after-imports) name
+fn import_parts[ims, after]
+    found = no_sx_texts[]
+    for im in ims
+        if im.part ne '' and im.part not in found
+            found = push[found, im.part]
+    if after ne '' and sx_part[after] ne '' and sx_part[after] not in found
+        found = push[found, sx_part[after]]
+    return found
+
+--- imports/imported.co: each import a function that reads its source and
+--- writes its table by design.rows
+fn imported_code[design, kept]
+    origins = origins_of[design]
+    ims = imports_of[design]
+    feds = feds_of[design]
+    bt = '\`'
+    lines = sx_head[]
+    lines = concat[lines, sx_comment['The imports of the app, a function each: its source read (read only, at the address the machine keeps in the variable the source names), and the rows written to the table it fills by design.rows\' checked path. imports/<import>.co runs one, imports/all.co every one in order, each from the app\'s folder.']]
+    lines = push[lines, 'use db, frame, magpie']
+    lines = push[lines, 'use design.imports as imported']
+    lines = push[lines, 'use design.rows as table_rows']
+    for p in import_parts[ims, '']
+        lines = push[lines, 'use custom.`p` as custom_`p`']
+    done_tables = no_sx_texts[]
+    k = 0
+    while k lt len[ims]
+        im = ims[k]
+        k = k + 1
+        t = fed_named[feds, im.into]
+        if t.id in done_tables
+            continue
+        done_tables = push[done_tables, t.id]
+        lines = push[lines, '']
+        lines = push[lines, '--- `t.id`: its columns, their kinds, its key and the columns a row needs']
+        lines = push[lines, 'fn `sx_named[t.id, kept]`_declared[]']
+        lines = push[lines, '    return table_rows.declared[`sx_lit[t.id]`, `sx_lits[t.names]`, `sx_lits[t.kinds]`, `sx_lits[import_keys[im, t]]`, `sx_lits[t.needed]`]']
+    for im in ims
+        o = origin_named[origins, im.origin]
+        t = fed_named[feds, im.into]
+        n = sx_named[im.id, kept]
+        lines = push[lines, '']
+        lines = concat[lines, sx_comment['import `im.id`: `import_words[im, origins, feds]`']]
+        lines = push[lines, 'fn `n`_run[data, given]']
+        lines = push[lines, '    url = imported.address_of[`sx_lit[o.id]`, `sx_lit[o.engine]`, `sx_lit[o.variable]`]']
+        lines = push[lines, '    if not url.ok']
+        lines = push[lines, '        return error[\'`bt`url.reason`bt`\']']
+        lines = push[lines, '    conn = db.connect[\'`bt`url`bt`\']']
+        if im.part ne ''
+            lines = push[lines, '    got = custom_`im.part`.`im.called`[conn, data, given]']
+        else
+            vals = no_sx_texts[]
+            for a in im.handed_args
+                vals = push[vals, 'imported.arg_given[given, `sx_lit[a.name]`, `sx_lit[a.fallback]`]']
+            if len[vals] eq 0
+                lines = push[lines, '    got = imported.query_asked[conn, `sx_lit[im.query]`, slice[[\'\'], 0, 0]]']
+            else
+                lines = push[lines, '    got = imported.query_asked[conn, `sx_lit[im.query]`, [`join[vals, \', \']`]]']
+        lines = push[lines, '    if not got.ok']
+        lines = push[lines, '        return error[\'`bt`got.reason`bt`\']']
+        keyed = 'true'
+        if im.adds
+            keyed = 'false'
+        lines = push[lines, '    return table_rows.import_written[\'`bt`data`bt`/`t.id`\', `sx_named[t.id, kept]`_declared[], got, `keyed`]']
+        --- (how the run went, as a value that cannot fail: a failed value
+        --- handed to a function is no call, so imports/all.co reads this)
+        lines = push[lines, '']
+        lines = push[lines, '--- how import `im.id` went: the rows it wrote, or why it wrote none']
+        lines = push[lines, 'fn `n`_ran[data, given]']
+        lines = push[lines, '    r = `n`_run[data, given]']
+        lines = push[lines, '    if not r.ok']
+        lines = push[lines, '        return imported.ran_failed[\'`bt`r.reason`bt`\']']
+        lines = push[lines, '    return imported.ran_with[r]']
+    lines = push[lines, '']
+    return join[lines, '\n']
+
+--- the app's data folder, as app.yaml names it (`data` where none is said)
+fn sx_data_folder[design]
+    path = '`design`/app.yaml'
+    if not exists[path]
+        return 'data'
+    t = yaml.read_json[path]
+    if not t.ok
+        return 'data'
+    j = json[t]
+    if not j.ok
+        return 'data'
+    d = sx_tx[sx_listed[j, 'application'], 'data']
+    if d eq '' or starts[d, '/'] or starts[d, '.'] or '..' in d
+        return 'data'
+    return d
+
+--- imports/<import>.co: one import as a program, run by hand or by Myna's
+--- scheduler (handed the data folder)
+fn import_program[design, im, kept]
+    origins = origins_of[design]
+    feds = feds_of[design]
+    bt = '\`'
+    lines = sx_head[]
+    lines = concat[lines, sx_comment['Import `im.id`: `import_words[im, origins, feds]`. Run from the app\'s folder: crow run -i `import_file[im, kept]` [data folder] [name=value ...]; Myna\'s scheduler runs it so when it is due, handed the data folder. Nothing here writes the source.']]
+    lines = push[lines, 'use design.imports as imported']
+    lines = push[lines, 'use imports.imported as each_import']
+    lines = push[lines, '']
+    lines = push[lines, 'fn main[]']
+    lines = push[lines, '    given = args[]']
+    lines = push[lines, '    data = imported.data_given[given, `sx_lit[sx_data_folder[design]]`]']
+    lines = push[lines, '    done = each_import.`sx_named[im.id, kept]`_run[data, given]']
+    lines = push[lines, '    if not done.ok']
+    lines = push[lines, '        if starts[\'`bt`done.reason`bt`\', \'kept\']']
+    lines = push[lines, '            log[\'said: `bt`done.reason`bt`\']']
+    lines = push[lines, '            return']
+    lines = push[lines, '        log[\'fault: `bt`done.reason`bt`\']']
+    lines = push[lines, '        exit[1]']
+    lines = push[lines, '    log[\'said: `bt`done`bt` rows of `im.into` imported from `im.origin`\']']
+    lines = push[lines, '']
+    lines = push[lines, 'main[]']
+    lines = push[lines, '']
+    return join[lines, '\n']
+
+--- imports/all.co: every import in the order data.yaml lists them, each
+--- run kept, what each did said, then the custom code after-imports names
+--- handed what they did (a row an import: import_id, table, copied, held,
+--- problem, took_ms)
+fn import_all_program[design, kept]
+    ims = imports_of[design]
+    after = after_imports_of[design]
+    bt = '\`'
+    lines = sx_head[]
+    lines = concat[lines, sx_comment['Every import of the app, in the order data.yaml lists them. Run from the app\'s folder: crow run -i imports/all.co [data folder] [name=value ...] (each import takes the words it names). Each run is kept beside the schedules\' (_schedule_runs); a problem that starts "kept" is a table left as it was, not a failure.']]
+    lines = push[lines, 'use frame, magpie']
+    lines = push[lines, 'use design.imports as imported']
+    lines = push[lines, 'use imports.imported as each_import']
+    if after ne ''
+        lines = push[lines, 'use custom.`sx_part[after]` as custom_`sx_part[after]`']
+    lines = push[lines, '']
+    lines = push[lines, 'fn main[]']
+    lines = push[lines, '    given = args[]']
+    lines = push[lines, '    data = imported.data_given[given, `sx_lit[sx_data_folder[design]]`]']
+    lines = push[lines, '    ids = slice[[\'\'], 0, 0]']
+    lines = push[lines, '    tables = slice[[\'\'], 0, 0]']
+    lines = push[lines, '    problems = slice[[\'\'], 0, 0]']
+    lines = push[lines, '    copied = []']
+    lines = push[lines, '    held = []']
+    lines = push[lines, '    took = []']
+    lines = push[lines, '    began_all = float[now[]]']
+    i = 0
+    while i lt len[ims]
+        im = ims[i]
+        r = 'r_`i`'
+        lines = push[lines, '    --- `im.id`: `im.into`']
+        lines = push[lines, '    began_`i` = float[now[]]']
+        lines = push[lines, '    `r` = each_import.`sx_named[im.id, kept]`_ran[data, given]']
+        lines = push[lines, '    took_`i` = int[(float[now[]] - began_`i`) * 1000.0]']
+        lines = push[lines, '    ids = push[ids, `sx_lit[im.id]`]']
+        lines = push[lines, '    tables = push[tables, `sx_lit[im.into]`]']
+        lines = push[lines, '    copied = push[copied, `r`.count]']
+        lines = push[lines, '    problems = push[problems, `r`.problem]']
+        lines = push[lines, '    held = push[held, imported.held_rows[\'`bt`data`bt`/`im.into`\']]']
+        lines = push[lines, '    took = push[took, took_`i`]']
+        lines = push[lines, '    kept_`i` = imported.kept_run[data, `sx_lit[im.id]`, str[moment[began_`i`]], took_`i`, imported.said_of[`r`, `sx_lit[im.into]`], imported.failed_of[`r`]]']
+        i = i + 1
+    lines = push[lines, '    done = frame.new[import_id = ids, table = tables, copied = copied, held = held, problem = problems, took_ms = took]']
+    if after ne ''
+        lines = push[lines, '    noted = custom_`sx_part[after]`.`sx_called[after]`[data, given, done]']
+        lines = push[lines, '    if not noted.ok']
+        lines = push[lines, '        log[\'after-imports: `bt`noted.reason`bt`\']']
+    lines = push[lines, '    log[imported.all_said[done, int[(float[now[]] - began_all) * 1000.0]]]']
+    lines = push[lines, '    if imported.all_failed[done] gt 0']
+    lines = push[lines, '        exit[1]']
+    lines = push[lines, '']
+    lines = push[lines, 'main[]']
+    lines = push[lines, '']
+    return join[lines, '\n']
+
+--- the first lines of an import's custom code file, every function the
+--- imports (and after-imports) call of it
+fn import_stub[design, part]
+    ims = imports_of[design]
+    feds = feds_of[design]
+    after = after_imports_of[design]
+    lines = ['--- Custom code of the imports: what a query of a source cannot say.']
+    lines = push[lines, '--- Written by hand; Build wrote these first lines and never writes over']
+    lines = push[lines, '--- the file.']
+    lines = push[lines, 'use db, frame, magpie']
+    for im in ims
+        if im.part eq part
+            t = fed_named[feds, im.into]
+            lines = push[lines, '']
+            lines = push[lines, '--- import `im.id`: the rows of `t.id`, read from the source `im.origin`.']
+            lines = push[lines, '--- Takes: the source\'s connection, the app\'s data folder, the program\'s']
+            lines = push[lines, '--- words (name=value each).']
+            lines = push[lines, '--- Gives: the rows `t.id` is written with: `join[t.names, \', \']`.']
+            lines = push[lines, 'fn `im.called`[conn, data, given]']
+            lines = push[lines, '    return error[\'`part`.`im.called` is not written yet\', \'custom\']']
+    if after ne '' and sx_part[after] eq part
+        lines = push[lines, '']
+        lines = push[lines, '--- after every import: handed the data folder, the program\'s words and']
+        lines = push[lines, '--- what each import did (import_id, table, copied, held, problem, took_ms).']
+        lines = push[lines, 'fn `sx_called[after]`[data, given, done]']
+        lines = push[lines, '    return 0']
+    lines = push[lines, '']
+    return join[lines, '\n']
+
+--- Build's files of the imports, written: imports/imported.co, a program
+--- an import, imports/all.co, and the first lines of custom code not there
+--- yet. Answers the paths written (none where data.yaml has no import)
+fn import_files_written[design, target, kept]
+    wrote = no_sx_texts[]
+    ims = imports_of[design]
+    if len[ims] eq 0
+        return wrote
+    made = mkdir['`target`/imports']
+    w0 = write['`target`/imports/imported.co', imported_code[design, kept]]
+    wrote = push[wrote, '`target`/imports/imported.co']
+    for im in ims
+        path = '`target`/`import_file[im, kept]`'
+        w1 = write[path, import_program[design, im, kept]]
+        wrote = push[wrote, path]
+    w2 = write['`target`/imports/all.co', import_all_program[design, kept]]
+    wrote = push[wrote, '`target`/imports/all.co']
+    for p in import_parts[ims, after_imports_of[design]]
+        stub = '`target`/custom/`p`.co'
+        if not exists[stub]
+            made2 = mkdir['`target`/custom']
+            w3 = write[stub, import_stub[design, p]]
+            wrote = push[wrote, stub]
+    return wrote
+
+--- the imports Myna's scheduler runs, as schedules.json lists them (a
+--- line each, beside the flows'): an import by hand is not listed
+fn import_schedule_items[design, kept]
+    items = no_sx_texts[]
+    for im in imports_of[design]
+        if not im.by_hand
+            label = im.label
+            if label eq ''
+                label = 'import `im.id`'
+            pairs = ['"flow": `encode[im.id]`', '"label": `encode[label]`', '"program": `encode[import_file[im, kept]]`', '"days": `encode[im.days]`', '"at": `encode[im.at]`', '"zone": `encode[im.zone]`', '"writes": `encode[im.into]`', '"kind": "import"']
+            items = push[items, '    {`join[pairs, \', \']`}']
+    return items
+
+--- ---- described, for the designer ----
+
+fn sx_jtexts[xs]
+    items = no_sx_texts[]
+    for x in xs
+        items = push[items, encode[x]]
+    return '[`join[items, \', \']`]'
+
+--- the sources as describe gives them
+fn origins_json[design]
+    items = no_sx_texts[]
+    for o in origins_of[design]
+        items = push[items, '{"id": `encode[o.id]`, "kind": `encode[o.engine]`, "access": `encode[o.access]`, "env": `encode[o.variable]`}']
+    return '[`join[items, \', \']`]'
+
+--- the imports as describe gives them: what each reads, the table it
+--- fills, its key, how often, the values its query is handed and its program
+fn imports_json[design, kept]
+    origins = origins_of[design]
+    feds = feds_of[design]
+    items = no_sx_texts[]
+    for im in imports_of[design]
+        t = fed_named[feds, im.into]
+        code_named = ''
+        if im.part ne ''
+            code_named = '`im.part`.`im.called`'
+        sched = '"by-hand"'
+        if not im.by_hand
+            sched = '{"days": `encode[im.days]`, "at": `encode[im.at]`, "zone": `encode[im.zone]`}'
+        held_args = no_sx_texts[]
+        for a in im.handed_args
+            held_args = push[held_args, '{"arg": `encode[a.name]`, "default": `encode[a.fallback]`}']
+        adds = 'false'
+        if im.adds
+            adds = 'true'
+        pairs = ['"id": `encode[im.id]`', '"label": `encode[im.label]`', '"source": `encode[im.origin]`', '"query": `encode[im.query]`', '"custom": `encode[code_named]`', '"into": `encode[im.into]`', '"key": `sx_jtexts[import_keys[im, t]]`', '"adds": `adds`', '"schedule": `sched`', '"when": `encode[import_when[im]]`', '"with": [`join[held_args, \', \']`]', '"program": `encode[import_file[im, kept]]`']
+        items = push[items, '{`join[pairs, \', \']`}']
+    return '[`join[items, \', \']`]'
+
+--- ---- tests: a definition of the package's own under .crow/ ----
+
+fn sx_test_app[name, data_yaml]
+    d = '.crow/sources_test/`name`'
+    gone = rm[d]
+    made = mkdir['`d`/design']
+    made2 = mkdir['`d`/queries']
+    w = write['`d`/design/data.yaml', data_yaml]
+    w2 = write['`d`/design/app.yaml', 'application:\n  id: shop\n  data: rows\n']
+    w3 = write['`d`/queries/stock.sql', '-- the stock of a shop\nSELECT name, count FROM stock WHERE shop = ?\n']
+    return d
+
+fn sx_good_yaml[]
+    t = 'tables:\n  - id: stock\n    key: [name]\n    filled-by: import-stock\n    columns:\n      - { id: name, kind: text, needed: true }\n      - { id: count, kind: whole }\n'
+    t = '`t`sources:\n  - { id: shop-db, kind: sqlite, access: read-only, env: SHOP_DB }\n'
+    t = '`t`imports:\n  - id: import-stock\n    source: shop-db\n    query: queries/stock.sql\n    into: stock\n    key: [name]\n    with:\n      - { arg: shop, default: north }\n    schedule: { days: each, at: \'07:00\', zone: America/New_York }\n'
+    return t
+
+fn sx_says[found, words]
+    for f in found
+        if words in f
+            return true
+    return false
+
+fn sx_said[found]
+    return join[found, ' | ']
+
+test sources_and_imports_are_read_from_data_yaml[]
+    d = sx_test_app['read', sx_good_yaml[]]
+    os = origins_of['`d`/design']
+    assert[len[os] eq 1 and os[0].id eq 'shop-db' and os[0].engine eq 'sqlite' and os[0].variable eq 'SHOP_DB', 'a source read']
+    ims = imports_of['`d`/design']
+    im = ims[0]
+    assert[im.origin eq 'shop-db' and im.query eq 'queries/stock.sql' and im.into eq 'stock' and im.keys eq ['name'], 'an import read']
+    assert[not im.by_hand and im.days eq 'each' and im.at eq '07:00' and im.zone eq 'America/New_York', 'its schedule']
+    assert[len[im.handed_args] eq 1 and im.handed_args[0].name eq 'shop' and im.handed_args[0].fallback eq 'north', 'what its query is handed']
+    found = import_faults['`d`/design', d, no_sx_texts[]]
+    assert[len[found] eq 0, sx_said[found]]
+    filled_by_import['import-stock'] eq true
+    filled_by_import['samples/things.yaml'] eq false
+    filled_by_import['jobs/import.co'] eq false
+
+test the_checker_holds_a_source_read_only_its_address_the_machines[]
+    t = replace[sx_good_yaml[], 'access: read-only, env: SHOP_DB', 'access: read-write, address: \'sqlite://x.db\'']
+    d = sx_test_app['source', replace[t, 'kind: sqlite', 'kind: oracle']]
+    found = import_faults['`d`/design', d, no_sx_texts[]]
+    assert[sx_says[found, 'the source shop-db is a "oracle" database: postgres, clickhouse or sqlite'], sx_said[found]]
+    assert[sx_says[found, 'the source shop-db is not read only'], sx_said[found]]
+    assert[sx_says[found, 'the source shop-db says its address: where a source is and its password are the machine\'s settings'], sx_said[found]]
+    assert[sx_says[found, 'names no environment variable'], sx_said[found]]
+
+test the_checker_holds_an_import_to_its_source_query_table_key_and_schedule[]
+    t = replace[sx_good_yaml[], 'source: shop-db', 'source: shop-pg']
+    t = replace[t, 'key: [name]\n    with', 'key: [count]\n    with']
+    t = replace[t, 'at: \'07:00\'', 'at: \'7am\'']
+    t = replace[t, 'filled-by: import-stock', 'filled-by: jobs/fill.co']
+    d = sx_test_app['import', t]
+    found = import_faults['`d`/design', d, ['import-stock']]
+    assert[sx_says[found, 'the import import-stock has the id of a flow'], sx_said[found]]
+    assert[sx_says[found, 'reads the source shop-pg, which data.yaml does not declare'], sx_said[found]]
+    assert[sx_says[found, 'fills stock, which says it is filled by jobs/fill.co: say filled-by: import-stock'], sx_said[found]]
+    assert[sx_says[found, 'writes by [count], and stock\'s key is [name]'], sx_said[found]]
+    assert[sx_says[found, 'runs at "7am": a time of the day is HH:MM'], sx_said[found]]
+    w = write['`d`/queries/stock.sql', 'DELETE FROM stock WHERE shop = ?']
+    q = import_faults['`d`/design', d, no_sx_texts[]]
+    assert[sx_says[q, 'queries/stock.sql starts with DELETE: an import only reads'], sx_said[q]]
+    w2 = write['`d`/queries/stock.sql', 'SELECT name, count FROM stock']
+    holes = import_faults['`d`/design', d, no_sx_texts[]]
+    assert[sx_says[holes, 'queries/stock.sql holds 0 ?, and the import hands it 1 values'], sx_said[holes]]
+    none = sx_test_app['none', replace[sx_good_yaml[], '    schedule: { days: each, at: \'07:00\', zone: America/New_York }\n', '']]
+    said = import_faults['`none`/design', none, no_sx_texts[]]
+    assert[sx_says[said, 'says not how often'], sx_said[said]]
+    stray = sx_test_app['stray', replace[sx_good_yaml[], 'filled-by: import-stock', 'filled-by: import-stocks']]
+    st = import_faults['`stray`/design', stray, no_sx_texts[]]
+    assert[sx_says[st, 'the table stock is filled by import-stocks, which is no import of data.yaml'], sx_said[st]]
+
+test build_writes_an_import_as_a_program_over_one_module[]
+    d = sx_test_app['build', sx_good_yaml[]]
+    code = imported_code['`d`/design', ['all']]
+    assert['fn stock_declared[]\n    return table_rows.declared[\'stock\', [\'name\', \'count\'], [\'text\', \'whole\'], [\'name\'], [\'name\']]' in code, code]
+    assert['    url = imported.address_of[\'shop-db\', \'sqlite\', \'SHOP_DB\']' in code, code]
+    assert['    got = imported.query_asked[conn, \'queries/stock.sql\', [imported.arg_given[given, \'shop\', \'north\']]]' in code, code]
+    assert['    return table_rows.import_written[\'\`data\`/stock\', stock_declared[], got, true]' in code, code]
+    program = import_program['`d`/design', imports_of['`d`/design'][0], ['all']]
+    assert['data = imported.data_given[given, \'rows\']' in program and 'each_import.import_stock_run[data, given]' in program, program]
+    every = import_all_program['`d`/design', ['all']]
+    assert['r_0 = each_import.import_stock_ran[data, given]' in every, every]
+    items = import_schedule_items['`d`/design', ['all']]
+    assert[len[items] eq 1 and '"program": "imports/import_stock.co"' in items[0] and '"kind": "import"' in items[0], items[0]]
+    dj = json[imports_json['`d`/design', ['all']]]
+    assert[dj.ok, 'describe gives the imports as JSON']
+    oj = json[origins_json['`d`/design']]
+    assert[oj.ok, 'and the sources']

@@ -109,8 +109,10 @@ The page stands 1.75 m away, a little below the eyes:
   title, Again (asks the server for the tree anew) and Centre (stands the
   page in front of the reader again, and puts back what was moved).
 - **Keyboard.** A drawn keyboard comes up under a field that has the focus,
-  its keys pressed by the ray. Enter sends the field's form and puts the
-  keyboard away. It is the only keyboard: in a headset's session no field
+  its keys pressed by the ray: the digits, the letters, and on its foot's
+  row `,` `-` `/` `:` before the space (`_` `@` `+` on the same keys with
+  the shift on), so a date, a time and an address can be typed. Enter
+  sends the field's form and puts the keyboard away. It is the only keyboard: in a headset's session no field
   of the page takes the focus, so the headset's own keyboard does not come
   up over it (Meta's browser raises its keyboard for a page's focused
   field, and hands the page only the field's whole value, not its keys).
@@ -279,7 +281,10 @@ console), `drawn_press(name)` presses what `lory_targets()` names so (or
 its id: `grab:page`, `key:a`) as a controller's trigger does — the pointer
 on it, the trigger down one frame and up the next — and
 `drawn_type(words)` presses the drawn keyboard's keys for them while a
-field has the focus. Both answer a promise.
+field has the focus (the shift pressed before a face the keys show only
+with it, and again after; a character with no key is left out and named
+in `drawn_untyped`). Both answer a promise, true where every press was
+made.
 
 On a desk, in Studio's made-up headset, finchdash's Execution page costs:
 

@@ -1,0 +1,267 @@
+--- design.imports: what an import's program needs as it runs. Build writes
+--- each import of data.yaml (`imports:`) as a program of its own,
+--- imports/<id>.co, over one module, imports/imported.co, whose functions
+--- read a source and hand the rows to design.rows (`imported`), the
+--- checked path every write of a table takes.
+---
+--- A source is read only, and where it is and its password are the
+--- machine's settings, never the definition's: the source names an
+--- environment variable (`env:`) that holds its address. A query is a
+--- file of the app's queries/ folder, one SELECT (or WITH … SELECT), read
+--- as the program runs and held to that before it is sent. An import's
+--- arguments are its program's words, each `name=value`; its data folder
+--- is the first word that is no argument (`data` where none is given),
+--- as Myna's scheduler hands it.
+use db, frame, magpie
+
+--- the engines a source may be, and the address each is reached by
+fn engines[]
+    return ['postgres', 'clickhouse', 'sqlite']
+
+fn _schemes_of[engine]
+    if engine eq 'postgres'
+        return ['postgres://', 'postgresql://']
+    if engine eq 'clickhouse'
+        return ['clickhouse://']
+    if engine eq 'sqlite'
+        return ['sqlite://']
+    return slice[[''], 0, 0]
+
+--- the data folder an import writes: the first word that is no
+--- `name=value` argument, `fallback` where none is
+fn data_given[given, fallback]
+    for w in given
+        if not ('=' in w) and w ne ''
+            return w
+    return fallback
+
+--- an argument's value (`name=value`), `fallback` where none is given or
+--- it is given empty
+fn arg_given[given, name, fallback]
+    lead = '`name`='
+    found = fallback
+    for w in given
+        if starts[w, lead]
+            v = trim[slice[w, len[lead], len[w]]]
+            if v ne ''
+                found = v
+    return found
+
+--- a source's address, from the environment variable it names: refused
+--- where none is set, where it is not an address of the source's engine,
+--- or (a sqlite file) where the file is not there: reading never makes a
+--- database
+fn address_of[id, engine, variable]
+    url = env[variable, '']
+    if url eq ''
+        return error['the source `id` has no address on this machine: set `variable` (where a source is and its password are the machine\'s settings, never the definition\'s)']
+    fits_engine = false
+    for s in _schemes_of[engine]
+        if starts[url, s]
+            fits_engine = true
+    if not fits_engine
+        return error['the source `id` is a `engine` database, and `variable` holds no `engine` address']
+    if engine eq 'sqlite'
+        db_file = slice[url, 9, len[url]]
+        if '?' in db_file
+            db_file = split[db_file, '?'][0]
+        if not exists[db_file]
+            return error['the source `id` is the sqlite file `db_file`, which is not there']
+    return url
+
+--- a statement's words in capitals, its quoted words and comments left out
+fn _bare[sql]
+    out = ''
+    quoted = false
+    i = 0
+    n = len[sql]
+    while i lt n
+        c = slice[sql, i, i + 1]
+        if quoted
+            if c eq '\''
+                quoted = false
+            i = i + 1
+            continue
+        if c eq '\''
+            quoted = true
+            out = '`out` '
+            i = i + 1
+            continue
+        if c eq '-' and slice[sql, i, i + 2] eq '--'
+            while i lt n and slice[sql, i, i + 1] ne '\n'
+                i = i + 1
+            out = '`out` '
+            continue
+        out = '`out``c`'
+        i = i + 1
+    return upper[out]
+
+--- an opening bracket, as text
+fn _opening[]
+    return '('
+
+--- why a query is not one that only reads ('' where it is): one
+--- statement, a SELECT or a WITH, and no INTO (a SELECT that makes a table)
+fn read_only_fault[sql]
+    bare = trim[_bare[sql]]
+    if ends[bare, ';']
+        bare = trim[slice[bare, 0, len[bare] - 1]]
+    if bare eq ''
+        return 'the query is empty'
+    if ';' in bare
+        return 'the query is more than one statement: an import reads one SELECT'
+    spaced = replace[bare, '\n', ' ']
+    spaced = replace[spaced, '\t', ' ']
+    spaced = replace[spaced, _opening[], ' ']
+    words = split[spaced, ' ']
+    first = ''
+    for w in words
+        if first eq '' and w ne ''
+            first = w
+    if first ne 'SELECT' and first ne 'WITH'
+        return 'the query starts with `first`: an import only reads, a SELECT (or WITH … SELECT)'
+    for w in words
+        if w eq 'INTO' or w eq 'INSERT' or w eq 'UPDATE' or w eq 'DELETE' or w eq 'DROP' or w eq 'ALTER' or w eq 'CREATE' or w eq 'TRUNCATE' or w eq 'GRANT'
+            return 'the query says `w`: an import only reads'
+    return ''
+
+--- how many `?` a query holds outside its quoted words and comments
+fn holes_of[sql]
+    bare = _bare[sql]
+    n = 0
+    i = 0
+    while i lt len[bare]
+        if slice[bare, i, i + 1] eq '?'
+            n = n + 1
+        i = i + 1
+    return n
+
+--- the rows a query file answers: read, held to reading only and to the
+--- values handed for its `?` (each as text: a query casts where it needs
+--- a number, `?::int`), then asked of the connection
+fn query_asked[conn, path, vals]
+    sql = read[path]
+    if not sql.ok
+        return error['the query `path` cannot be read: `sql.reason`']
+    why = read_only_fault[sql]
+    if why ne ''
+        return error['`path`: `why`']
+    holes = holes_of[sql]
+    if holes ne len[vals]
+        return error['`path` holds `holes` ?, and the import hands it `len[vals]` values (with:)']
+    if len[vals] eq 0
+        return query[conn, sql]
+    return query[conn, sql, vals]
+
+--- how many rows a table's log holds (every version), 0 where it holds none
+fn held_rows[dir]
+    if not exists[dir]
+        return 0
+    n = magpie.head[dir]
+    if not n.ok
+        return 0
+    if n lt 0
+        return 0
+    return n
+
+--- a run of an import kept beside the schedules' runs (the data folder's
+--- `_schedule_runs`, as Myna's scheduler keeps them), so the designer's
+--- "Its last runs" shows it and the scheduler counts it as a run
+fn kept_run[data, id, at, took_ms, said, fault]
+    w = magpie.batch['`data`/_schedule_runs', frame.new[flow = [id], at = [at], took_ms = [took_ms], said = [said], fault = [fault]], by = ['flow', 'at']]
+    if not w.ok
+        return error['the run of `id` was not kept: `w.reason`']
+    return 1
+
+--- ---- what imports/all.co says of each import's answer ----
+---
+--- A value that can fail, handed to a function, is no call: the failure
+--- stands in its place. So each import's answer reaches imports/all.co as
+--- a Ran, which cannot fail: the rows it wrote, or why it wrote none.
+
+struct Ran [count, problem]
+
+--- an import that wrote `n` rows
+fn ran_with[n]
+    return Ran[n, '']
+
+--- an import that wrote nothing, and why (a reason that starts "kept" is a
+--- table left as it was)
+fn ran_failed[why]
+    return Ran[0, why]
+
+--- what a run kept says: the rows written, or a table kept as it was
+fn said_of[r, table_id]
+    if r.problem ne ''
+        if starts[r.problem, 'kept']
+            return r.problem
+        return ''
+    return '`r.count` rows of `table_id` imported'
+
+--- a run's fault: '' where it ran, or kept a table as it was
+fn failed_of[r]
+    if starts[r.problem, 'kept']
+        return ''
+    return r.problem
+
+--- how many imports failed (a table kept as it was is no failure)
+fn all_failed[done]
+    n = 0
+    for p in done.problem
+        t = '`p`'
+        if t ne '' and not starts[t, 'kept']
+            n = n + 1
+    return n
+
+--- a line an import, and the whole: rows, time, and how it went
+fn all_said[done, took_ms]
+    lines_said = slice[[''], 0, 0]
+    rows = 0
+    i = 0
+    while i lt len[done]
+        t = '`done.table[i]`: `done.copied[i]` rows'
+        p = '`done.problem[i]`'
+        if p ne ''
+            t = '`t` — `p`'
+        lines_said = push[lines_said, t]
+        n = int[done.copied[i]]
+        if n.ok
+            rows = rows + n
+        i = i + 1
+    failed = all_failed[done]
+    how = 'ok'
+    if failed gt 0
+        how = '`failed` failed'
+    lines_said = push[lines_said, 'imported `rows` rows of `len[done]` imports in `took_ms` ms (`how`)']
+    return join[lines_said, '\n']
+
+test an_imports_arguments_and_data_folder_are_its_words[]
+    given = ['rows', 'days=3', 'day=', 'all=true']
+    data_given[given, 'data'] eq 'rows'
+    data_given[['days=3'], 'data'] eq 'data'
+    arg_given[given, 'days', '1'] eq '3'
+    arg_given[given, 'day', 'none'] eq 'none'
+    arg_given[given, 'hours', '48'] eq '48'
+
+test a_query_only_reads[]
+    read_only_fault['SELECT id FROM t WHERE a = ?'] eq ''
+    read_only_fault['  -- the newest\nWITH x AS (SELECT 1) SELECT * FROM x;'] eq ''
+    read_only_fault['SELECT \'a; DROP\' AS w FROM t'] eq ''
+    assert['only reads' in read_only_fault['DELETE FROM t'], read_only_fault['DELETE FROM t']]
+    assert['more than one statement' in read_only_fault['SELECT 1; DROP TABLE t'], 'two statements']
+    assert['says INTO' in read_only_fault['SELECT * INTO copy FROM t'], 'a SELECT that makes a table']
+    len[_opening[]] eq 1
+    assert['says INTO' in read_only_fault['SELECT a FROM(SELECT 1 INTO x)'], 'INTO after a bracket']
+    holes_of['SELECT a FROM t WHERE b = ? AND c = \'?\' -- ?\n AND d = ?'] eq 2
+
+test an_imports_answer_is_said_and_a_table_kept_is_no_failure[]
+    said_of[ran_with[3], 'stock'] eq '3 rows of stock imported'
+    failed_of[ran_with[3]] eq ''
+    failed_of[ran_failed['no such table: stock']] eq 'no such table: stock'
+    said_of[ran_failed['no such table: stock'], 'stock'] eq ''
+    failed_of[ran_failed['kept: 2026-11-06 was copied before']] eq ''
+    said_of[ran_failed['kept: 2026-11-06 was copied before'], 'bars'] eq 'kept: 2026-11-06 was copied before'
+
+test a_sources_address_is_the_machines[]
+    none = address_of['shop', 'sqlite', 'DESIGN_TEST_NO_SUCH_VARIABLE']
+    assert[not none.ok and 'set DESIGN_TEST_NO_SUCH_VARIABLE' in none.reason, none.reason]

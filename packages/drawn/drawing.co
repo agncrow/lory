@@ -20,7 +20,9 @@
 ---        when a day or a time is chosen, written as an HTML input writes it)
 ---   s    a select: `__select:<bind>`
 ---   t    a checkbox or a toggle: `__field:<bind>`, "true" or "false"
----   c    radio buttons or tabs: `__field:<bind>`, the choice
+---   c    radio buttons or tabs: `__field:<bind>`, the choice (the kit's
+---        pagination, tabs of class `kit-pages`, is Lory's pagination: its
+---        page's number)
 ---   r    a slider: `__field:<bind>`, its number
 ---   w    a table's rows: the row chosen (its actions shown) and its click
 ---   a    a table's action, for the chosen row (`a:key:k`)
@@ -33,6 +35,8 @@ use lory.gui
 use lory.icons
 use lory.calendar
 use lory.pickers
+use lory.display
+use lory.navigation
 use tree
 use vr
 use widgets
@@ -41,16 +45,32 @@ use widgets
 --- across the panel it is drawn on (for a table's columns), the current
 --- page's path (its link is shown chosen), and where the tree last changed
 --- (`tree.Marks`: each element, table and chart is kept by gui as it was
---- laid while it has not, `gui.kept_as`; none where `gen` is 0)
-struct Ctx [th, wide, path, marks]
+--- laid while it has not, `gui.kept_as`; none where `gen` is 0), and the
+--- face its words are in (`mono` under an element in the monospace face,
+--- as the HTML page's are: `faced`)
+struct Ctx [th, wide, path, marks, face]
 
 --- a context of no kept parts
 fn ctx[th, wide, path]
-    Ctx[th, wide, path, tree.no_marks[]]
+    Ctx[th, wide, path, tree.no_marks[], '']
 
 --- a send: the event, its value as the page sends it ('' none: `given`),
 --- and for a form's submit, that it is one
 struct Send [event, value, given, form]
+
+--- a slider moved in the drawn page and not yet let go (main.co holds it
+--- for a moment after each move): its node's key and the value it was
+--- moved to, drawn over the value the server's tree holds, which runs
+--- behind what the slider sends (-1 none)
+struct SlidHeld [key, said]
+
+--- the value a slider of this key is drawn at: the one it was moved to
+--- while that is held, else the tree's
+fn slider_shown[key, v]
+    h = recall['drawn.slid.shown', SlidHeld[-1, '']]
+    if '`h.key`' eq '`key`'
+        return number_of[h.said, v]
+    v
 
 fn no_sends[]
     slice[[Send['', '', false, false]], 0, 0]
@@ -104,6 +124,41 @@ fn _columnar[t]
 fn _flag[d, name]
     v = tree.opt[d, name, '']
     v eq 'true'
+
+--- whether an element is in the monospace face, as the HTML page sets
+--- it: `font = 'mono'`, or code (`pre`, `code`, `kbd`)
+fn mono_here[d]
+    if d.node ne 'element'
+        return false
+    t = d.tag
+    t eq 'pre' or t eq 'code' or t eq 'kbd' or tree.opt[d, 'font', ''] eq 'mono'
+
+--- the context for an element and what is under it: in the monospace
+--- face from an element in it down, as the page's own CSS has it
+fn faced[x, d]
+    if x.face ne 'mono' and mono_here[d]
+        x.face = 'mono'
+    x
+
+--- whether an element's words are all its children's in the monospace
+--- face (a line of `code` alone)
+fn _words_mono[d]
+    if len[d.kids] eq 0
+        return false
+    for k in d.kids
+        if not mono_here[k]
+            return false
+    true
+
+--- the words of a `pre` as it holds them: its spaces and its lines kept,
+--- less a line break first and the ones at its end
+fn _preformed[t]
+    w = t
+    if starts[w, '\n']
+        w = slice[w, 1, len[w]]
+    while ends[w, '\n']
+        w = slice[w, 0, len[w] - 1]
+    w
 
 --- whether the node stands raised over the page, on a panel of its own:
 --- a modal or a drawer open, or a dialog (the runtime's question is one)
@@ -235,9 +290,10 @@ fn form_over[root, path]
 fn node_of[x, d, above]
     k = d.node
     if k eq 'text'
-        return gui.text[tree.opt[d, 'text', ''], 15.0, 'ink']
+        return gui.text[tree.opt[d, 'text', ''], 15.0, 'ink', face = x.face]
     if k eq 'element'
-        return _kept[x, d, above, _element_of[x, d, above], len[d.kids] gt 0]
+        fx = faced[x, d]
+        return _kept[fx, d, above, _element_of[fx, d, above], len[d.kids] gt 0]
     if k eq 'control'
         return _control_of[x, d, above]
     if k eq 'rows'
@@ -245,7 +301,7 @@ fn node_of[x, d, above]
     if k eq 'chart'
         return _kept[x, d, above, _chart_of[x, d, above], true]
     if k eq 'markup'
-        return gui.text[markup_words[tree.opt[d, 'html', '']], 15.0, 'ink']
+        return gui.text[markup_words[tree.opt[d, 'html', '']], 15.0, 'ink', face = x.face]
     if k eq 'failed'
         return gui.text[tree.opt[d, 'text', ''], 15.0, 'danger']
     --- (a widget: what its module's `.drawn.json` says it is drawn as,
@@ -310,7 +366,10 @@ fn _words_tone[x, d, words]
     if t eq 'small'
         size = 13.0
     tone = vr.tone_of[tree.opt[d, 'color', 'text']]
-    gui.text[words, size, tone]
+    face = x.face
+    if face eq '' and _words_mono[d]
+        face = 'mono'
+    gui.text[words, size, tone, face = face]
 
 fn _all_words_of[d]
     out = no_texts_of[]
@@ -492,27 +551,302 @@ fn _element_of[x, d, above]
 fn _gap[x, d, otherwise]
     vr.space_of[x.th, tree.opt[d, 'gap', ''], otherwise]
 
+--- the kit's component an element is, by the class the kit's view gives
+--- it (`kit-stat`, `kit-group`): '' for an element of no component
+fn kit_of[d]
+    classes = split[tree.opt[d, 'class', ''], ' ']
+    i = 0
+    while i lt len[classes]
+        if starts[classes[i], 'kit-']
+            return slice[classes[i], 4, len[classes[i]]]
+        i = i + 1
+    ''
+
+--- the kit's stat: Lory's statistic on a tile, its label over its value
+--- as the page's own stands (the kit's manifest names `display.statistic`)
+fn _kit_stat[d]
+    label = ''
+    value = ''
+    --- (its value in its tone, as the page's: the colour its value's
+    --- element names, up good and down bad, or else the stat's `tone-`)
+    tone = _stat_tone[d]
+    seen = 0
+    kids = d.kids
+    i = 0
+    while i lt len[kids]
+        w = words_in[kids[i]]
+        if w ne ''
+            if seen eq 0
+                label = w
+            if seen eq 1
+                value = w
+                if tree.opt[kids[i], 'color', ''] ne ''
+                    tone = vr.tone_of[tree.opt[kids[i], 'color', '']]
+            seen = seen + 1
+        i = i + 1
+    gui.panel[[display.statistic[value, label, size = 22.0, tone = tone, label_first = true]], gap = 0.0, pad = 12.0]
+
+--- the tone a stat's class names, as Lory's tones are called: `ink` for
+--- plain or none, `warning` for a warning
+fn _stat_tone[d]
+    t = _kit_tone[d, 'ink']
+    if t eq 'muted' and 'tone-plain' in split[tree.opt[d, 'class', ''], ' ']
+        return 'ink'
+    if t eq 'warn'
+        return 'warning'
+    vr.tone_of[t]
+
+--- the kit's group: Lory's card, the group's label its title and the
+--- group's own body under it (the kit's manifest names `display.card`).
+--- A group drawn inside another's card (the kit's `kit-inner`, its
+--- heading an h4) is Lory's card in that card, its heading the card's
+--- smaller subtitle, so the two read as one (VR and AR the same)
+fn _kit_group[x, d, above]
+    title = ''
+    rest = _no_nodes[]
+    under = _under[x, d, above]
+    inner = 'kit-inner' in split[tree.opt[d, 'class', ''], ' ']
+    head = 'h3'
+    if inner
+        head = 'h4'
+    kids = d.kids
+    i = 0
+    while i lt len[kids]
+        k = kids[i]
+        if title eq '' and k.node eq 'element' and k.tag eq head
+            title = words_in[k]
+        else
+            if not _elsewhere[k]
+                rest = push[rest, node_of[x, k, under]]
+        i = i + 1
+    if inner
+        return display.card[rest, subtitle = title]
+    display.card[rest, title = title]
+
+--- the tone a kit component's class names (`tone-up`), `otherwise`
+--- where it names none, as Lory's tones are called: up is success, down
+--- is danger, plain is muted
+fn _kit_tone[d, otherwise]
+    classes = split[tree.opt[d, 'class', ''], ' ']
+    i = 0
+    while i lt len[classes]
+        c = classes[i]
+        if starts[c, 'tone-']
+            named = slice[c, 5, len[c]]
+            if named eq 'up'
+                return 'success'
+            if named eq 'down'
+                return 'danger'
+            if named eq 'plain'
+                return 'muted'
+            return named
+        i = i + 1
+    otherwise
+
+--- the kit's chip: Lory's chip of its words, in its tone; pressed by none
+fn _kit_chip[d]
+    display.chip['', words_in[d], tone = _kit_tone[d, 'muted']]
+
+--- the kit's list: its label, then Lory's list of an entry a line (each
+--- entry the words of a `kit-entry`), or its empty state's words where it
+--- has none. An entry that is pressed (a button of the page's, with its
+--- click: `kit-pressed`, list.yaml's `entry`) is Lory's button, `p:key`,
+--- sending its click; one shut is its words alone, pressed by none
+fn _kit_list[d]
+    label = ''
+    rest = ''
+    kids = d.kids
+    i = 0
+    while i lt len[kids]
+        k = kids[i]
+        if k.node eq 'element' and label eq '' and k.tag ne 'stack'
+            label = words_in[k]
+        else if k.node eq 'element'
+            rest = words_in[k]
+        i = i + 1
+    entries = _no_nodes[]
+    for k in _entries_in[d]
+        if len[click_of[k]] gt 0 and not _flag[k, 'disabled']
+            --- (a Lory button, pressed as the page's own buttons are: an
+            --- entry of Lory's list is pressed in the room's focus alone)
+            entries = push[entries, gui.button['p:`k.key`', words_in[k]]]
+        else
+            entries = push[entries, display.list_item['', words_in[k]]]
+    if len[entries] eq 0
+        return gui.column[[gui.note[label], gui.text[rest, 15.0, 'muted']], gap = 4.0]
+    --- (a list on a line, list.yaml's `lays: row`: its entries side by
+    --- side, Lory's chips or buttons, onto the next line where the panel
+    --- is too narrow)
+    if 'kit-row' in split[tree.opt[d, 'class', ''], ' ']
+        return gui.column[[gui.note[label], gui.row[_row_entries[d], gap = 6.0, align = 'center', wrap = true]], gap = 4.0]
+    gui.column[[gui.note[label], display.list_of['l:`d.key`', entries]], gap = 4.0]
+
+--- the entries of a list on a line: a pressed one Lory's button (`p:key`,
+--- its click), one of words or shut a chip of its words
+fn _row_entries[d]
+    found = _no_nodes[]
+    for k in _entries_in[d]
+        if len[click_of[k]] gt 0 and not _flag[k, 'disabled']
+            found = push[found, gui.quiet[gui.button['p:`k.key`', words_in[k]]]]
+        else
+            found = push[found, display.chip['', words_in[k], tone = 'muted']]
+    found
+
+--- the entries of a kit list, in order (each a `kit-entry`)
+fn _entries_in[d]
+    found = slice[[d], 0, 0]
+    for k in d.kids
+        if k.node eq 'element'
+            if 'kit-entry' in split[tree.opt[k, 'class', ''], ' ']
+                found = push[found, k]
+            else
+                found = concat[found, _entries_in[k]]
+    found
+
+--- the kit's toolbar: Lory's toolbar, its label the title and its buttons
+--- each as the page's own button is drawn (`p:key`, its click)
+fn _kit_toolbar[x, d, above]
+    title = ''
+    items = _no_nodes[]
+    under = _under[x, d, above]
+    kids = d.kids
+    i = 0
+    while i lt len[kids]
+        k = kids[i]
+        if title eq '' and k.node eq 'element' and k.tag ne 'button'
+            title = words_in[k]
+        else if not _elsewhere[k]
+            items = push[items, node_of[x, k, under]]
+        i = i + 1
+    navigation.toolbar['tb:`d.key`', items, title = title, flat = true]
+
+--- the kit's spans of a trace (`kit-spans`): their label over a line a
+--- span, one under another
+fn _kit_spans[x, d, above]
+    label = ''
+    rest = _no_nodes[]
+    under = _under[x, d, above]
+    for k in d.kids
+        if k.node eq 'element' and label eq '' and kit_of[k] eq ''
+            label = words_in[k]
+        else if not _elsewhere[k]
+            rest = push[rest, node_of[x, k, under]]
+    gui.column[concat[[gui.note[label]], rest], gap = 4.0]
+
+--- a span of them (`kit-span`, a press of the page's where a span is
+--- picked): Lory's entry, chosen where the page marks it `on`, holding
+--- its words' row (moved in by its depth: the kit's `kit-spanindent`, a
+--- space as wide) over its track
+fn _kit_span[x, d, above]
+    rows = _no_nodes[]
+    under = _under[x, d, above]
+    for k in _span_lines[d]
+        rows = push[rows, node_of[x, k, under]]
+    body = gui.column[rows, gap = 4.0]
+    chosen = 'on' in split[tree.opt[d, 'class', ''], ' ']
+    if len[click_of[d]] eq 0
+        return body
+    gui.item['p:`d.key`', [body], chosen, words_in[d]]
+
+--- what a span's line holds: its words' row and its track, under the
+--- stack the kit wraps them in
+fn _span_lines[d]
+    found = slice[[d], 0, 0]
+    for k in d.kids
+        if k.node eq 'element'
+            if kit_of[k] eq 'spantrack' or (k.tag eq 'row' and kit_of[k] eq '')
+                found = push[found, k]
+            else
+                found = concat[found, _span_lines[k]]
+    found
+
+--- a span's depth (`kit-spanindent`): a space as wide as the page's
+fn _kit_spanindent[d]
+    gui.sized[gui.space[1.0], span_px[tree.opt[d, 'width', '']]]
+
+--- a span's track (`kit-spantrack`): its bar painted where the page's
+--- bar (`kit-spanbar`) stands, after a space (`kit-spangap`) a percent
+--- of the trace's time wide, itself a percent of it wide
+fn _kit_spantrack[d]
+    left = 0.0
+    wide = 100.0
+    for k in d.kids
+        if k.node eq 'element' and kit_of[k] eq 'spangap'
+            left = span_px[tree.opt[k, 'width', '']]
+        if k.node eq 'element' and kit_of[k] eq 'spanbar'
+            wide = span_px[tree.opt[k, 'width', '']]
+    lo = max[0.0, min[1.0, left / 100.0]]
+    hi = max[lo, min[1.0, (left + wide) / 100.0]]
+    gui.drawn['', lo, 0.0, 8.0, span_painter, lo = lo, hi = hi]
+
+--- the number of a width the page gives (`12.5%`, `32px`), its unit
+--- left off; 0 where it gives none
+fn span_px[said]
+    return number_of[replace[replace[trim[said], '%', ''], 'px', ''], 0.0]
+
+--- a span's track painted: the whole of it in the look's edge, the span's
+--- bar from `lo` to `hi` of it in the accent
+fn span_painter[d]
+    look = d.look
+    d.c = lory.round_rect[d.c, d.x, d.y + 1.0, d.w, d.h - 2.0, 3.0, look.edge]
+    w = max[2.0, (d.hi - d.lo) * d.w]
+    d.c = lory.round_rect[d.c, d.x + d.lo * d.w, d.y + 1.0, w, d.h - 2.0, 3.0, look.accent]
+    d
+
 fn _element_form[x, d, above]
     t = d.tag
     key = '`d.key`'
+    part = kit_of[d]
+    if part eq 'stat'
+        return _kit_stat[d]
+    if part eq 'group'
+        return _kit_group[x, d, above]
+    if part eq 'chip'
+        return _kit_chip[d]
+    if part eq 'list'
+        return _kit_list[d]
+    if part eq 'empty'
+        return display.empty_state[words_in[d], glyph = 'info']
+    if part eq 'notice'
+        return display.alert['al:`key`', '', words_in[d], tone = _kit_tone[d, 'info']]
+    if part eq 'toolbar'
+        return _kit_toolbar[x, d, above]
+    if part eq 'spans'
+        return _kit_spans[x, d, above]
+    if part eq 'span'
+        return _kit_span[x, d, above]
+    if part eq 'spantrack'
+        return _kit_spantrack[d]
+    if part eq 'spanindent'
+        return _kit_spanindent[d]
     href = tree.opt[d, 'href', '']
     clicks = click_of[d]
     --- (a link: an entry that goes to the page it names)
     if href ne ''
+        --- (the kit's go, a link the page draws as a button, `button
+        --- kit-go`: Lory's button of its words, going where it names)
+        if 'kit-go' in split[tree.opt[d, 'class', ''], ' ']
+            return gui.quiet[gui.button['g:`key`', words_in[d]]]
         kids = kids_of[x, d, above]
         if len[kids] eq 0
             kids = [gui.text[href, 15.0, 'accent']]
         --- (an entry 34 CSS pixels tall at least: 49 dp, over a target's least)
         return gui.item['g:`key`', [gui.row[kids, gap = 8.0, align = 'center', pad = 4.0, wrap = true]], href eq x.path, href]
     if t eq 'button'
-        words = words_in[d]
-        if words eq ''
-            words = _icon_words[d]
+        --- (Lory's button of its words, its icon, or both, as the page's
+        --- shows them: `face_of`)
+        f = face_of[d]
         --- (as the HTML page's: the one of class `primary` filled with the
         --- accent, one drawn bold lit as the one that is on, any other quiet)
-        b = gui.button['p:`key`', words]
+        b = gui.button['p:`key`', f.words, icon = f.icon, shows = f.shows]
         if len[split[tree.opt[d, 'class', ''], 'primary']] gt 1
             return b
+        --- (the weight `success` filled as Lory fills a button; `danger`
+        --- in the look's danger tone, as the HTML page's)
+        if 'kit-success' in split[tree.opt[d, 'class', ''], ' ']
+            return b
+        if 'kit-danger' in split[tree.opt[d, 'class', ''], ' ']
+            return gui.danger[b]
         if tree.opt[d, 'weight', ''] eq 'bold'
             return gui.lit[b]
         return gui.quiet[b]
@@ -542,6 +876,8 @@ fn _element_form[x, d, above]
     if len[clicks] gt 0
         return gui.item['p:`key`', [gui.row[kids_of[x, d, above], gap = 8.0, align = 'center', pad = 4.0, wrap = true]], false, words_in[d]]
     if _wordy[t] and _all_words[d]
+        if t eq 'pre'
+            return _words_tone[x, d, _preformed[join[_all_words_of[d], '']]]
         return _words_tone[x, d, trim[join[_all_words_of[d], '']]]
     if _wordy[t]
         return gui.row[kids_of[x, d, above], gap = 6.0, align = 'center', wrap = true]
@@ -587,6 +923,34 @@ fn _padded[x, d, n]
     if pad gt 0.0
         return gui.column[[n], gap = 0.0, pad = pad]
     n
+
+--- what a button of the page shows, read from its children as the HTML
+--- page draws them (the kit's button: `button[icon[name], words, …]`):
+--- `both` an icon and words; `icon` an icon alone, its words its tip (the
+--- label the kit keeps as its name), else the icon's name; `text` words
+--- alone (and a button of no words and no icon its tip, else a dot)
+struct Face [shows, icon, words]
+
+fn face_of[d]
+    icon = ''
+    kids = d.kids
+    i = 0
+    while i lt len[kids]
+        k = kids[i]
+        if icon eq '' and k.node eq 'control' and k.tag eq 'icon'
+            icon = tree.opt[k, 'name', '']
+        i = i + 1
+    words = words_in[d]
+    if icon eq ''
+        if words eq ''
+            return Face['text', '', _icon_words[d]]
+        return Face['text', '', words]
+    if words eq ''
+        named = tree.opt[d, 'tip', '']
+        if named eq ''
+            named = icon
+        return Face['icon', icon, named]
+    Face['both', icon, words]
 
 --- the words a button of icons alone is named by: its tip, else its
 --- icons' names
@@ -719,10 +1083,12 @@ fn _control_of[x, d, _above]
         return gui.toggle['t:`key`', label, tree.opt[d, 'value', ''] eq 'true']
     if t eq 'radio'
         return gui.radio['c:`key`', d.items, tree.opt[d, 'value', '']]
+    if t eq 'tabs' and 'kit-pages' in split[tree.opt[d, 'class', ''], ' ']
+        return _kit_pages[d]
     if t eq 'tabs'
         return gui.tabs['c:`key`', d.items, tree.opt[d, 'value', '']]
     if t eq 'slider'
-        v = number_of[tree.opt[d, 'value', '0'], 0.0]
+        v = slider_shown[key, number_of[tree.opt[d, 'value', '0'], 0.0]]
         lo = number_of[tree.opt[d, 'min', '0'], 0.0]
         hi = number_of[tree.opt[d, 'max', '1'], 1.0]
         step = number_of[tree.opt[d, 'step', '0'], 0.0]
@@ -740,6 +1106,14 @@ fn _control_of[x, d, _above]
         tone = vr.tone_of[tree.opt[d, 'color', 'text']]
         return gui.drawn['', tone_number[tone], size, size, icon_painter, words = name]
     placeholder['control `t`', 'a control this renderer does not know']
+
+--- the kit's pagination (tabs of the pages' numbers, of class
+--- `kit-pages`): Lory's pagination, every page shown, the page the tabs
+--- hold filled; a page pressed tells `page` with its number
+fn _kit_pages[d]
+    n = len[d.items]
+    at = whole_of[tree.opt[d, 'value', '1'], 1]
+    navigation.pagination['c:`d.key`', n, max[1, min[n, at]], visible = max[1, n]]
 
 --- a tone of the look as the number an icon's node carries it by
 fn tone_number[tone]
@@ -1050,15 +1424,46 @@ fn _tone_at[look, k]
 --- ---- events ----
 
 --- what a gui event of the drawn page sends: the sends for the server
---- (in order) and a page to go to ('' none)
-struct Out [sends, go]
+--- (in order), a page to go to ('' none), and the handler a bound input's
+--- change runs then (`change = h`, '' none), sent with its change
+struct Out [sends, go, runs]
 
 fn _no_out[]
-    Out[no_sends[], '']
+    Out[no_sends[], '', '']
+
+--- the sends an event of these controls makes, and the handler its
+--- change runs then where the control's `change = h` names one (the tree
+--- lists it among the control's events: the server runs it only where it
+--- is sent with the change, as the web page sends it)
+fn sent[root, ev]
+    out = _sends_of[root, ev]
+    parts = split[ev.id, ':']
+    if len[parts] lt 2 or len[out.sends] eq 0
+        return out
+    found = tree.path_to[root, whole_of[parts[1], -1]]
+    if found.found
+        out.runs = then_of[tree.at_path[root, found.path]]
+    out
+
+--- the handler a control's change runs then, '' where it runs none
+fn then_of[d]
+    if d.node ne 'control'
+        return ''
+    t = tree.opt[d, 'events', '']
+    if t eq ''
+        return ''
+    j = json[t]
+    if not j.ok
+        return ''
+    for e in j
+        if e.on.ok and e.handler.ok
+            if '`e.on`' eq 'change'
+                return '`e.handler`'
+    ''
 
 --- the sends an event of these controls makes, read from the node its id
 --- leads to in the tree held
-fn sent[root, ev]
+fn _sends_of[root, ev]
     parts = split[ev.id, ':']
     if len[parts] lt 2
         return _no_out[]
@@ -1109,6 +1514,10 @@ fn sent[root, ev]
         return out
     if what eq 'c' and ev.act eq 'choose'
         out.sends = [Send['__field:`bind`', ev.words, true, false]]
+        return out
+    --- (the kit's pagination: the page's number, as the tab of it sends)
+    if what eq 'c' and ev.act eq 'page'
+        out.sends = [Send['__field:`bind`', number_words[ev.num], true, false]]
         return out
     if what eq 'r' and ev.act eq 'change'
         out.sends = [Send['__field:`bind`', number_words[ev.num], true, false]]
@@ -1179,6 +1588,12 @@ fn send_json[s]
     if s.given
         return '{"event": `encode[s.event]`, "value": `encode[s.value]`}'
     '{"event": `encode[s.event]`}'
+
+--- the same, with the handler a bound input's change runs then
+fn send_json_then[s, runs]
+    if runs eq '' or s.form or not s.given
+        return send_json[s]
+    '{"event": `encode[s.event]`, "value": `encode[s.value]`, "then": `encode[runs]`}'
 
 --- ---- tests ----
 
@@ -1310,6 +1725,29 @@ test a_widgets_table_is_drawn_and_sends_as_its_module_does[]
     len[sent[root, _ev['o:`key`:1', 'press', '', 0.0]].sends] eq 0
     widgets.order_of['`key`'].by eq 1
 
+--- a table's heads that sort are drawn as its sorts, each a button as
+--- tall as a headset asks of a thing pressed (48 dp: the theme's least
+--- in its CSS pixels, at its scale), in VR and in AR alike
+test a_tables_sort_heads_are_a_headsets_least_tall[]
+    page = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "table", "options": {}, "events": [], "children": [{"node": "rows", "frame": {"columns": [{"name": "run", "numeric": false}, {"name": "loss", "numeric": true}], "rows": [["a", 1.5], ["b", 2]]}, "shown": [["a", "1.50"], ["b", "2.00"]], "sends": [[["pick", "[\\"a\\"]"]], [["pick", "[\\"b\\"]"]]], "total": 2, "click": "pick", "key": "run", "delta": [], "hide": [], "actions": [], "confirm": {}, "sorts": [["run", "[0,\\"run\\"]"], ["loss", "[1,\\"loss\\"]"]], "sort": {"index": 0}, "steps": [null, null]}]}]}'
+    root = tree.node_sure[json[page]]
+    key = root.kids[0].kids[0].key
+    for th in [vr.vr[], vr.ar[]]
+        n = node_of[ctx[th, 700.0, '/experiments'], root, 0]
+        shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, th.look, scale = th.scale, least = th.least]
+        for k in [0, 1]
+            assert['o:`key`:`k`' in shown.boxes, 'sort `k` drawn in `th.name`']
+            assert[shown.boxes['o:`key`:`k`'][3] * th.scale gte 48.0, 'sort `k` is 48 dp tall in `th.name`']
+
+--- a listing (the kit's `kit-listing`): its lines' numbers apart from
+--- its text by the kit's gap, `m`, as on the web, in VR and in AR alike
+test a_listings_numbers_stand_apart_from_its_text[]
+    page = '{"node": "element", "kind": "row", "options": {"gap": "m", "align": "start", "class": "src kit-listing"}, "events": [], "children": [{"node": "element", "kind": "pre", "options": {"class": "lines"}, "events": [], "children": [{"node": "text", "text": "1\\n2"}]}, {"node": "element", "kind": "stack", "options": {"fill": "true", "class": "text"}, "events": [], "children": [{"node": "element", "kind": "pre", "options": {}, "events": [], "children": [{"node": "text", "text": "x = 1\\ny = 2"}]}]}]}'
+    root = tree.node_sure[json[page]]
+    for th in [vr.vr[], vr.ar[]]
+        n = node_of[ctx[th, 700.0, '/'], root, 0]
+        assert[n.tag eq 'row' and n.nums['gap'] eq 16.0, 'the numbers 16 px from the text in `th.name`']
+
 --- a widget's words: its field's edits kept, its buttons sending the
 --- words as edited to the handlers its module's events name
 test a_widgets_words_send_as_its_module_does[]
@@ -1336,3 +1774,248 @@ test a_table_written_by_hand_is_a_table[]
     assert[plain_table[lines], 'cells of words alone are a plain table']
     pressed = tree.read_node[json['{"node": "element", "kind": "table", "options": {}, "events": [], "children": [{"node": "element", "kind": "tr", "options": {}, "events": [], "children": [{"node": "element", "kind": "td", "options": {}, "events": [], "children": [{"node": "element", "kind": "a", "options": {"href": "/runs/1"}, "events": [], "children": [{"node": "text", "text": "one"}]}]}]}]}']]
     assert[not plain_table[table_lines[pressed, slice[[pressed], 0, 0]]], 'a link in a cell is not words alone']
+
+--- the kit's stat and group are Lory's own statistic and card: the stat's
+--- label first with its value under it on a tile, the group's heading the
+--- card's title with the group's own body under it. An element of the same
+--- class without the kit's is drawn as any element is
+test the_kits_stat_and_group_are_lorys_own[]
+    stat = tree.read_node[json['{"node": "element", "kind": "stack", "options": {"id": "s1", "class": "stat kit-stat"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "2026-11-06"}]}]}']]
+    kit_of[stat] eq 'stat'
+    n = node_of[_ctx[], stat, 0]
+    n.tag eq 'panel'
+    n.kids[0].kids[0].words eq 'Day'
+    len[n.kids[0].kids] eq 2
+    plain = tree.read_node[json['{"node": "element", "kind": "stack", "options": {"class": "stat"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}]}']]
+    kit_of[plain] eq ''
+    node_of[_ctx[], plain, 0].tag ne 'panel'
+    group = tree.read_node[json['{"node": "element", "kind": "stack", "options": {"id": "g1", "class": "kit-group", "surface": "card"}, "events": [], "children": [{"node": "element", "kind": "h3", "options": {}, "events": [], "children": [{"node": "text", "text": "The session"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "its body"}]}]}']]
+    kit_of[group] eq 'group'
+    g = node_of[_ctx[], group, 0]
+    g.tag eq 'panel'
+    shown = gui.show_at[_frame[''], g, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    len[shown.canvas.verts] gt 0
+
+--- a group drawn inside another's card is Lory's card inside the card:
+--- the inner one's heading its subtitle, its body under it, VR and AR alike
+test a_kits_group_inside_a_group_is_a_card_in_the_card[]
+    page = '{"node": "element", "kind": "stack", "options": {"id": "g1", "class": "kit-group", "surface": "card"}, "events": [], "children": [{"node": "element", "kind": "h3", "options": {}, "events": [], "children": [{"node": "text", "text": "Outer"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "its own"}]}, {"node": "element", "kind": "stack", "options": {"id": "g2", "class": "kit-group kit-inner", "surface": "card"}, "events": [], "children": [{"node": "element", "kind": "h4", "options": {}, "events": [], "children": [{"node": "text", "text": "Inner"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "its body"}]}]}]}'
+    outer = node_of[_ctx[], tree.read_node[json[page]], 0]
+    outer.tag eq 'panel'
+    --- (the outer card: its title, its own words, then the inner card)
+    col = outer.kids[0]
+    len[col.kids] eq 3
+    inner = col.kids[2]
+    inner.tag eq 'panel'
+    col.kids[0].kids[0].words eq 'Outer'
+    --- (the inner card's heading is its subtitle: its first line of words,
+    --- its body under it)
+    len[inner.kids[0].kids] eq 2
+    inner.kids[0].kids[0].kids[0].words eq 'Inner'
+    shown = gui.show_at[_frame[''], outer, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    len[shown.canvas.verts] gt 0
+
+--- a kit's stat in a tone draws its value in Lory's tone of it, as the
+--- page colours it: up good, down bad, a warning's; plain in the ink
+fn _stat_value_of[page]
+    n = node_of[_ctx[], tree.read_node[json[page]], 0]
+    n.kids[0].kids[1].words
+
+test a_kits_stat_draws_its_tone[]
+    'success' in _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat tone-up"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {"color": "up"}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
+    'danger' in _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat tone-down"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {"color": "down"}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
+    'warning' in _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat tone-warning"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
+    plain = _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
+    'ink' in plain and not ('success' in plain)
+
+--- the kit's go, a link of class `button kit-go`, is drawn as Lory's
+--- button of its words, not as words, and a press of it goes where it
+--- names; a link of no such class stays an entry
+test the_kits_go_is_a_button_that_goes[]
+    page = '{"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "a", "options": {"href": "/jobs?run=3", "id": "go-jobs", "class": "button kit-go"}, "events": [], "children": [{"node": "text", "text": "Open its jobs"}]}, {"node": "element", "kind": "a", "options": {"href": "/execution"}, "events": [], "children": [{"node": "text", "text": "Execution"}]}]}'
+    root = tree.node_sure[json[page]]
+    go = root.kids[0]
+    b = node_of[_ctx[], go, 0]
+    b.tag eq 'button'
+    b.words eq 'Open its jobs'
+    b.id eq 'g:`go.key`'
+    sent[root, _ev['g:`go.key`', 'press', '', 0.0]].go eq '/jobs?run=3'
+    node_of[_ctx[], root.kids[1], 0].tag eq 'item'
+
+--- the kit's button drawn by Lory's button, as the page shows it: its
+--- words; an icon alone, a square as tall as a button of words and named
+--- by its tip; its icon and its words. Each is pressed as a button of
+--- words is (`p:key` sends the page's click), the primary one filled
+test the_kits_button_shows_its_icon_in_lorys_button[]
+    page = '{"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"id": "w"}, "events": [{"on": "click", "handler": "again", "value": "[]"}], "children": [{"node": "text", "text": "Refresh"}]}, {"node": "element", "kind": "button", "options": {"id": "i", "tip": "Start session", "class": "primary"}, "events": [{"on": "click", "handler": "start", "value": "[]"}], "children": [{"node": "control", "kind": "icon", "name": "play", "size": "m", "color": ""}]}, {"node": "element", "kind": "button", "options": {"id": "b"}, "events": [{"on": "click", "handler": "again", "value": "[]"}], "children": [{"node": "control", "kind": "icon", "name": "refresh", "size": "m", "color": ""}, {"node": "text", "text": "Refresh"}]}, {"node": "element", "kind": "button", "options": {"id": "q"}, "events": [], "children": [{"node": "control", "kind": "icon", "name": "eye_off", "size": "m", "color": ""}]}]}'
+    root = tree.read_node[json[page]]
+    face_of[root.kids[0]].shows eq 'text'
+    face_of[root.kids[1]].shows eq 'icon'
+    face_of[root.kids[1]].words eq 'Start session'
+    face_of[root.kids[1]].icon eq 'play'
+    face_of[root.kids[2]].shows eq 'both'
+    face_of[root.kids[2]].words eq 'Refresh'
+    --- (an icon alone with no tip is named by its icon)
+    face_of[root.kids[3]].words eq 'eye_off'
+    n = node_of[_ctx[], root, 0]
+    n.kids[0].tag eq 'button'
+    gui.shows_of[n.kids[0]] eq 'text'
+    n.kids[1].tag eq 'button'
+    gui.shows_of[n.kids[1]] eq 'icon'
+    n.kids[1].words eq 'Start session'
+    n.kids[1].opts['icon'] eq 'play'
+    n.kids[1].opts['tip'] eq 'Start session'
+    gui.shows_of[n.kids[2]] eq 'both'
+    --- (the primary one filled with the accent, the others quiet)
+    not ('look' in n.kids[1].nums)
+    n.kids[0].nums['look'] eq 1.0
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    w = shown.boxes['p:`root.kids[0].key`']
+    i = shown.boxes['p:`root.kids[1].key`']
+    b = shown.boxes['p:`root.kids[2].key`']
+    i[3] eq w[3]
+    i[2] eq i[3]
+    b[3] eq w[3]
+    b[2] gt w[2]
+    send_json[sent[root, _ev['p:`root.kids[1].key`', 'press', '', 0.0]].sends[0]] eq '{"event": "start", "value": "[]"}'
+    send_json[sent[root, _ev['p:`root.kids[2].key`', 'press', '', 0.0]].sends[0]] eq '{"event": "again", "value": "[]"}'
+
+--- the kit's weights in a headset as on the HTML page: `danger` in Lory's
+--- danger tone, `success` filled, any other quiet (VR and AR the same)
+test the_kits_danger_button_is_lorys_danger_button[]
+    page = '{"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"id": "s", "class": "kit-danger kit-half"}, "events": [{"on": "click", "handler": "sell", "value": "[]"}], "children": [{"node": "text", "text": "SELL ALL"}]}, {"node": "element", "kind": "button", "options": {"id": "b", "class": "kit-success kit-half"}, "events": [{"on": "click", "handler": "buy", "value": "[]"}], "children": [{"node": "text", "text": "BUY"}]}, {"node": "element", "kind": "button", "options": {"id": "r"}, "events": [{"on": "click", "handler": "again", "value": "[]"}], "children": [{"node": "text", "text": "Reload"}]}]}'
+    root = tree.read_node[json[page]]
+    n = node_of[_ctx[], root, 0]
+    n.kids[0].nums['look'] eq 3.0
+    not ('look' in n.kids[1].nums)
+    n.kids[2].nums['look'] eq 1.0
+    send_json[sent[root, _ev['p:`root.kids[0].key`', 'press', '', 0.0]].sends[0]] eq '{"event": "sell", "value": "[]"}'
+
+--- the kit's other components drawn by Lory's own (their manifests'
+--- `forms.vr`): a chip, a list, an empty state, a notice, a toolbar whose
+--- buttons send their clicks, and a pagination whose page sends its
+--- number as the tab of it does
+test the_kits_components_are_lorys_own[]
+    page = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "span", "options": {"id": "k-chip", "class": "kit-chip tone-up"}, "events": [], "children": [{"node": "text", "text": "Paper"}]}, {"node": "element", "kind": "stack", "options": {"id": "k-list", "class": "kit-list"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Things"}]}, {"node": "element", "kind": "stack", "options": {"class": "kit-entries"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {"class": "kit-entry"}, "events": [], "children": [{"node": "text", "text": "Lantern"}]}, {"node": "element", "kind": "p", "options": {"class": "kit-entry"}, "events": [], "children": [{"node": "text", "text": "Rope"}]}]}]}, {"node": "element", "kind": "stack", "options": {"id": "k-empty", "class": "kit-empty"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Nothing here yet"}]}]}, {"node": "element", "kind": "row", "options": {"id": "k-notice", "class": "kit-notice tone-success"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Saved"}]}]}, {"node": "element", "kind": "row", "options": {"id": "k-tools", "class": "kit-toolbar"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Tools"}]}, {"node": "element", "kind": "button", "options": {"id": "k-tools-1"}, "events": [{"on": "click", "handler": "copied", "value": "[]"}], "children": [{"node": "text", "text": "Copy"}]}]}, {"node": "control", "kind": "tabs", "options": ["1", "2", "3"], "bind": "pg", "value": "1", "id": "k-page", "class": "ctl kit-pages"}]}'
+    root = tree.node_sure[json[page]]
+    kit_of[root.kids[0]] eq 'chip'
+    _kit_tone[root.kids[0], 'muted'] eq 'success'
+    len[_entries_in[root.kids[1]]] eq 2
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    --- (the chip is Lory's chip, a drawn control, not words)
+    n.kids[0].tag eq 'drawn'
+    'l:`root.kids[1].key`' in shown.boxes
+    tools = root.kids[4]
+    'p:`tools.kids[1].key`' in shown.boxes
+    send_json[sent[root, _ev['p:`tools.kids[1].key`', 'press', '', 0.0]].sends[0]] eq '{"event": "copied", "value": "[]"}'
+    pages = root.kids[5]
+    'c:`pages.key`:p2' in shown.boxes
+    send_json[sent[root, _ev['c:`pages.key`', 'page', '', 2.0]].sends[0]] eq '{"event": "__field:pg", "value": "2"}'
+
+--- the kit's spans of a trace are Lory's own: a note of their label over
+--- an entry a span, moved in by its depth, chosen where the page marks it,
+--- each over its track with the bar drawn where the page places it; a
+--- press of a span sends the page's handler
+test the_kits_spans_are_lorys_entries_over_their_tracks[]
+    page = '{"node": "element", "kind": "stack", "options": {"id": "exp-spans", "class": "kit-spans"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Spans"}]}, {"node": "element", "kind": "stack", "options": {"class": "kit-spanlines"}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"class": "kit-span"}, "events": [{"on": "click", "handler": "exp_spans_root", "value": "[]"}], "children": [{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {"width": "0px", "class": "kit-spanindent"}, "events": [], "children": []}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "root"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "chain"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "1.2 s"}]}]}, {"node": "element", "kind": "row", "options": {"class": "kit-spantrack"}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {"width": "0.0%", "class": "kit-spangap"}, "events": [], "children": []}, {"node": "element", "kind": "stack", "options": {"class": "kit-spanbar", "width": "100.0%"}, "events": [], "children": []}]}]}]}, {"node": "element", "kind": "button", "options": {"class": "kit-span on"}, "events": [{"on": "click", "handler": "exp_spans_call", "value": "[]"}], "children": [{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "row", "options": {}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {"width": "32px", "class": "kit-spanindent"}, "events": [], "children": []}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "call"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "llm"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "300 ms"}]}]}, {"node": "element", "kind": "row", "options": {"class": "kit-spantrack"}, "events": [], "children": [{"node": "element", "kind": "stack", "options": {"width": "25.0%", "class": "kit-spangap"}, "events": [], "children": []}, {"node": "element", "kind": "stack", "options": {"class": "kit-spanbar", "width": "25.0%"}, "events": [], "children": []}]}]}]}]}]}'
+    root = tree.node_sure[json[page]]
+    kit_of[root] eq 'spans'
+    lines = root.kids[1]
+    kit_of[lines.kids[1]] eq 'span'
+    span_px['25.0%'] eq 25.0 and span_px['32px'] eq 32.0 and span_px[''] eq 0.0
+    len[_span_lines[lines.kids[0]]] eq 2
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    len[shown.canvas.verts] gt 0
+    'p:`lines.kids[0].key`' in shown.boxes
+    'p:`lines.kids[1].key`' in shown.boxes
+    send_json[sent[root, _ev['p:`lines.kids[1].key`', 'press', '', 0.0]].sends[0]] eq '{"event": "exp_spans_call", "value": "[]"}'
+
+--- a list whose entries are pressed (the kit's `kit-pressed`): each
+--- entry Lory's, pressed as one and sending its click, the shut one not
+--- pressed at all
+test a_lists_entries_are_pressed_as_lorys_own[]
+    page = '{"node": "element", "kind": "stack", "options": {"id": "k-pins", "class": "kit-list kit-pressed"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Pinned"}]}, {"node": "element", "kind": "stack", "options": {"class": "kit-entries"}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"id": "k-pins-1", "class": "kit-entry"}, "events": [{"on": "click", "handler": "unpinned", "value": "[\\"ABC\\"]"}], "children": [{"node": "text", "text": "ABC"}]}, {"node": "element", "kind": "button", "options": {"id": "k-pins-2", "class": "kit-entry", "disabled": "true"}, "events": [{"on": "click", "handler": "unpinned", "value": "[\\"XYZ\\"]"}], "children": [{"node": "text", "text": "XYZ"}]}]}]}'
+    root = tree.node_sure[json[page]]
+    kit_of[root] eq 'list'
+    first = _entries_in[root][0]
+    shut = _entries_in[root][1]
+    n = node_of[_ctx[], root, 0]
+    shown = gui.show_at[_frame[''], n, 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'p:`first.key`' in shown.boxes
+    not ('p:`shut.key`' in shown.boxes)
+    send_json[sent[root, _ev['p:`first.key`', 'press', '', 0.0]].sends[0]] eq '{"event": "unpinned", "value": "[\\"ABC\\"]"}'
+
+--- a list on a line (`kit-row`, list.yaml's `lays: row`): its entries
+--- side by side, a pressed one Lory's button sending its click, a shut
+--- one a chip of its words
+test a_list_on_a_line_draws_its_entries_side_by_side[]
+    page = '{"node": "element", "kind": "stack", "options": {"id": "k-ladder", "class": "kit-list kit-pressed kit-row"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Limit sell"}]}, {"node": "element", "kind": "row", "options": {"class": "kit-entries"}, "events": [], "children": [{"node": "element", "kind": "button", "options": {"id": "k-ladder-1", "class": "kit-entry"}, "events": [{"on": "click", "handler": "laddered", "value": "[\\"+5\\"]"}], "children": [{"node": "text", "text": "+5"}]}, {"node": "element", "kind": "button", "options": {"id": "k-ladder-2", "class": "kit-entry", "disabled": "true"}, "events": [{"on": "click", "handler": "laddered", "value": "[\\"+10\\"]"}], "children": [{"node": "text", "text": "+10"}]}]}]}'
+    root = tree.node_sure[json[page]]
+    kit_of[root] eq 'list'
+    first = _entries_in[root][0]
+    shut = _entries_in[root][1]
+    shown = gui.show_at[_frame[''], node_of[_ctx[], root, 0], 0.0, 0.0, 700.0, gui.dark[], scale = 1.45]
+    'p:`first.key`' in shown.boxes
+    not ('p:`shut.key`' in shown.boxes)
+    --- (side by side: Lory's row of the two, not its list)
+    len[_row_entries[root]] eq 2
+    not ('l:`root.key`' in shown.boxes)
+    send_json[sent[root, _ev['p:`first.key`', 'press', '', 0.0]].sends[0]] eq '{"event": "laddered", "value": "[\\"+5\\"]"}'
+
+test a_change_that_runs_a_handler_sends_it[]
+    d = tree.read_node[json['{"node": "control", "kind": "check", "label": "On", "bind": "on", "value": "false", "events": [{"on": "change", "handler": "switched"}]}']]
+    then_of[d] eq 'switched'
+    then_of[tree.read_node[json['{"node": "control", "kind": "check", "label": "On", "bind": "on", "value": "false"}']]] eq ''
+    send_json_then[Send['__field:on', 'true', true, false], 'switched'] eq '{"event": "__field:on", "value": "true", "then": "switched"}'
+    send_json_then[Send['__field:on', 'true', true, false], ''] eq '{"event": "__field:on", "value": "true"}'
+
+--- an element of words in the page's tree, its options given (JSON)
+fn _words_el[kind, options, words]
+    '{"node": "element", "kind": "`kind`", "options": `options`, "events": [], "children": [{"node": "text", "text": "`words`"}]}'
+
+--- a frame whose page made the font's atlas and the monospace one
+fn _lettered[]
+    glyphs = '[{"char": "x", "x": 0, "y": 0, "width": 20, "height": 62, "advance": 10}]'
+    wide = '[{"char": "x", "x": 0, "y": 0, "width": 34, "height": 62, "advance": 29}]'
+    font = '{"what": "atlas", "id": 7, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": `glyphs`}'
+    mono = '{"what": "atlas", "id": 90, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": `wide`}'
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [`font`, `mono`]}']]
+
+--- how many glyphs' vertices were laid from the monospace atlas
+fn _mono_verts[c]
+    n = 0
+    i = 0
+    while i lt len[c.verts]
+        if c.verts[i + 8] eq 3.0 and c.verts[i + 10] eq 1.0
+            n = n + 1
+        i = i + 16
+    n
+
+--- an element in the monospace face (`font = 'mono'`, code, or under one
+--- in it) is drawn in Lory's monospace face, a `pre` keeping its spaces
+--- and lines; one beside it in the font is not
+test an_element_in_the_monospace_face_is_drawn_in_it[]
+    mono = node_of[_ctx[], tree.read_node[json[_words_el['p', '{"font": "mono"}', 'x = 1']]], 0]
+    mono.tag eq 'text'
+    mono.opts['face'] eq 'mono'
+    plain = node_of[_ctx[], tree.read_node[json[_words_el['p', '{}', 'x = 1']]], 0]
+    plain.tag eq 'text'
+    not ('face' in plain.opts)
+    code = node_of[_ctx[], tree.read_node[json[_words_el['pre', '{}', '\\n  x\\n  y\\n']]], 0]
+    code.opts['face'] eq 'mono'
+    code.words eq '  x\n  y'
+    inner = _words_el['p', '{}', 'xx']
+    under = '{"node": "element", "kind": "stack", "options": {"font": "mono"}, "events": [], "children": [`inner`]}'
+    held = node_of[_ctx[], tree.read_node[json[under]], 0]
+    held.kids[0].opts['face'] eq 'mono'
+    bit = _words_el['code', '{}', 'xx']
+    inline = '{"node": "element", "kind": "p", "options": {}, "events": [], "children": [`bit`]}'
+    node_of[_ctx[], tree.read_node[json[inline]], 0].opts['face'] eq 'mono'
+    c = _lettered[]
+    drawn = gui.show_at[c, gui.column[[mono, plain]], 0.0, 0.0, 700.0, gui.dark[]]
+    --- (its three letters, the space laid as none)
+    _mono_verts[drawn.canvas] eq 18
+    alone = gui.show_at[c, gui.column[[plain]], 0.0, 0.0, 700.0, gui.dark[]]
+    _mono_verts[alone.canvas] eq 0

@@ -1,0 +1,820 @@
+use bits
+
+--- yaml.co: the YAML the design files are written in, read into JSON text
+--- that `json[...]` parses. A subset only: block maps and lists by
+--- indentation, `- ` items (a scalar, a flow value, or a map's first key),
+--- flow maps and lists on one line, plain, quoted and numeric scalars,
+--- `#` comments. Anything else (tabs as indentation, block scalars,
+--- anchors and aliases, tags, several documents) is refused with its line.
+---
+---   to_json[words]  the JSON text of a YAML text, or an error whose
+---                   reason starts `line N: ...`
+---   read_json[path] to_json of a file's text
+
+--- what a reading answers: the JSON it read, the line (block) or the
+--- character (flow) after it, and why it stopped ('' when it did not)
+struct Got [out, upto, fault]
+
+fn _no_words[]
+    return slice[[''], 0, 0]
+
+fn _no_counts[]
+    return slice[[0], 0, 0]
+
+fn _failed[n, why]
+    return Got['', 0, 'line `n`: `why`']
+
+fn _got[made, upto]
+    return Got[made, upto, '']
+
+--- ---- characters ----
+
+fn _digit[c]
+    n = code[c]
+    return n gte 48 and n lte 57
+
+--- a letter, a digit, `-` or `_`: what a key is written with
+fn _keyish[c]
+    n = code[c]
+    if n gte 48 and n lte 57
+        return true
+    if n gte 65 and n lte 90
+        return true
+    if n gte 97 and n lte 122
+        return true
+    return c eq '-' or c eq '_'
+
+fn _blank_at[cs, p]
+    return cs[p] eq ' ' or cs[p] eq '\t'
+
+--- the first place at or after `p` that is not a space
+fn _skip[cs, p]
+    q = p
+    while q lt len[cs] and _blank_at[cs, q]
+        q = q + 1
+    return q
+
+--- whether a quote after this character opens a quoted scalar
+fn _opens[prev]
+    return prev eq ' ' or prev eq '\t' or prev eq '[' or prev eq '{' or prev eq ','
+
+--- ---- JSON ----
+
+fn _hex_digit[n]
+    hd = '0123456789abcdef'
+    return hd[n]
+
+--- text as a JSON string, quotes and all
+fn _json_string[s]
+    cs = split[s, '']
+    acc = _no_words[]
+    i = 0
+    while i lt len[cs]
+        c = cs[i]
+        n = code[c]
+        if c eq '"'
+            acc = push[acc, '\\"']
+        else if c eq '\\'
+            acc = push[acc, '\\\\']
+        else if c eq '\n'
+            acc = push[acc, '\\n']
+        else if c eq '\r'
+            acc = push[acc, '\\r']
+        else if c eq '\t'
+            acc = push[acc, '\\t']
+        else if n lt 32 or n eq 127
+            hi = 0
+            lo = n
+            while lo gte 16
+                lo = lo - 16
+                hi = hi + 1
+            acc = push[acc, join[['\\u00', _hex_digit[hi], _hex_digit[lo]], '']]
+        else
+            acc = push[acc, c]
+        i = i + 1
+    inner = join[acc, '']
+    return '"`inner`"'
+
+--- a plain word as a JSON number ('' where it is none): YAML 1.2's
+--- core schema, `[-+]? (.digits | digits (. digits?)?) ([eE] [-+]? digits)?`
+fn _number_json[t]
+    cs = split[t, '']
+    n = len[cs]
+    i = 0
+    neg = ''
+    if n gt 0 and (cs[0] eq '-' or cs[0] eq '+')
+        if cs[0] eq '-'
+            neg = '-'
+        i = 1
+    a = i
+    while i lt n and _digit[cs[i]]
+        i = i + 1
+    whole = join[slice[cs, a, i], '']
+    frac = ''
+    dot = false
+    if i lt n and cs[i] eq '.'
+        dot = true
+        i = i + 1
+        b = i
+        while i lt n and _digit[cs[i]]
+            i = i + 1
+        frac = join[slice[cs, b, i], '']
+    if whole eq '' and frac eq ''
+        return ''
+    ex = ''
+    if i lt n and (cs[i] eq 'e' or cs[i] eq 'E')
+        i = i + 1
+        es = ''
+        if i lt n and (cs[i] eq '-' or cs[i] eq '+')
+            es = cs[i]
+            i = i + 1
+        c0 = i
+        while i lt n and _digit[cs[i]]
+            i = i + 1
+        if i eq c0
+            return ''
+        ex = join[['e', es, join[slice[cs, c0, i], '']], '']
+    if i ne n
+        return ''
+    --- (JSON writes no leading zeros, and a point has digits both sides)
+    w = split[whole, '']
+    z = 0
+    while z lt len[w] - 1 and w[z] eq '0'
+        z = z + 1
+    whole = join[slice[w, z, len[w]], '']
+    if whole eq ''
+        whole = '0'
+    if dot
+        if frac eq ''
+            frac = '0'
+        return join[[neg, whole, '.', frac, ex], '']
+    return join[[neg, whole, ex], '']
+
+--- a plain scalar as JSON: a bool, null, a number, or else a string
+fn _scalar_json[w]
+    if w eq 'true' or w eq 'True' or w eq 'TRUE'
+        return 'true'
+    if w eq 'false' or w eq 'False' or w eq 'FALSE'
+        return 'false'
+    if w eq 'null' or w eq 'Null' or w eq 'NULL' or w eq '~'
+        return 'null'
+    num = _number_json[w]
+    if num ne ''
+        return num
+    return _json_string[w]
+
+--- why a plain scalar is not read ('' where it is)
+fn _plain_fault[w]
+    f = w[0]
+    if f eq '|' or f eq '>'
+        return 'a block scalar (| or >) is not read here'
+    if f eq '&' or f eq '*'
+        return 'an anchor or alias (& or *) is not read here'
+    if f eq '!'
+        return 'a tag (!) is not read here'
+    if f eq '@' or f eq '\`' or f eq '%' or f eq ','
+        return 'a plain value may not start with `f`'
+    if (f eq '?' or f eq ':' or f eq '-') and (len[w] eq 1 or w[1] eq ' ')
+        return 'a value may not start with `f`'
+    if ': ' in w or ends[w, ':']
+        return 'a ": " inside a plain value (quote the value)'
+    return ''
+
+--- ---- lines ----
+
+--- a line without its comment: a `#` at its start or after a space,
+--- outside quotes
+fn _decommented[row]
+    if not ('#' in row)
+        return row
+    cs = split[row, '']
+    q = ''
+    prev = ' '
+    i = 0
+    while i lt len[cs]
+        c = cs[i]
+        if q eq '\''
+            if c eq '\''
+                if i + 1 lt len[cs] and cs[i + 1] eq '\''
+                    i = i + 1
+                else
+                    q = ''
+        else if q eq '"'
+            if c eq '\\'
+                i = i + 1
+            else if c eq '"'
+                q = ''
+        else if (c eq '\'' or c eq '"') and _opens[prev]
+            q = c
+        else if c eq '#' and (prev eq ' ' or prev eq '\t')
+            return slice[row, 0, i]
+        prev = c
+        i = i + 1
+    return row
+
+--- how many spaces and tabs a line starts with
+fn _lead_of[row]
+    cs = split[row, '']
+    i = 0
+    while i lt len[cs] and _blank_at[cs, i]
+        i = i + 1
+    return i
+
+fn _dashed[b]
+    return b eq '-' or starts[b, '- ']
+
+--- the length of the key a block line starts with (`key:` alone or
+--- `key: value`), 0 where it starts with none
+fn _key_len[b]
+    cs = split[b, '']
+    i = 0
+    while i lt len[cs] and _keyish[cs[i]]
+        i = i + 1
+    if i eq 0 or i gte len[cs]
+        return 0
+    if cs[i] ne ':'
+        return 0
+    if i + 1 lt len[cs] and cs[i + 1] ne ' '
+        return 0
+    return i
+
+--- ---- flow values: `{ a: b }`, `[a, b]`, quoted strings, on one line ----
+
+--- a quoted scalar starting at `p`, as a JSON string
+fn _quoted[cs, p, n]
+    q = cs[p]
+    acc = _no_words[]
+    i = p + 1
+    while i lt len[cs]
+        c = cs[i]
+        if q eq '\''
+            if c eq '\''
+                if i + 1 lt len[cs] and cs[i + 1] eq '\''
+                    acc = push[acc, '\'']
+                    i = i + 2
+                    continue
+                return _got[_json_string[join[acc, '']], i + 1]
+            acc = push[acc, c]
+        else
+            if c eq '"'
+                return _got[_json_string[join[acc, '']], i + 1]
+            if c eq '\\'
+                if i + 1 gte len[cs]
+                    return _failed[n, 'a \\ ends the line inside a "..." string']
+                d = cs[i + 1]
+                if d eq '"' or d eq '\\' or d eq '/'
+                    acc = push[acc, d]
+                else if d eq 'n'
+                    acc = push[acc, '\n']
+                else if d eq 't'
+                    acc = push[acc, '\t']
+                else if d eq 'r'
+                    acc = push[acc, '\r']
+                else
+                    return _failed[n, 'the escape \\`d` is not read here']
+                i = i + 2
+                continue
+            acc = push[acc, c]
+        i = i + 1
+    return _failed[n, 'a quoted string is not closed']
+
+fn _flow_value[cs, p0, n]
+    p = _skip[cs, p0]
+    if p gte len[cs]
+        return _failed[n, 'a value is missing']
+    c = cs[p]
+    if c eq '{'
+        return _flow_map[cs, p + 1, n]
+    if c eq '['
+        return _flow_list[cs, p + 1, n]
+    if c eq '"' or c eq '\''
+        return _quoted[cs, p, n]
+    q = p
+    while q lt len[cs] and not (cs[q] in [',', '[', ']', '{', '}'])
+        q = q + 1
+    w = trim[join[slice[cs, p, q], '']]
+    if w eq ''
+        return _failed[n, 'a value is missing']
+    why = _plain_fault[w]
+    if why ne ''
+        return _failed[n, why]
+    return _got[_scalar_json[w], q]
+
+fn _flow_map[cs, p0, n]
+    parts = _no_words[]
+    p = _skip[cs, p0]
+    if p lt len[cs] and cs[p] eq '}'
+        return _got['{}', p + 1]
+    while true
+        p = _skip[cs, p]
+        if p gte len[cs]
+            return _failed[n, 'a { is not closed']
+        if cs[p] eq '}'
+            --- (after a trailing comma)
+            return _got[join[['{', join[parts, ','], '}'], ''], p + 1]
+        kj = ''
+        if cs[p] eq '"' or cs[p] eq '\''
+            kg = _quoted[cs, p, n]
+            if kg.fault ne ''
+                return kg
+            kj = kg.out
+            p = kg.upto
+        else
+            q = p
+            while q lt len[cs] and _keyish[cs[q]]
+                q = q + 1
+            if q eq p
+                return _failed[n, 'a key is missing in { }']
+            kj = _json_string[join[slice[cs, p, q], '']]
+            p = q
+        p = _skip[cs, p]
+        if p gte len[cs] or cs[p] ne ':'
+            return _failed[n, 'a key in { } wants a : after it']
+        p = _skip[cs, p + 1]
+        vj = 'null'
+        if p lt len[cs] and (cs[p] eq ',' or cs[p] eq '}')
+            vj = 'null'
+        else
+            vg = _flow_value[cs, p, n]
+            if vg.fault ne ''
+                return vg
+            vj = vg.out
+            p = vg.upto
+        parts = push[parts, join[[kj, ':', vj], '']]
+        p = _skip[cs, p]
+        if p gte len[cs]
+            return _failed[n, 'a { is not closed']
+        if cs[p] eq '}'
+            return _got[join[['{', join[parts, ','], '}'], ''], p + 1]
+        if cs[p] ne ','
+            return _failed[n, 'a , or } is wanted after a value in { }']
+        p = p + 1
+
+fn _flow_list[cs, p0, n]
+    parts = _no_words[]
+    p = _skip[cs, p0]
+    if p lt len[cs] and cs[p] eq ']'
+        return _got['[]', p + 1]
+    while true
+        p = _skip[cs, p]
+        if p gte len[cs]
+            return _failed[n, 'a [ is not closed']
+        if cs[p] eq ']'
+            return _got[join[['[', join[parts, ','], ']'], ''], p + 1]
+        vg = _flow_value[cs, p, n]
+        if vg.fault ne ''
+            return vg
+        parts = push[parts, vg.out]
+        p = _skip[cs, vg.upto]
+        if p gte len[cs]
+            return _failed[n, 'a [ is not closed']
+        if cs[p] eq ']'
+            return _got[join[['[', join[parts, ','], ']'], ''], p + 1]
+        if cs[p] ne ','
+            return _failed[n, 'a , or ] is wanted after a value in [ ]']
+        p = p + 1
+
+--- the value written after `key: ` or `- ` on line `n`
+fn _value[v, n]
+    f = v[0]
+    if f eq '{' or f eq '[' or f eq '"' or f eq '\''
+        cs = split[v, '']
+        g = _flow_value[cs, 0, n]
+        if g.fault ne ''
+            return g
+        if _skip[cs, g.upto] lt len[cs]
+            return _failed[n, 'something follows the value']
+        return _got[g.out, 0]
+    why = _plain_fault[v]
+    if why ne ''
+        return _failed[n, why]
+    return _got[_scalar_json[v], 0]
+
+--- ---- blocks: maps and lists by indentation ----
+
+--- the block whose first line is `i`, at column `col`; `first` is that
+--- line's text (a list item's map starts after its `- `)
+fn _block[inds, bodies, nums, i, col, first]
+    if _dashed[first]
+        return _list_at[inds, bodies, nums, i, col]
+    return _map_at[inds, bodies, nums, i, col, first]
+
+--- what an empty `key:` or `- ` holds: the deeper lines after it, or null
+fn _nested[inds, bodies, nums, i, col]
+    if i lt len[bodies] and inds[i] gt col
+        return _block[inds, bodies, nums, i, inds[i], bodies[i]]
+    return _got['null', i]
+
+fn _map_at[inds, bodies, nums, i0, col, first]
+    parts = _no_words[]
+    i = i0
+    b = first
+    while i lt len[bodies]
+        if i gt i0
+            if inds[i] lt col
+                break
+            if inds[i] gt col
+                return _failed[nums[i], 'this line is indented deeper than its map allows']
+            b = bodies[i]
+        n = nums[i]
+        if _dashed[b]
+            return _failed[n, 'a list item where a key: value was wanted']
+        kl = _key_len[b]
+        if kl eq 0
+            return _failed[n, 'a key: value is wanted (a key is letters, digits, - and _)']
+        kj = _json_string[slice[b, 0, kl]]
+        rest = trim[slice[b, kl + 1, len[b]]]
+        i = i + 1
+        vj = 'null'
+        if rest eq ''
+            g = _nested[inds, bodies, nums, i, col]
+            if g.fault ne ''
+                return g
+            vj = g.out
+            i = g.upto
+        else
+            g = _value[rest, n]
+            if g.fault ne ''
+                return g
+            vj = g.out
+        parts = push[parts, join[[kj, ':', vj], '']]
+    return _got[join[['{', join[parts, ','], '}'], ''], i]
+
+fn _list_at[inds, bodies, nums, i0, col]
+    parts = _no_words[]
+    i = i0
+    while i lt len[bodies]
+        if inds[i] lt col
+            break
+        n = nums[i]
+        if inds[i] gt col
+            return _failed[n, 'this line is indented deeper than its list allows']
+        b = bodies[i]
+        if not _dashed[b]
+            return _failed[n, 'a key: value where a list item (- ) was wanted']
+        cs = split[b, '']
+        pos = _skip[cs, 1]
+        item = slice[b, pos, len[b]]
+        i = i + 1
+        vj = 'null'
+        if item eq ''
+            g = _nested[inds, bodies, nums, i, col]
+            if g.fault ne ''
+                return g
+            vj = g.out
+            i = g.upto
+        else if _dashed[item]
+            return _failed[n, 'a list inside a list on one line (- - ) is not read here']
+        else if _key_len[item] gt 0
+            g = _map_at[inds, bodies, nums, i - 1, col + pos, item]
+            if g.fault ne ''
+                return g
+            vj = g.out
+            i = g.upto
+        else
+            g = _value[item, n]
+            if g.fault ne ''
+                return g
+            vj = g.out
+        parts = push[parts, vj]
+    return _got[join[['[', join[parts, ','], ']'], ''], i]
+
+--- ---- the reader ----
+
+--- `to_json[words]`: the JSON text of a YAML text (the subset above),
+--- `null` for one with nothing in it; an error whose reason names the
+--- line where the text is not that YAML
+fn to_json[words]
+    rows = split[replace[words, '\r', ''], '\n']
+    inds = _no_counts[]
+    bodies = _no_words[]
+    nums = _no_counts[]
+    k = 0
+    while k lt len[rows]
+        row = rows[k]
+        k = k + 1
+        body = trim[_decommented[row]]
+        if body eq ''
+            continue
+        lead = _lead_of[row]
+        if '\t' in slice[row, 0, lead]
+            return error['line `k`: a tab in the indentation (indent with spaces)']
+        if body eq '---' or starts[body, '--- '] or body eq '...'
+            return error['line `k`: a document marker (--- or ...): one document only']
+        if starts[body, '%']
+            return error['line `k`: a directive (%) is not read here']
+        inds = push[inds, lead]
+        bodies = push[bodies, body]
+        nums = push[nums, k]
+    if len[bodies] eq 0
+        return 'null'
+    g = _block[inds, bodies, nums, 0, inds[0], bodies[0]]
+    if g.fault ne ''
+        return error[g.fault]
+    if g.upto lt len[bodies]
+        return error['line `nums[g.upto]`: this line is indented less than the first line']
+    return g.out
+
+--- `read_json[path]`: to_json of the text of the file at `path`
+fn read_json[path]
+    s = read[path]
+    if not s.ok
+        return error['`path` cannot be read: `s.reason`']
+    return to_json[s]
+
+--- ---- tests ----
+
+fn _flow_example[]
+    return join[[
+        '# a flow',
+        'flow:',
+        '  id: past-sessions',
+        '  label: Past sessions are listed, newest first, for the day chosen',
+        '  page: sim-trial',
+        '  takes:',
+        '    - { element: sim-past-day }',
+        '    - element: sim-from',
+        '      default: \'04:00\'',
+        '  asks:',
+        '    - id: sessions',
+        '      query:',
+        '        table: sim_sessions',
+        '        rows: latest',
+        '        where: [{ column: trade_date, is: sim-past-day, unless-empty: true }]',
+        '        columns: [created_et, mode, trade_date, realized_pnl]',
+        '        sort: [{ column: created_ms, newest-first: true }]',
+        '        limit: 50',
+        '      runs: live',
+        '  gives:',
+        '    - { id: sessions, shape: rows, reach: flow }',
+        '  shows:',
+        '    - element: sim-past',
+        '      reads: sessions',
+        '      columns:',
+        '        - { column: realized_pnl, label: \'P&L\', format: money, tone: by-sign }',
+        '  steps:',
+        '    - enter: sim-past-day',
+        '    - changes: sim-past',
+        ''], '\n']
+
+test the_flow_example_converts[]
+    out = to_json[_flow_example[]]
+    assert[out.ok, out.reason]
+    j = json[out]
+    assert[j.ok, out]
+    j.flow.id eq 'past-sessions'
+    j.flow.label eq 'Past sessions are listed, newest first, for the day chosen'
+    j.flow.page eq 'sim-trial'
+    len[j.flow.takes] eq 2
+    j.flow.takes[0].element eq 'sim-past-day'
+    j.flow.takes[1].element eq 'sim-from'
+    j.flow.takes[1]['default'] eq '04:00'
+    type[j.flow.takes[1]['default']] eq 'str'
+    len[keys[j.flow.takes[1]]] eq 2
+    q = j.flow.asks[0].query
+    q.table eq 'sim_sessions'
+    type[q.where[0]['unless-empty']] eq 'bool'
+    q.where[0]['unless-empty'] eq true
+    q.where[0].column eq 'trade_date'
+    type[q.limit] eq 'int'
+    q.limit eq 50
+    len[q.columns] eq 4
+    q.columns[3] eq 'realized_pnl'
+    q.sort[0]['newest-first'] eq true
+    j.flow.asks[0].runs eq 'live'
+    j.flow.gives[0].reach eq 'flow'
+    j.flow.shows[0].reads eq 'sessions'
+    j.flow.shows[0].columns[0].label eq 'P&L'
+    j.flow.shows[0].columns[0].tone eq 'by-sign'
+    len[j.flow.steps] eq 2
+    j.flow.steps[0].enter eq 'sim-past-day'
+    j.flow.steps[1].changes eq 'sim-past'
+
+test keys_keep_their_order_and_the_json_is_compact[]
+    out = to_json[join[['b: 1', 'a: [x, y]', 'c:', '  z: {}', '  y: []'], '\n']]
+    assert[out.ok, out.reason]
+    out eq '{"b":1,"a":["x","y"],"c":{"z":{},"y":[]}}'
+
+test a_page_file_converts[]
+    page = join[[
+        '# Mapped from the Python app\'s Simulation page (trading_app/ui, 2026-11-17).',
+        'page:',
+        '  id: simulation',
+        '  groups:',
+        '    - id: sim-session-setup',
+        '      label: Session setup',
+        '    - id: sim-play-bar',
+        '      label: Play bar',
+        '  elements:',
+        '    - id: sim-date',
+        '      type: datepicker',
+        '      label: Date',
+        '      group: sim-session-setup',
+        '      required: true',
+        '    - id: sim-symbols',
+        '      type: textfield',
+        '      label: Symbols (empty = all that pass the filters)',
+        '      group: sim-session-setup',
+        '    - id: sim-from',
+        '      type: timepicker',
+        '      label: Window start (ET)',
+        '      group: sim-session-setup'], '\n']
+    out = to_json[page]
+    assert[out.ok, out.reason]
+    j = json[out]
+    j.page.id eq 'simulation'
+    len[j.page.groups] eq 2
+    j.page.groups[1].label eq 'Play bar'
+    len[j.page.elements] eq 3
+    j.page.elements[0].required eq true
+    j.page.elements[1].label eq 'Symbols (empty = all that pass the filters)'
+    j.page.elements[2].label eq 'Window start (ET)'
+
+test the_app_file_converts[]
+    app = join[[
+        '# finchdash\'s design: an app shown inside Myna\'s frame.',
+        'application:',
+        '  id: finchdash',
+        '  name: Finchdash',
+        '  type: embedded-app',
+        '  status: Paper',
+        '  host:',
+        '    application: myna',
+        '    inherit: [theme, authentication, workspace, permissions]',
+        '  navigation:',
+        '    group: Finchdash',
+        '  pages:',
+        '    - id: scanner',
+        '      label: Scanner',
+        '      route: /scanner',
+        '    - id: jobs-finch',
+        '      label: Jobs (Finch)',
+        '      route: /jobs-finch',
+        '    - id: run',
+        '      route: /runs/:run'], '\n']
+    out = to_json[app]
+    assert[out.ok, out.reason]
+    j = json[out]
+    j.application.host.inherit[3] eq 'permissions'
+    len[j.application.host.inherit] eq 4
+    j.application.navigation.group eq 'Finchdash'
+    len[j.application.pages] eq 3
+    j.application.pages[1].label eq 'Jobs (Finch)'
+    j.application.pages[2].route eq '/runs/:run'
+
+test the_real_files_convert[]
+    a = read_json['/Users/vijay/code/crow_projects/finchdash/design/app.yaml']
+    assert[a.ok, a.reason]
+    ja = json[a]
+    ja.application.id eq 'finchdash'
+    s = read_json['/Users/vijay/code/crow_projects/finchdash/design/pages/simulation.yaml']
+    assert[s.ok, s.reason]
+    js = json[s]
+    js.page.id eq 'simulation'
+    js.page.elements[0].id eq 'sim-date'
+
+test quoted_strings[]
+    src = join[[
+        'a: \'it\'\'s # not a comment\'',
+        'b: "say \\"hi\\" \\\\ there"',
+        'c: \'true\'',
+        'd: "50"',
+        'e: \'\'',
+        'f: [\'x, y\', "z]"]',
+        'g: { \'k\': "v: w" }'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    j = json[out]
+    j.a eq 'it\'s # not a comment'
+    j.b eq 'say "hi" \\ there'
+    type[j.c] eq 'str'
+    j.c eq 'true'
+    type[j.d] eq 'str'
+    j.e eq ''
+    j.f[0] eq 'x, y'
+    j.f[1] eq 'z]'
+    j.g.k eq 'v: w'
+
+test numbers_and_clock_like_strings[]
+    src = join[[
+        'n: 50',
+        'neg: -3',
+        'f: 2.5',
+        'small: -0.25',
+        'big: 1e3',
+        'zeros: 007',
+        'clock: 04:00',
+        'date: 2026-11-06',
+        'version: 1.2.3',
+        'money: $12.50',
+        'pct: 5%',
+        'yes: true',
+        'no: false',
+        'tilde: ~',
+        'nul: null'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    j = json[out]
+    type[j.n] eq 'int'
+    j.n eq 50
+    j.neg eq -3
+    type[j.f] eq 'float'
+    j.f eq 2.5
+    j.small eq -0.25
+    j.big eq 1000
+    j.zeros eq 7
+    type[j.clock] eq 'str'
+    j.clock eq '04:00'
+    type[j.date] eq 'str'
+    j.date eq '2026-11-06'
+    j.version eq '1.2.3'
+    j.money eq '$12.50'
+    j.pct eq '5%'
+    type[j['yes']] eq 'bool'
+    j['no'] eq false
+    '"tilde":null' in out
+    '"nul":null' in out
+
+test empty_values_and_comments[]
+    src = join[[
+        '',
+        '   # an indented comment',
+        'a:',
+        'b: x # a trailing comment',
+        'c: x#y',
+        'd: # nothing but a comment',
+        'e:',
+        '  - ',
+        '  - z',
+        'f: 1 (a) / 2 = .5 & · more'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    out eq '{"a":null,"b":"x","c":"x#y","d":null,"e":[null,"z"],"f":"1 (a) / 2 = .5 & · more"}'
+
+test nothing_is_null[]
+    to_json['# only a comment\n\n'] eq 'null'
+
+test strings_are_escaped_for_json[]
+    out = to_json['a: "tab\\there \\\\ back"\nb: \'q"uote\'']
+    assert[out.ok, out.reason]
+    out eq '{"a":"tab\\there \\\\ back","b":"q\\"uote"}'
+    j = json[out]
+    j.b eq 'q"uote'
+
+test nested_lists_and_maps_in_items[]
+    src = join[[
+        'items:',
+        '  - id: one',
+        '    tags:',
+        '      - a',
+        '      - b',
+        '    more:',
+        '      deep: [1, [2, 3], {x: []}]',
+        '  -',
+        '    id: two',
+        '  - [p, q]',
+        'deeper:',
+        '    four: spaces',
+        '    list:',
+        '        - x'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    out eq '{"items":[{"id":"one","tags":["a","b"],"more":{"deep":[1,[2,3],{"x":[]}]}},{"id":"two"},["p","q"]],"deeper":{"four":"spaces","list":["x"]}}'
+
+fn _refused[src, at]
+    r = to_json[src]
+    if r.ok
+        return 'accepted: `r`'
+    if not starts[r.reason, 'line `at`:']
+        return 'wrong line: `r.reason`'
+    return ''
+
+test a_tab_indent_is_refused[]
+    _refused['a:\n\tb: 1', 2] eq ''
+
+test a_block_scalar_is_refused[]
+    _refused['a: 1\nb: |\n  text', 2] eq ''
+    _refused['a: >', 1] eq ''
+
+test a_list_item_at_a_wrong_indent_is_refused[]
+    _refused['a:\n  - x\n   - y', 3] eq ''
+    _refused['a:\n  - x\n - y', 3] eq ''
+    _refused['a:\n  - id: x\n     label: y', 3] eq ''
+
+test other_malformed_input_is_refused[]
+    _refused['a: 1\n---\nb: 2', 2] eq ''
+    _refused['a: &x 1', 1] eq ''
+    _refused['a: *x', 1] eq ''
+    _refused['a: [1, 2', 1] eq ''
+    _refused['a: { b: 1 ', 1] eq ''
+    _refused['a: \'open', 1] eq ''
+    _refused['a: b: c', 1] eq ''
+    _refused['a: 1\njust words', 2] eq ''
+    _refused['a: 1\n- x', 2] eq ''
+    _refused['  a: 1\nb: 2', 2] eq ''
+    _refused['a: [x] y', 1] eq ''
+    _refused['a: 1\n  b: 2', 2] eq ''
+
+test a_missing_file_fails[]
+    r = read_json['/nonexistent/nowhere.yaml']
+    not r.ok

@@ -33,7 +33,9 @@ import base64
 import http.server
 import json
 import os
+import re
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -45,6 +47,9 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# (run with `python3 -I`, a script's own folder is not looked in)
+sys.path.insert(0, HERE)
+import flowtools  # noqa: E402
 WEB = os.path.join(HERE, 'web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 ADB = os.environ.get('LORY_ADB') or shutil.which('adb') or '/opt/homebrew/bin/adb'
@@ -62,6 +67,33 @@ def read(path):
 
 class Refused(Exception):
     """Something that could not be done, said in a line."""
+
+
+# ---- the kit a design is built with ----
+
+def kit_of(design):
+    """The kit whose manifests a design's components are read from: the
+    app's own link to it (crow_modules/kit beside design/), a kit folder of
+    the app's own, else Lory's own kit beside the Studio. The design
+    package's describe looks in the same places first."""
+    app = os.path.dirname(os.path.abspath(design))
+    for one in (os.path.join(app, 'crow_modules', 'kit'), os.path.join(app, 'kit'), os.path.join(HERE, '..', 'packages', 'kit')):
+        if os.path.isdir(os.path.join(one, 'manifests')):
+            return os.path.realpath(one)
+    return ''
+
+
+def kit_files(design):
+    """{'folder': the kit, 'files': {name: text}} of its manifests/*.yaml
+    (no folder, and no files, where there is no kit)."""
+    kit = kit_of(design)
+    files = {}
+    if kit:
+        folder = os.path.join(kit, 'manifests')
+        for name in sorted(os.listdir(folder)):
+            if name.endswith('.yaml'):
+                files[name] = read(os.path.join(folder, name))
+    return {'folder': kit, 'files': files}
 
 
 # ---- a browser's page, spoken to over its debugging socket ----
@@ -373,7 +405,145 @@ def local(origin):
     return u.scheme in ('http', 'https') and u.hostname in ('localhost', '127.0.0.1', '[::1]', '::1')
 
 
-def handler(build, headset, spec=()):
+# ---- projects: a folder new ones are made in, and the designs opened while the Studio runs ----
+
+DEVICES = ('web', 'phone', 'vr', 'ar')
+
+
+def port_of(design):
+    """The port a design's app.yaml serves its app on (serve: port), 0 for none."""
+    try:
+        text = read(os.path.join(design, 'app.yaml'))
+    except OSError:
+        return 0
+    m = re.search(r'^  serve:\s*\n(?:\s{4,}.*\n)*?\s{4}port:\s*(\d+)', text, re.M)
+    return int(m.group(1)) if m else 0
+
+
+def shell_design(design):
+    """Whether a design is a shell's (Myna's: `type: shell`), whose design a hosted app's check reads first."""
+    try:
+        return bool(re.search(r'^  type:\s*shell\s*$', read(os.path.join(design, 'app.yaml')), re.M))
+    except OSError:
+        return False
+
+
+def hosts_of(design, listed):
+    """The shells' designs a hosted app's check reads before its own: those the Studio lists, else
+    Myna's own beside the package the app links (crow_modules/myna/../design); none for an app that
+    stands alone."""
+    try:
+        hosted = bool(re.search(r'^  host:\s*\n\s+application:\s*myna', read(os.path.join(design, 'app.yaml')), re.M))
+    except OSError:
+        hosted = False
+    if not hosted:
+        return []
+    shells = [d for d in listed if shell_design(d)]
+    if shells:
+        return shells
+    beside = os.path.join(os.path.dirname(os.path.abspath(design)), 'crow_modules', 'myna', '..', 'design')
+    return [os.path.realpath(beside)] if os.path.isfile(os.path.join(beside, 'app.yaml')) else []
+
+
+def answers(port):
+    """Whether something listens on a port of this Mac."""
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(('127.0.0.1', port)) == 0
+
+
+class Projects:
+    """The designs the Design page shows (the `--spec` folders, then each project made or opened since
+    the Studio started, in that order: a design's place in the list is its `at`), the folder a new one
+    is made in (`--projects`), the ports a new one may take, and the packages new.co links."""
+
+    def __init__(self, spec, folder='', ports=(4000, 4099), workspaces=(), packages=None):
+        self.spec = spec
+        self.folder = folder
+        self.ports = ports
+        self.workspaces = list(workspaces)
+        self.packages = packages or {}
+        self.lock = threading.Lock()
+
+    def listed(self):
+        with self.lock:
+            return list(self.spec)
+
+    def offered(self):
+        """What the New project screen offers: where a project is made, the workspaces, the device types."""
+        found = []
+        if self.folder and os.path.isdir(self.folder):
+            for name in sorted(os.listdir(self.folder)):
+                design = os.path.join(self.folder, name, 'design')
+                if not name.startswith('.') and os.path.isfile(os.path.join(design, 'app.yaml')):
+                    found.append({'name': name, 'folder': os.path.join(self.folder, name), 'design': design})
+        return {'folder': self.folder, 'designs': self.listed(), 'found': found, 'workspaces': [{'folder': w, 'name': os.path.basename(w.rstrip(os.sep)) or w} for w in self.workspaces],
+                'devices': list(DEVICES), 'ports': list(self.ports), 'myna': bool(self.packages.get('myna'))}
+
+    def joined(self, design):
+        """A design folder put in the list (once): its place."""
+        design = os.path.abspath(design)
+        with self.lock:
+            for i, one in enumerate(self.spec):
+                if os.path.realpath(one) == os.path.realpath(design):
+                    return i
+            self.spec.append(design)
+            return len(self.spec) - 1
+
+    def free_port(self):
+        """The first port of the range that no design listed serves on and nothing answers on."""
+        taken = {port_of(d) for d in self.listed()}
+        if self.folder and os.path.isdir(self.folder):
+            for name in os.listdir(self.folder):
+                taken.add(port_of(os.path.join(self.folder, name, 'design')))
+        for port in range(self.ports[0], self.ports[1] + 1):
+            if port not in taken and not answers(port):
+                return port
+        raise Refused('no port is free from %d to %d for a new project (serve --ports FROM-TO names others)' % self.ports)
+
+    def opened(self, folder):
+        """A project's folder (or its design/) opened: it must hold design/app.yaml."""
+        folder = os.path.abspath(os.path.expanduser(str(folder or '').strip()))
+        design = folder if os.path.basename(folder) == 'design' else os.path.join(folder, 'design')
+        if not os.path.isfile(os.path.join(design, 'app.yaml')):
+            raise Refused('%s holds no design/app.yaml: a project is a folder with a design/ in it' % folder)
+        return {'at': self.joined(design), 'design': design}
+
+    def made(self, tools, body):
+        """A new project: new.co writes its skeleton in a folder of its own under the projects folder,
+        Build builds it, and its design joins the list."""
+        if not self.folder:
+            raise Refused('the Studio was given no folder to make projects in: python3 studio.py serve --projects FOLDER')
+        name = str(body.get('name', '')).strip()
+        pid = re.sub(r'^-+|-+$', '', re.sub(r'[^a-z0-9]+', '-', name.lower()))
+        if not name or not pid or not pid[0].isalpha():
+            raise Refused('a project is named in words that start with a letter')
+        host = 'myna' if body.get('runs') == 'myna' else 'none'
+        services = 'myna' if host == 'myna' or body.get('services') == 'myna' else 'none'
+        devices = [d for d in DEVICES if d in (body.get('devices') or [])]
+        if not devices:
+            raise Refused('a project is made for one device type at least: Web, Phone, VR or AR')
+        workspace = str(body.get('workspace') or '')
+        if workspace and workspace not in self.workspaces:
+            raise Refused('%s is not a workspace the Studio was given (serve --workspace FOLDER)' % workspace)
+        if services == 'none':
+            workspace = ''
+        target = os.path.join(self.folder, pid)
+        if os.path.exists(target):
+            raise Refused('%s is there already: a new project is made in a folder of its own (open it instead, or give another name)' % target)
+        port = self.free_port()
+        made = tools.new_project(target, pid, name, port, host, services, devices, workspace, self.packages)
+        if not made['ok']:
+            return made
+        made['at'] = self.joined(os.path.join(target, 'design'))
+        made['built'] = tools.build(os.path.join(target, 'design'))
+        return made
+
+
+def handler(build, headset, spec=(), tools=None, projects=None):
+    projects = projects or Projects(list(spec))
+    spec = projects.spec
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = 'LoryStudio'
         protocol_version = 'HTTP/1.1'
@@ -444,8 +614,8 @@ def handler(build, headset, spec=()):
         def spec(self, path, query, body):
             if not self.allowed():
                 return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
-            if not spec:
-                return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application)')
+            if not spec and path != '/spec/list':
+                return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application), or a project made or opened')
             def inside(at, name):
                 try:
                     root = os.path.realpath(spec[int(at)])
@@ -455,6 +625,13 @@ def handler(build, headset, spec=()):
                 if not full.startswith(root + os.sep) or not full.endswith('.yaml'):
                     raise Refused('a design\'s file is a .yaml inside ' + root)
                 return root, full
+            def queries_of(at):
+                # (the app's queries/ folder: beside the design folder)
+                try:
+                    root = os.path.realpath(spec[int(at)])
+                except (ValueError, IndexError):
+                    raise Refused('there is no design folder ' + str(at))
+                return root, os.path.join(os.path.dirname(root), 'queries')
             try:
                 if path == '/spec/list':
                     out = {'folders': []}
@@ -466,8 +643,69 @@ def handler(build, headset, spec=()):
                         out['folders'].append({'folder': one, 'files': names})
                 elif path == '/spec/read':
                     return self.send(200, read(inside(query.get('at', ['0'])[0], query.get('name', [''])[0])[1]))
+                elif path == '/spec/all':
+                    # (every .yaml of design N in one answer, read only:
+                    # the page opens in one request a design, not one a file)
+                    at = query.get('at', ['0'])[0]
+                    try:
+                        one = spec[int(at)]
+                    except (ValueError, IndexError):
+                        raise Refused('there is no design folder ' + str(at))
+                    out = {'folder': one, 'files': {}}
+                    for root, dirs, files in os.walk(one):
+                        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+                        for f in sorted(files):
+                            if f.endswith('.yaml'):
+                                name = os.path.relpath(os.path.join(root, f), one)
+                                out['files'][name] = read(inside(at, name)[1])
+                    # (and the kit's manifests: what the page's palette and
+                    # property panel offer, read from them, never listed in
+                    # the page's own code)
+                    out['kit'] = kit_files(one)
+                elif path == '/spec/kit':
+                    try:
+                        one = spec[int(query.get('at', ['0'])[0])]
+                    except (ValueError, IndexError):
+                        raise Refused('there is no design folder ' + query.get('at', ['0'])[0])
+                    out = kit_files(one)
+                elif path == '/spec/queries':
+                    # (the app's queries: queries/*.sql beside its design,
+                    # what an import of data.yaml reads its source with)
+                    root, folder = queries_of(query.get('at', ['0'])[0])
+                    out = {'folder': folder, 'files': {}}
+                    if os.path.isdir(folder):
+                        for f in sorted(os.listdir(folder)):
+                            if f.endswith('.sql') and os.path.isfile(os.path.join(folder, f)):
+                                out['files']['queries/' + f] = read(os.path.join(folder, f))
                 elif self.command != 'POST':
                     return self.send(405, 'that is asked with POST')
+                elif path == '/spec/query':
+                    # (one query written: queries/NAME.sql of the app, a
+                    # file the Data page's import says; never elsewhere)
+                    root, folder = queries_of(body.get('at', 0))
+                    name = str(body.get('name', ''))
+                    leaf = name[len('queries/'):] if name.startswith('queries/') else ''
+                    if not leaf.endswith('.sql') or '/' in leaf or leaf.startswith('.') or len(leaf) < 5:
+                        raise Refused('a query is a file queries/NAME.sql of the app')
+                    os.makedirs(folder, exist_ok=True)
+                    full = os.path.join(folder, leaf)
+                    with open(full + '.part', 'w', encoding='utf-8') as f:
+                        f.write(str(body.get('text', '')))
+                    os.replace(full + '.part', full)
+                    out = {'written': name}
+                elif path == '/spec/remove':
+                    # (one .yaml of a design taken out: a flow removed or
+                    # renamed. It is kept under .removed/ in the design's
+                    # folder, which no reader looks in, so a wrong press is
+                    # undone by hand: a design need not be under git)
+                    root, full = inside(body.get('at', 0), str(body.get('name', '')))
+                    if not os.path.isfile(full):
+                        raise Refused('there is no ' + os.path.relpath(full, root))
+                    rel = os.path.relpath(full, root)
+                    kept = os.path.join(root, '.removed', time.strftime('%Y%m%d-%H%M%S') + '-' + rel.replace(os.sep, '-'))
+                    os.makedirs(os.path.dirname(kept), exist_ok=True)
+                    os.replace(full, kept)
+                    out = {'removed': rel, 'kept': os.path.relpath(kept, root)}
                 elif path == '/spec/write':
                     root, full = inside(body.get('at', 0), str(body.get('name', '')))
                     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -478,6 +716,89 @@ def handler(build, headset, spec=()):
                 else:
                     return self.send(404, 'the helper has no ' + path)
             except Refused as e:
+                return self.send(409, str(e))
+            except (OSError, ValueError) as e:
+                return self.send(500, str(e))
+            self.send(200, json.dumps(out), 'application/json')
+
+        # (a definition in the new form: described, built, one question
+        # tried, the app run in a preview, a page's tests played. Each is
+        # the design package's own program, run by the crow the helper
+        # was given; the helper reads no definition itself)
+        def flow(self, path, query, body):
+            if not self.allowed():
+                return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
+            if not spec:
+                return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application), or a project made or opened')
+            if tools is None:
+                return self.send(409, 'the helper was given no design package')
+            def design(at):
+                try:
+                    return spec[int(at)]
+                except (ValueError, IndexError, TypeError):
+                    raise Refused('there is no design folder ' + str(at))
+            try:
+                if path == '/flow/describe':
+                    one = design(query.get('at', ['0'])[0])
+                    # (the designs open beside it, which its host is checked among; opened alone, none is)
+                    others = [f for f in projects.listed() if f != one]
+                    out = tools.describe(one, others or None)
+                elif path == '/flow/code':
+                    out = tools.code(design(query.get('at', ['0'])[0]), query.get('file', [''])[0], query.get('as', ['function'])[0])
+                elif path == '/flow/runs':
+                    out = tools.runs(design(query.get('at', ['0'])[0]))
+                elif path == '/flow/state':
+                    out = tools.state(design(query.get('at', ['0'])[0]))
+                elif self.command != 'POST':
+                    return self.send(405, 'that is asked with POST')
+                elif path == '/flow/build':
+                    out = tools.build(design(body.get('at', 0)))
+                elif path == '/flow/try':
+                    given = body.get('inputs') if isinstance(body.get('inputs'), dict) else {}
+                    out = tools.try_question(design(body.get('at', 0)), str(body.get('flow', '')), str(body.get('question', '')), {str(k): str(v) for k, v in given.items()})
+                elif path == '/flow/call':
+                    given = body.get('inputs') if isinstance(body.get('inputs'), dict) else {}
+                    out = tools.call(design(body.get('at', 0)), str(body.get('flow', '')), str(body.get('action', '')), {str(k): str(v) for k, v in given.items()})
+                elif path == '/flow/run':
+                    out = tools.run(design(body.get('at', 0)))
+                elif path == '/flow/steps':
+                    out = tools.steps(design(body.get('at', 0)), str(body.get('page', '')))
+                elif path == '/flow/play':
+                    fl = body.get('flows') if isinstance(body.get('flows'), list) else []
+                    sf = body.get('surfaces') if isinstance(body.get('surfaces'), list) else []
+                    out = tools.play(design(body.get('at', 0)), [str(x) for x in fl], [str(x) for x in sf])
+                elif path == '/flow/conform':
+                    sf = body.get('surfaces') if isinstance(body.get('surfaces'), list) else []
+                    one = design(body.get('at', 0))
+                    out = tools.conform(one, str(body.get('page', '')), hosts_of(one, projects.listed()), [str(x) for x in sf])
+                elif path == '/flow/stop':
+                    out = tools.stop(design(body.get('at', 0)))
+                else:
+                    return self.send(404, 'the helper has no ' + path)
+            except (Refused, flowtools.Refused) as e:
+                return self.send(409, str(e))
+            except (OSError, ValueError) as e:
+                return self.send(500, str(e))
+            self.send(200, json.dumps(out), 'application/json')
+
+        # (projects: what a new one may be, a new one made, one opened; each joins the designs listed)
+        def project(self, path, query, body):
+            if not self.allowed():
+                return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
+            try:
+                if path == '/project/offered':
+                    out = projects.offered()
+                elif self.command != 'POST':
+                    return self.send(405, 'that is asked with POST')
+                elif path == '/project/new':
+                    if tools is None:
+                        return self.send(409, 'the helper was given no design package')
+                    out = projects.made(tools, body)
+                elif path == '/project/open':
+                    out = projects.opened(body.get('folder', ''))
+                else:
+                    return self.send(404, 'the helper has no ' + path)
+            except (Refused, flowtools.Refused) as e:
                 return self.send(409, str(e))
             except (OSError, ValueError) as e:
                 return self.send(500, str(e))
@@ -506,6 +827,10 @@ def handler(build, headset, spec=()):
                 return self.device(u.path, urllib.parse.parse_qs(u.query), {})
             if u.path.startswith('/spec/'):
                 return self.spec(u.path, urllib.parse.parse_qs(u.query), {})
+            if u.path.startswith('/flow/'):
+                return self.flow(u.path, urllib.parse.parse_qs(u.query), {})
+            if u.path.startswith('/project/'):
+                return self.project(u.path, urllib.parse.parse_qs(u.query), {})
             self.file(u.path)
 
         do_HEAD = do_GET
@@ -514,26 +839,46 @@ def handler(build, headset, spec=()):
             u = urllib.parse.urlparse(self.path)
             n = int(self.headers.get('Content-Length') or 0)
             raw = self.rfile.read(n) if n else b''
-            if not (u.path.startswith('/device/') or u.path.startswith('/spec/')):
+            if not any(u.path.startswith(x) for x in ('/device/', '/spec/', '/flow/', '/project/')):
                 return self.send(404, 'nothing takes a POST at ' + u.path)
             try:
                 body = json.loads(raw.decode('utf-8')) if raw else {}
             except ValueError:
                 return self.send(400, 'the body is not JSON')
-            ask = self.spec if u.path.startswith('/spec/') else self.device
+            ask = self.spec if u.path.startswith('/spec/') else self.flow if u.path.startswith('/flow/') else self.project if u.path.startswith('/project/') else self.device
             ask(u.path, urllib.parse.parse_qs(u.query), body if isinstance(body, dict) else {})
 
     return Handler
 
 
-def serving(build, port, headset, spec=()):
+def serving(build, port, headset, spec=(), tools=None, projects=None):
     class Server(http.server.ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
     try:
-        return Server(('127.0.0.1', port), handler(build, headset, spec))
+        return Server(('127.0.0.1', port), handler(build, headset, spec, tools, projects))
     except OSError as e:
         raise Refused('port %d cannot be listened on: %s' % (port, e))
+
+
+def design_tools():
+    """Where the design package's programs are: Lory's own package
+    (packages/design beside this folder)."""
+    one = os.path.join(HERE, '..', 'packages', 'design')
+    if os.path.isfile(os.path.join(one, 'describe.co')):
+        return os.path.abspath(one)
+    return ''
+
+
+def package_beside(*parts):
+    """A package's folder found beside the Studio (Lory's and Myna's places in one tree), '' where none is."""
+    one = os.path.abspath(os.path.join(HERE, *parts))
+    return os.path.realpath(one) if os.path.isdir(one) else ''
+
+
+def drawn_folder():
+    one = os.path.join(HERE, '..', 'packages', 'drawn', 'web')
+    return os.path.abspath(one) if os.path.isdir(one) else ''
 
 
 def serve(args):
@@ -544,12 +889,40 @@ def serve(args):
     for one in spec:
         if not os.path.isdir(one):
             raise Refused('there is no folder ' + one)
-    server = serving(build, args.port, Headset(), spec)
+    folder = os.path.abspath(args.projects) if args.projects else ''
+    if folder:
+        if os.path.isdir(os.path.join(folder, 'design')):
+            raise Refused('%s holds a design already: --projects names the folder new projects are made in, each in a folder of its own' % folder)
+        os.makedirs(folder, exist_ok=True)
+    m = re.fullmatch(r'(\d+)-(\d+)', args.ports or '')
+    if not m or not 1024 <= int(m.group(1)) <= int(m.group(2)) <= 65535:
+        raise Refused('--ports is a range of ports, as 4000-4099')
+    for w in args.workspace or []:
+        if not os.path.isdir(w):
+            raise Refused('there is no workspace folder ' + w)
+    packages = {k: v for k, v in (('myna', args.myna or package_beside('..', '..', 'myna', 'myna')), ('magpie', args.magpie or package_beside('..', '..', 'myna', 'crow_modules', 'magpie')), ('kit', package_beside('..', 'packages', 'kit'))) if v}
+    projects = Projects(spec, folder, (int(m.group(1)), int(m.group(2))), [os.path.abspath(w) for w in args.workspace or []], packages)
+    tools = flowtools.Tools(args.crow, args.tools or design_tools(), args.drawn or drawn_folder())
+    atexit.register(tools.stop_all)
+    # (stopped by its pid, as by Ctrl-C: its previews are stopped with it)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    server = serving(build, args.port, Headset(), spec, tools, projects)
     print('Lory Studio: http://localhost:%d/studio/%s' % (args.port, '?at=/index.html' if build else ''))
-    if spec:
-        print('  the design%s in %s: http://localhost:%d/studio/design.html' % ('s' if len(spec) > 1 else '', ', '.join(spec), args.port))
+    if spec or folder:
+        print('  the design%s in %s: http://localhost:%d/studio/design.html' % ('s' if len(spec) > 1 else '', ', '.join(spec) or 'no folder yet', args.port))
+    if folder:
+        print('  new projects are made in %s, on a port from %s' % (folder, args.ports))
     print('  ' + ('the build %s at /' % build if build else 'no build beside it: open the Studio a site serves (its /studio/), and this is its helper'))
     print('  the helper speaks to a headset on the cable, where there is one (Ctrl-C ends it)')
+    # (the designs read once as the helper starts, each in a thread of its own: the Design page's
+    # first opening finds the reader's answers kept, flowtools' `described`)
+    def warm(one, others):
+        try:
+            tools.describe(one, others or None)
+        except Exception:
+            pass
+    for one in projects.listed():
+        threading.Thread(target=warm, args=(one, [f for f in projects.listed() if f != one]), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -922,7 +1295,15 @@ def main():
     s = sub.add_parser('serve', help='the Studio\'s page, a build beside it, and the helper')
     s.add_argument('build', nargs='?', default='', help='a web build\'s folder (crow build --target web …) served at /')
     s.add_argument('--port', type=int, default=PORT)
-    s.add_argument('--spec', action='append', help='an application\'s design folder (app.yaml, pages/, flows/), for the Design page; said again for each application, a host and the apps shown in it')
+    s.add_argument('--spec', action='append', help='an application\'s design folder (app.yaml, pages/, flows/ or journeys/), for the Design page; said again for each application, a host and the apps shown in it')
+    s.add_argument('--crow', default='', help='the crow that runs the design package and a preview (the one on PATH unless said, or CROW)')
+    s.add_argument('--tools', default='', help='the design package\'s folder (describe.co, generate.co, try.co)')
+    s.add_argument('--drawn', default='', help='the drawn page\'s web folder a preview serves VR and AR from (Lory\'s packages/drawn/web unless said)')
+    s.add_argument('--projects', default='', help='the folder new projects are made in, each in a folder of its own (a folder that holds a design itself is refused)')
+    s.add_argument('--ports', default='4000-4099', help='the ports a new project may be served on, FROM-TO (the first free one is taken)')
+    s.add_argument('--workspace', action='append', help='a Myna workspace\'s folder a new project may join; said again for each')
+    s.add_argument('--myna', default='', help='Myna\'s package (myna/myna beside Lory unless said), linked into a new project that uses Myna')
+    s.add_argument('--magpie', default='', help='Magpie\'s package (Myna\'s crow_modules/magpie unless said), linked into a new project')
     w = sub.add_parser('walk', help='a walk taken in a headless browser')
     w.add_argument('walk', help='the walk, a JSON file')
     w.add_argument('--at', default='', help='the page to walk, in place of the walk\'s own')

@@ -674,6 +674,12 @@ $('d-mirror').onclick = () => mirror(!at.mirroring);
 
 // ---- as the page opens ----
 
+// (?plain=1: the eye's view alone, filling the window, with no measures over
+// it and none of the Bench's own controls: the picture another page frames)
+if (query.get('plain') === '1') {
+  document.body.classList.add('plain');
+  for (const id of ['cone', 'grid', 'sizes', 'calls']) if ($(id)) $(id).checked = false;
+}
 window.addEventListener('resize', fit);
 window.studio = { at, open, enter, leave, tick, show, fit };
 if (query.get('at')) {

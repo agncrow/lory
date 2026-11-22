@@ -1,0 +1,402 @@
+--- GENERATED from the design by Build (lory/packages/design/generate.co).
+--- Never edited: Build writes it again.
+--- Page counts, "Counts".
+--- Its flows: count-things, price-things, tally-by-day, weigh-things.
+use web, ui, frame, magpie
+use myna.workbench
+use myna.workspace
+use myna.engine
+use myna.design
+use myna.access
+use design.rows as table_rows
+use kit.views
+use kit.cells
+use custom.counting as custom_counting
+
+--- ---- what the flows take: each input, bound to its control ----
+
+counts_least = 3
+counts_shop = 'Market'
+
+--- ---- questions an action asks again: each time it has acted ----
+
+heavy_rounds = 0
+weighed_rounds = 0
+
+--- ---- what the flows take from flows of other pages ----
+
+--- all-things: an output of add-thing (page things), its question asked here again
+--- asks all-things: a query over things, the latest of each key
+fn all_things_asked[]
+    f = table_rows.asked_rows[workspace.at['things'], ['id', 'name', 'day', 'count'], ['whole', 'text', 'text', 'whole']]
+    if not f.ok
+        return f
+    f = table_rows.live[f]
+    f = sort[f, 'id', desc = true]
+    f = head[f, 50]
+    return frame.select[f, ['name', 'day', 'count']]
+
+derive all_things
+    return all_things_asked[]
+
+--- ---- what the flows give ----
+
+--- tally: one row, to the page (flow count-things)
+tally = frame.new[]
+
+--- ---- who may: the reader's role in the app (Myna's grants) ----
+
+--- who may see the page: an owner or an editor (the roles a space apart)
+fn counts_may_see[]
+    return 'owner editor'
+
+derive counts_seen
+    return table_rows.may[access.app_role, counts_may_see[]]
+
+--- who may run count-things: an owner or an editor
+fn count_things_may_run[]
+    return 'owner editor'
+
+--- who may run price-things: an owner or an editor
+fn price_things_may_run[]
+    return 'owner editor'
+
+--- who may run tally-by-day: an owner or an editor
+fn tally_by_day_may_run[]
+    return 'owner editor'
+
+--- who may run weigh-things: an owner or an editor
+fn weigh_things_may_run[]
+    return 'owner editor'
+
+--- ---- flow count-things: The things of the Things page are counted ----
+
+--- does count: custom code counting.counted, when counts-count is pressed
+fn counts_count_pressed[]
+    if not table_rows.may[access.app_role, count_things_may_run[]]
+        notice['Count: `table_rows.refused_words[access.app_role, count_things_may_run[]]`']
+        return
+    got = custom_counting.counted[all_things]
+    if not got.ok
+        notice['Count: `got.reason`']
+        return
+    tally = got
+
+--- shows counts-total: the things of tally
+view _counts_total[r]
+    if len[r] eq 0
+        return views.stat['counts-total', 'Things', '—']
+    return views.stat['counts-total', 'Things', '`r.things[0]`']
+
+--- shows counts-sum: the total of tally
+view _counts_sum[r]
+    if len[r] eq 0
+        return views.stat['counts-sum', 'Count in all', '—']
+    return views.stat['counts-sum', 'Count in all', '`r.total[0]`']
+
+--- shows counts-things: all-things as the design names and formats its columns
+fn counts_things_shown[f]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _counts_things[]
+    asked = all_things
+    if not asked.ok
+        return views.refused['all-things could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['No things yet']
+    return table[counts_things_shown[asked], page = 50]
+
+--- ---- flow price-things: The things are priced at the shop typed ----
+
+--- asks prices: a query over prices, the latest of each key
+fn prices_asked[p_counts_shop]
+    f = table_rows.asked_rows[workspace.at['prices'], ['shop', 'name', 'price'], ['text', 'text', 'money']]
+    if not f.ok
+        return f
+    f = f[f.shop eq p_counts_shop]
+    f = sort[f, 'name']
+    return frame.select[f, ['name', 'price']]
+
+derive prices
+    return prices_asked[counts_shop]
+
+--- combines priced: all-things and prices joined on name, every row of all-things kept; worth worked out as count * price
+fn priced_combined[rows_a, rows_b]
+    if len[rows_a] eq 0
+        return rows_a
+    if len[rows_b] eq 0
+        f = rows_a
+        f.price = 0.0
+        f.worth = 0.0
+        return frame.select[f, ['name', 'day', 'count', 'price', 'worth']]
+    fa = rows_a
+    fb = frame.select[rows_b, ['name', 'price']]
+    --- (each row of all-things kept; one with no row of prices holds nothing of it)
+    fb._matched = true
+    f = join[fa, fb, 'name', 'left']
+    f = fill[f, 'price', 0.0]
+    f = fill[f, '_matched', false]
+    f.worth = where[f._matched, f.count .* f.price, 0.0]
+    return frame.select[f, ['name', 'day', 'count', 'price', 'worth']]
+
+derive priced
+    if not table_rows.may[access.app_role, price_things_may_run[]]
+        return error[table_rows.refused_words[access.app_role, price_things_may_run[]]]
+    return priced_combined[all_things, prices]
+
+--- shows counts-priced: priced as the design names and formats its columns
+fn counts_priced_shown[f]
+    c_count = []
+    c_price = []
+    c_worth = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        c_price = push[c_price, cells.money[f.price[i]]]
+        c_worth = push[c_worth, cells.number[f.worth[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g.price = c_price
+    g.worth = c_worth
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'count', 'Count']
+    g = rename[g, 'price', 'Price']
+    g = rename[g, 'worth', 'Worth']
+    return g
+
+view _counts_priced[]
+    asked = priced
+    if not asked.ok
+        return views.refused['priced could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['No things to price']
+    return table[counts_priced_shown[asked], formats = map['Price' = 'money', 'Worth' = 'money'], page = 50]
+
+--- ---- flow tally-by-day: The things of the Things page are added up by day ----
+
+--- asks by-day: the rows of all-things added up by day
+fn by_day_over[rows]
+    f = rows
+    if len[f] eq 0
+        return f
+    f = group[f, ['day'], ['count', 'sum']]
+    f = rename[f, 'count_sum', 'count']
+    f = sort[f, 'count', desc = true]
+    return frame.select[f, ['day', 'count']]
+
+derive by_day
+    if not table_rows.may[access.app_role, tally_by_day_may_run[]]
+        return error[table_rows.refused_words[access.app_role, tally_by_day_may_run[]]]
+    return by_day_over[all_things]
+
+--- shows counts-days: by-day as the design names and formats its columns
+fn counts_days_shown[f]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g = rename[g, 'day', 'Day']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _counts_days[]
+    asked = by_day
+    if not asked.ok
+        return views.refused['by-day could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['No things yet']
+    return table[counts_days_shown[asked], page = 50]
+
+--- ---- flow weigh-things: The heavy things are found by a notebook ----
+
+--- asks heavy: a query over heavy-things, the latest of each key
+fn heavy_asked[]
+    f = table_rows.latest_of[workspace.at['heavy-things']]
+    if len[f] eq 0
+        return f
+    f = sort[f, 'count', desc = true]
+    f = head[f, 50]
+    return frame.select[f, ['name', 'count']]
+
+derive heavy
+    rounds = heavy_rounds
+    return heavy_asked[]
+
+--- asks weighed: a query over heavy-things, the latest of each key
+fn weighed_asked[]
+    f = table_rows.latest_of[workspace.at['heavy-things']]
+    if len[f] eq 0
+        return f
+    return frame.select[f, ['name', 'count']]
+
+derive weighed
+    rounds = weighed_rounds
+    return weighed_asked[]
+
+--- does weigh: the notebook heavy (notebooks/heavy.co), its answer kept as heavy-things, when counts-weigh is pressed
+fn counts_weigh_pressed[]
+    if not table_rows.may[access.app_role, weigh_things_may_run[]]
+        notice['Find heavy things: `table_rows.refused_words[access.app_role, weigh_things_may_run[]]`']
+        return
+    got = engine.kept_run[workspace.home[], workspace.notebook_file['heavy'], ['counts_least'], ['`counts_least`'], ['whole'], 'heavy-things', ['id'], 120, workspace.base_path[]]
+    if not got.ok
+        notice['Find heavy things: `got.reason`']
+        return
+    heavy_rounds = heavy_rounds + 1
+    weighed_rounds = weighed_rounds + 1
+
+--- shows counts-heavy-list: heavy as the design names and formats its columns
+fn counts_heavy_list_shown[f]
+    c_count = []
+    i = 0
+    while i lt len[f]
+        c_count = push[c_count, cells.whole[f.count[i]]]
+        i = i + 1
+    g = f
+    g.count = c_count
+    g = rename[g, 'name', 'Name']
+    g = rename[g, 'count', 'Count']
+    return g
+
+view _counts_heavy_list[]
+    asked = heavy
+    if not asked.ok
+        return views.refused['heavy could not be asked', '`asked.reason`']
+    if len[asked] eq 0
+        return views.blank['Nothing found yet']
+    return table[counts_heavy_list_shown[asked], page = 50]
+
+--- ---- the page's groups ----
+
+view _counts_tally[]
+    r_tally = tally
+    return views.card['counts-tally', 'Things counted', row[
+        button['Count', click = counts_count_pressed, id = 'counts-count', class = 'primary'],
+        _counts_total[r_tally],
+        _counts_sum[r_tally],
+        gap = 's', align = 'end', wrap = true]]
+
+view _counts_from[]
+    return views.card['counts-from', 'From Things', div[_counts_things[], id = 'counts-things']]
+
+view _counts_heavy[]
+    return views.card['counts-heavy', 'Heavy things', stack[
+        row[
+            field['At least', counts_least, type = 'number', id = 'counts-least', class = 'ctl'],
+            button['Find heavy things', click = counts_weigh_pressed, id = 'counts-weigh'],
+            gap = 's', align = 'end', wrap = true],
+        div[_counts_heavy_list[], id = 'counts-heavy-list'],
+        gap = 's']]
+
+view _counts_prices[]
+    return views.card['counts-prices', 'Priced things', stack[
+        row[
+            field['Shop', counts_shop, type = 'text', id = 'counts-shop', class = 'ctl'],
+            gap = 's', align = 'end', wrap = true],
+        div[_counts_priced[], id = 'counts-priced'],
+        gap = 's']]
+
+view _counts_by_day[]
+    return views.card['counts-by-day', 'By day', div[_counts_days[], id = 'counts-days']]
+
+--- ---- the page ----
+
+view _body[]
+    return stack[
+        _counts_tally[],
+        _counts_from[],
+        _counts_heavy[],
+        _counts_prices[],
+        _counts_by_day[],
+        gap = 'm']
+
+view render[]
+    if not counts_seen
+        return workbench.screen['Counts', 'Counts', stack[], _not_seen[]]
+    return workbench.screen['Counts', 'Counts', stack[], _body[]]
+
+--- what the page's address says a reader who may not see it
+view _not_seen[]
+    return p['You may not see Counts: an owner or an editor may.', id = 'page-not-seen', color = 'muted']
+
+--- ---- tests: the page held to its design on four device types, and
+--- each flow's steps run on the design's sample rows ----
+
+--- the design's sample rows, written to a test's own data folder
+fn samples_seeded[]
+    w_prices = magpie.batch[workspace.at['prices'], frame.new[shop = ['Market', 'Market', 'Market', 'Corner', 'Corner', 'Corner', 'Corner'], name = ['Lantern', 'Compass', 'Kettle', 'Lantern', 'Compass', 'Kettle', 'Rope'], price = [12.5, 30.0, 18.0, 14.0, 28.5, 16.0, 4.25]], by = ['shop', 'name']]
+    w_stock = magpie.batch[workspace.at['stock'], frame.new[name = ['Kettle', 'Lantern'], shop = ['Market', 'Market'], count = [4, 2], price = [18.0, 12.5]], by = ['name']]
+    w_thing_totals = magpie.batch[workspace.at['thing_totals'], frame.new[day = ['2026-11-05', '2026-11-06'], things = [2, 4], total = [4, 11]], by = ['day']]
+    w_things = magpie.batch[workspace.at['things'], frame.new[id = [1, 2, 3, 4], name = ['Lantern', 'Compass', 'Kettle', 'Rope'], day = ['2026-11-05', '2026-11-05', '2026-11-06', '2026-11-06'], count = [3, 1, 2, 5]], by = ['id']]
+    return 4
+
+test the_page_is_its_design_on_every_display[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    spec = 'design/pages/counts.yaml'
+    a = app[render, wide = true]
+    m = app[render, width = 390, wide = true]
+    desk = html[a]
+    phone = html[m]
+    found = concat[design.faults[spec, desk, 'web', ''], design.faults[spec, phone, 'mobile', ''], design.faults[spec, desk, 'vr', ''], design.faults[spec, desk, 'ar', '']]
+    assert[len[found] eq 0, join[found, '\n']]
+
+test flow_count_things_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_tally = design.whole[a.tally]
+    assert['id="counts-things"' in html[a], 'counts-things is shown']
+    click[a, counts_count_pressed]
+    assert[design.whole[a.tally] ne was_tally, 'counts-total changes']
+    was_tally = design.whole[a.tally]
+
+test flow_price_things_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    was_priced = design.whole[a.priced]
+    assert['id="counts-priced"' in html[a], 'counts-priced is shown']
+    change[a, 'counts_shop', 'Corner']
+    assert[design.whole[a.priced] ne was_priced, 'counts-priced changes']
+    was_priced = design.whole[a.priced]
+
+test flow_tally_by_day_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    a = app[render, wide = true]
+    assert['id="counts-days"' in html[a], 'counts-days is shown']
+
+test flow_weigh_things_runs_its_steps[]
+    assert[workspace.scratch[], 'a test writes a workspace of its own: run it with MYNA_DATA set']
+    gone = rm[workspace.code[]]
+    workspace.ready[]
+    seeded = samples_seeded[]
+    put_heavy = write[workspace.notebook_file['heavy'], read['notebooks/heavy.co']]
+    a = app[render, wide = true]
+    was_heavy = design.whole[a.heavy]
+    change[a, 'counts_least', 2]
+    click[a, counts_weigh_pressed]
+    assert[design.whole[a.heavy] ne was_heavy, 'counts-heavy-list changes']
+    was_heavy = design.whole[a.heavy]
