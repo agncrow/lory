@@ -14,7 +14,14 @@ checks that each of these changes what is drawn:
 A page of ten fits without scrolling; the table's scroll is checked by the
 example's own headset test (the thumbstick).
 
-The page says what it found in its title, which this script reads.
+The page reports what it found to this script's own server, running in real
+time as a reader's page does. Chrome had been asked for the page with
+`--dump-dom` under a virtual time budget, and once in 132 runs (twelve
+Chromes at a time beside sixteen busy loops) it handed the page over before
+the program had reported anything, so the check failed saying only
+"waiting" (2026-12-19). A page that does not start now says why (no WebGL2,
+the module not found), and one that reports nothing in five minutes fails
+with what Chrome printed.
 
     python3 -I tests/datatable/browser.py      (from the repository's root)
 
@@ -22,11 +29,10 @@ Nothing is installed: the browser is this Mac's Chrome (LORY_CHROME names
 another), and the rest is Python's own library.
 """
 import functools
-import html
 import http.server
 import json
 import os
-import re
+import queue
 import shutil
 import socket
 import subprocess
@@ -38,13 +44,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BUILD = os.path.join(ROOT, 'examples', 'datatable', 'main_web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
-DRIVER = """<!DOCTYPE html><html><head><title>waiting</title>
+DRIVER = """<!DOCTYPE html><html><head><title>datatable</title>
 <style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style>
 </head><body><canvas id="c"></canvas><script src="crow.js"></script><script>
 const canvas = document.getElementById('c');
 const logs = [];
 const troubles = [];
 const said = (kind, line) => { if (kind === 'log') logs.push(line); else troubles.push(kind + ': ' + line); };
+const report = (o) => fetch('/report', { method: 'POST', body: JSON.stringify(Object.assign({ troubles }, o)) });
 Crow.start({ canvas, module: 'main.wasm', manual: true, keep: true, said }).then((page) => {
   let t = 0;
   const step = (n) => { for (let i = 0; i < (n || 1); i++) { t += 16; page.step(t); } };
@@ -67,7 +74,7 @@ Crow.start({ canvas, module: 'main.wasm', manual: true, keep: true, said }).then
   const state = () => { page.give({ type: 'told', text: 'state' }); step();
     const got = logs.filter((l) => l.startsWith('state '));
     return got.length ? JSON.parse(got[got.length - 1].slice(6)) : null; };
-  const finish = (o) => { document.title = JSON.stringify(Object.assign({ stopped: page.stopped || null, troubles, size: [w(), h()] }, o)); };
+  const finish = (o) => report(Object.assign({ stopped: page.stopped || null, size: [w(), h()] }, o));
   try {
     step(5);
     page.give({ type: 'told', text: 'boxes' });
@@ -89,7 +96,7 @@ Crow.start({ canvas, module: 'main.wasm', manual: true, keep: true, said }).then
   } catch (e) {
     finish({ error: String(e && e.stack || e) });
   }
-});
+}, (e) => report({ error: 'the page did not start: ' + String(e && e.stack || e) }));
 </script></body></html>
 """
 
@@ -134,20 +141,42 @@ def main():
         with open(os.path.join(folder, 'drive.html'), 'w') as f:
             f.write(DRIVER)
         port = free_port()
-        quiet = type('Quiet', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *a: None})
+        reports = queue.Queue()
+
+        def reported(handler):
+            body = handler.rfile.read(int(handler.headers.get('Content-Length') or 0))
+            reports.put(body.decode('utf-8', 'replace'))
+            handler.send_response(204)
+            handler.end_headers()
+
+        quiet = type('Quiet', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *a: None, 'do_POST': reported})
         quiet.extensions_map = dict(quiet.extensions_map, **{'.wasm': 'application/wasm'})
         server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(quiet, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        dom = subprocess.run([CHROME, '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-                              '--window-size=1400,1400', '--force-device-scale-factor=1',
-                              f'--user-data-dir={folder}/profile', '--virtual-time-budget=60000', '--dump-dom',
-                              f'http://127.0.0.1:{port}/drive.html'],
-                             capture_output=True, text=True, timeout=600).stdout
-        server.shutdown()
-        title = re.search(r'<title>(.*?)</title>', dom, re.S)
-        said = html.unescape(title.group(1)) if title else ''
-        if not said.startswith('{'):
-            print('✗ the page said nothing of what it found:', said[:200] or dom[:200])
+        # (the page runs in real time, as a reader's does, until it reports)
+        chrome_said = os.path.join(folder, 'chrome.txt')
+        with open(chrome_said, 'w') as err:
+            chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+                                       '--window-size=1400,1400', '--force-device-scale-factor=1',
+                                       '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+                                       '--disable-backgrounding-occluded-windows', f'--user-data-dir={folder}/profile',
+                                       f'http://127.0.0.1:{port}/drive.html'], stdout=subprocess.DEVNULL, stderr=err)
+        try:
+            said = reports.get(timeout=300)
+        except queue.Empty:
+            said = ''
+        finally:
+            chrome.terminate()
+            try:
+                chrome.wait(10)
+            except subprocess.TimeoutExpired:
+                chrome.kill()
+                chrome.wait()
+            server.shutdown()
+        if not said:
+            with open(chrome_said) as f:
+                lines = [line for line in f.read().splitlines() if line.strip()]
+            print('✗ the page reported nothing in five minutes; Chrome said:', ' | '.join(lines[-8:])[:1500] or 'nothing')
             return 1
         failures = checked(json.loads(said))
         for f in failures:
