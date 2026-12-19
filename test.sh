@@ -1,6 +1,7 @@
 #!/bin/bash
 # Lory's whole suite against a crow binary, from this repository's root:
-# each package's test blocks and its example in both modes; the tests under
+# each package's test blocks and its example in both modes (design's and
+# the kit's from their own folders, below); the tests under
 # tests/<area>/; each example's test blocks; what each area computes written
 # out in both of Crow's modes and held equal (tests/modes/<area>.co, by
 # tests/modes.sh); every example built for the browser (`crow build
@@ -23,7 +24,21 @@ step() {
     "$@" || failed+=("$name")
     echo
 }
-step packages "$CROW" test --packages
+# (`crow test --packages` runs every package's files from this root; design
+# and the kit read the kit from their own folder — design's tests `../kit`,
+# the kit's `css/kit.css` — so design runs its own checks, test.sh in its
+# folder, and the kit's files with test blocks run from packages/kit)
+packages=()
+for dir in packages/*/; do
+    name=$(basename "$dir")
+    case "$name" in design|kit) ;; *) packages+=("$name") ;; esac
+done
+step packages "$CROW" test --packages "${packages[@]}"
+step "package design: its own checks, from its folder" env CROW="$CROW" sh packages/design/test.sh
+for file in packages/kit/*.co; do
+    grep -q '^test ' "$file" || continue
+    step "package kit: $(basename "$file"), from its folder" bash -c "cd packages/kit && '$CROW' test '$(basename "$file")'"
+done
 for file in tests/*/*.co; do
     # (the programs both modes run are tests/modes.sh's, below)
     case "$file" in tests/modes/*) continue ;; esac

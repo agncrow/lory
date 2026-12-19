@@ -16,6 +16,11 @@
 #      built, and refuses a folder that holds a design and a device type it
 #      does not know.
 # Each test runs in a copy: a crow test writes .crow/ beside what it tests.
+# The copy takes none of this folder's crow_modules: its links are made
+# here, each with `ln -sfn`, which replaces a link already there. (A
+# crow_modules/magpie made here by hand had been copied, `ln -s` followed
+# it and wrote the copy's link inside Myna's own Magpie, and every crow
+# then refused Myna: its Magpie no longer matched crow.lock. 2026-12-19)
 # CROW names the crow to use (the one on PATH unless given); KIT the
 # component kit (../kit, Lory's packages/kit, unless given); MAGPIE the
 # Magpie package rows.co writes with (the kit sample's, unless given);
@@ -29,10 +34,10 @@ status=0
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/copy/design"
-rsync -a --exclude tests --exclude .crow ./ "$work/copy/design/"
+rsync -a --exclude tests --exclude .crow --exclude crow_modules ./ "$work/copy/design/"
 ln -s "$KIT" "$work/copy/kit"
 mkdir -p "$work/copy/design/crow_modules"
-ln -s "$MAGPIE" "$work/copy/design/crow_modules/magpie"
+ln -sfn "$MAGPIE" "$work/copy/design/crow_modules/magpie"
 
 echo "== the YAML reader"
 (cd "$work/copy/design" && "$CROW" test yaml.co) || status=1
@@ -118,7 +123,7 @@ fi
 echo "== the samples put back (seed.co)"
 mkdir -p "$work/seeded/crow_modules"
 cp -R ../kit/sample/design "$work/seeded/design"
-ln -s "$MAGPIE" "$work/seeded/crow_modules/magpie"
+ln -sfn "$MAGPIE" "$work/seeded/crow_modules/magpie"
 printf "name = 'seeded'\n" > "$work/seeded/crowfile"
 mkdir -p "$work/seeded/data/things"
 echo stray > "$work/seeded/data/things/stray"
