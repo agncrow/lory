@@ -62,7 +62,9 @@ struct Box [x, y, w, h, s]
 --- (`pan`, the view moving), or none (''); since when (milliseconds; -1
 --- until it is first shown), from and to what view, how long (a flight's
 --- 0: as long as its path is), how a pan eases out (its power), and a
---- flight's path
+--- flight's path. A box of places a map not shown yet is to fit (`fit`) or
+--- to fly to (`fly to fit`) waits here too, as its two corners and the
+--- pixels kept clear of it, until the map's size is known
 struct Motion [how, since, lat0, lng0, zoom0, lat1, lng1, zoom1, seconds, power, flight]
 
 --- what the reader's hands are doing to a map: a press and whether it has
@@ -278,6 +280,8 @@ fn fly_to[m, lat, lng, zoom, seconds = 0.0]
 --- the map flying to show a box of places, kept
 --- `padding` CSS pixels clear of the map's edge
 fn fly_to_bounds[m, south, west, north, east, padding = 0.0]
+    if m.box.w eq 0.0
+        return _fit_later[m, 'fly to fit', south, west, north, east, padding]
     v = _fitted[m, south, west, north, east, padding]
     fly_to[m, v.lat, v.lng, v.zoom]
 
@@ -302,9 +306,32 @@ fn _fitted[m, south, west, north, east, padding]
     b = geo.Bounds[min[south, north], min[west, east], max[south, north], max[west, east]]
     geo.fit[b, _css_w[m], _css_h[m], m.zoom, m.limits.snap, m.limits.lowest, highest[m], padding, padding, padding, padding]
 
+--- a box of places kept for a map that has not been shown, whose size is
+--- not known yet, to fit when it first is
+fn _fit_later[m, how, south, west, north, east, padding]
+    m.made = true
+    m.motion = Motion[how, -1.0, south, west, m.zoom, north, east, m.zoom, padding, 2.0, _no_flight[]]
+    m
+
+--- the box of places kept for a map until it was shown, fitted now that it
+--- is
+fn _fit_now[m]
+    mo = m.motion
+    m.motion = _still[]
+    v = _fitted[m, mo.lat0, mo.lng0, mo.lat1, mo.lng1, mo.seconds]
+    if mo.how eq 'fit'
+        return at[m, v.lat, v.lng, v.zoom]
+    fly_to[m, v.lat, v.lng, v.zoom]
+
+fn _fit_waits[m]
+    m.motion.how eq 'fit' or m.motion.how eq 'fly to fit'
+
 --- the map showing a box of places, `padding` CSS pixels clear of its
---- edge, zoomed there (drawn where it may be)
+--- edge, zoomed there (drawn where it may be; a map that has not been
+--- shown fits it when it first is)
 fn fit_bounds[m, south, west, north, east, padding = 0.0]
+    if m.box.w eq 0.0
+        return _fit_later[m, 'fit', south, west, north, east, padding]
     m.made = true
     v = _fitted[m, south, west, north, east, padding]
     _zoom_to[m, v.lat, v.lng, v.zoom, -1.0]
@@ -1276,6 +1303,8 @@ fn _read_input[m, l, c, when, popup_box]
                 b = geo.place_at[seen_of[m], hd.bx, hd.by]
                 v = _fitted[m, a.lat, a.lng, b.lat, b.lng, 0.0]
                 m = _zoom_to[m, v.lat, v.lng, v.zoom, when]
+            else if inside
+                m = _clicked[m, l, x, y, popup_box, ev.shift, when]
         if ev.on eq 'up' and hd.down
             hd.down = false
             if hd.moved
@@ -1379,7 +1408,7 @@ fn _settle[m, when]
 --- moves the view; a zoom's view is already where it goes
 fn _step_motion[m, when]
     mo = m.motion
-    if mo.how eq ''
+    if mo.how eq '' or _fit_waits[m]
         return m
     if mo.since lt 0.0
         mo.since = when
@@ -1499,6 +1528,8 @@ fn show[c, m, x, y, w, h]
     if missed
         m.hand = _hand[]
     m.shown_at = when
+    if _fit_waits[m] and w gt 0.0 and h gt 0.0
+        m = _fit_now[m]
     if resized and m.motion.how eq ''
         m = _held_in[m]
     l = layers_of[m.id]
@@ -2033,6 +2064,17 @@ test a_box_drawn_with_shift_zooms_the_map_to_it[]
     abs[m.lat - middle.lat] lt 0.0000001
     abs[m.lng - middle.lng] lt 0.0000001
 
+test a_press_with_shift_let_go_where_it_was_is_a_click[]
+    forget_map['shifted']
+    m = keep[add_marker[at[of['shifted'], 0.0, 0.0, 3.0], 'here', 0.0, 0.0, 'Here']]
+    m = _shown_in['shifted', 0.0, '[]', '[]']
+    pressed = '{"type": "down", "device": "mouse", "id": 1, "x": 450, "y": 340, "button": 0, "shift": true}'
+    let_go = '{"type": "up", "device": "mouse", "id": 1, "x": 450, "y": 340, "button": 0, "shift": true}'
+    m = _shown_in['shifted', 16.0, '[`pressed`, `let_go`]', '[]']
+    happened['shifted'][0].what eq 'here'
+    m.popup.shown
+    m.zoom eq 3.0
+
 test two_fingers_drawn_apart_zoom_the_map_in_about_them[]
     forget_map['pinch']
     m = keep[at[of['pinch'], 0.0, 0.0, 3.0]]
@@ -2260,6 +2302,28 @@ test a_hand_turned_off_leaves_the_view_as_it_was[]
     m.lng eq 20.0
     m.zoom eq 5.0
     not moving[m]
+
+test a_box_of_places_fitted_before_the_map_is_shown_is_fitted_once_it_is[]
+    for id in ['before', 'after', 'flown']
+        forget_map[id]
+    m = keep[at[of['after'], 0.0, 0.0, 0.0]]
+    m = _shown_in['after', 0.0, '[]', '[]']
+    m = keep[fit_bounds[m, 48.8, 2.2, 48.9, 2.5, padding = 20.0]]
+    m = _shown_in['after', 1000.0, '[]', '[]']
+    m.zoom gt 10.0
+    early = keep[fit_bounds[of['before'], 48.8, 2.2, 48.9, 2.5, padding = 20.0]]
+    early.made
+    early = _shown_in['before', 0.0, '[]', '[]']
+    early.zoom eq m.zoom
+    abs[early.lat - m.lat] lt 0.001
+    abs[early.lng - m.lng] lt 0.001
+    not moving[early]
+    far = keep[fly_to_bounds[at[of['flown'], 0.0, 0.0, 2.0], 48.8, 2.2, 48.9, 2.5, padding = 20.0]]
+    far = _shown_in['flown', 0.0, '[]', '[]']
+    moving[far]
+    far = _shown_in['flown', 60000.0, '[]', '[]']
+    far.zoom eq m.zoom
+    abs[far.lat - m.lat] lt 0.001
 
 --- the program's own moves end where they were sent: a box fitted at
 --- the highest zoom that shows it whole, an ease, a pan by pixels, and
