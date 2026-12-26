@@ -65,7 +65,8 @@ import studio  # noqa: E402
 # what a placeholder says (drawing.co's and widgets.co's): a node drawn as one is not drawn
 PLACEHOLDERS = ['a node this renderer does not know', 'an HTML element of its own, not a Crow control', 'its children:',
                 'a control this renderer does not know', 'no line of it is a column of its frame', 'which this page does not draw',
-                'its props name no charts', 'a picture with no address', 'reading what it is drawn as…']
+                'its props name no charts', 'a picture with no address', 'reading what it is drawn as…',
+                'what it is drawn as did not come']
 TEXT_DP = 14.0
 TARGET_DP = 48.0
 # the ar theme's grounds: opaque, and no channel under this (black is
