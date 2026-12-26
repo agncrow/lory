@@ -69,36 +69,36 @@ fn address_of[id, engine, variable]
             return error['the source `id` is the sqlite file `db_file`, which is not there']
     return url
 
---- a statement's words in capitals, its quoted words and comments left out
+--- a statement's words in capitals, its quoted words, its quoted names
+--- and its comments left out
 fn _bare[sql]
     out = ''
-    quoted = false
+    --- (what ends the quoted words or the comment being read, '' outside)
+    until = ''
     i = 0
     n = len[sql]
     while i lt n
         c = slice[sql, i, i + 1]
-        if quoted
-            if c eq '\''
-                quoted = false
-            i = i + 1
-            continue
-        if c eq '\''
-            quoted = true
-            out = '`out` '
-            i = i + 1
-            continue
-        if c eq '-' and slice[sql, i, i + 2] eq '--'
-            while i lt n and slice[sql, i, i + 1] ne '\n'
+        two = slice[sql, i, i + 2]
+        if until ne ''
+            if slice[sql, i, i + len[until]] eq until
+                i = i + len[until]
+                until = ''
+            else
                 i = i + 1
-            out = '`out` '
             continue
+        if two eq '--'
+            until = '\n'
+        else if two eq '/*'
+            until = '*/'
+            i = i + 1
+        else if c eq '\'' or c eq '"' or c eq '\`'
+            until = c
+        if until ne ''
+            c = ' '
         out = '`out``c`'
         i = i + 1
     return upper[out]
-
---- an opening bracket, as text
-fn _opening[]
-    return '('
 
 --- why a query is not one that only reads ('' where it is): one
 --- statement, a SELECT or a WITH, and no INTO (a SELECT that makes a table)
@@ -110,10 +110,8 @@ fn read_only_fault[sql]
         return 'the query is empty'
     if ';' in bare
         return 'the query is more than one statement: an import reads one SELECT'
-    spaced = replace[bare, '\n', ' ']
-    spaced = replace[spaced, '\t', ' ']
-    spaced = replace[spaced, _opening[], ' ']
-    words = split[spaced, ' ']
+    --- (a word ends at a space, a line's end, a bracket or a star)
+    words = split[sub[bare, '[\s()*\]]', ' '], ' ']
     first = ''
     for w in words
         if first eq '' and w ne ''
@@ -250,9 +248,23 @@ test a_query_only_reads[]
     assert['only reads' in read_only_fault['DELETE FROM t'], read_only_fault['DELETE FROM t']]
     assert['more than one statement' in read_only_fault['SELECT 1; DROP TABLE t'], 'two statements']
     assert['says INTO' in read_only_fault['SELECT * INTO copy FROM t'], 'a SELECT that makes a table']
-    len[_opening[]] eq 1
     assert['says INTO' in read_only_fault['SELECT a FROM(SELECT 1 INTO x)'], 'INTO after a bracket']
     holes_of['SELECT a FROM t WHERE b = ? AND c = \'?\' -- ?\n AND d = ?'] eq 2
+
+test a_query_is_held_to_reading_whatever_its_line_ends_comments_and_quoted_names[]
+    --- (line ends as Windows writes them, a comment between marks, a name
+    --- in quotes: what reads is asked)
+    read_only_fault['SELECT\r\n    id\r\nFROM t;\r\n'] eq ''
+    read_only_fault['/* the day\'s; UPDATE d */ SELECT id FROM t'] eq ''
+    read_only_fault['SELECT "last update; time", "o\'clock" FROM "update"'] eq ''
+    read_only_fault['SELECT \`update\` FROM t'] eq ''
+    holes_of['SELECT "why?" FROM t /* ? */ WHERE a = ?'] eq 1
+    --- (and what writes is not, wherever it stands)
+    assert['says DELETE' in read_only_fault['WITH x AS (\r\n  DELETE\r\n  FROM t RETURNING id\r\n)\r\nSELECT * FROM x'], 'a statement between Windows line ends']
+    assert['more than one statement' in read_only_fault['SELECT a /* the day\'s */ FROM t; DELETE FROM t'], 'a quote in a comment opens nothing']
+    assert['more than one statement' in read_only_fault['SELECT "o\'clock" FROM t; DELETE FROM t'], 'a quote in a name opens nothing']
+    assert['says INTO' in read_only_fault['SELECT *INTO b FROM t'], 'INTO after a star']
+    assert['says INTO' in read_only_fault['SELECT a, (SELECT 1)INTO b FROM t'], 'INTO after a closing bracket']
 
 test an_imports_answer_is_said_and_a_table_kept_is_no_failure[]
     said_of[ran_with[3], 'stock'] eq '3 rows of stock imported'
