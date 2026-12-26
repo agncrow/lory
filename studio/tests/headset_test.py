@@ -11,6 +11,7 @@ names one) the tests are skipped.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -100,6 +101,127 @@ class ThePage(InChrome):
             self.assertIn('that page is not of this site', self.js('document.getElementById("status").textContent'), at)
         for at in ('/page.html', '../page.html', self.at + '/page.html'):
             self.opened(at)
+
+
+class TheWalk(InChrome):
+    """walk.js: a step that did nothing, or a page that broke, is no step that held."""
+
+    def walked(self, steps, page='/page.html', **more):
+        """A walk of the stand-in, taken as `studio.py walk` takes one: each step's `ok` and what it said."""
+        self.go(page)
+        self.js(''.join(studio.read(os.path.join(studio.WEB, f)) + '\n' for f in ('headset.js', 'walk.js')) + 'LoryHeadset.simulate(); 1')
+        got = json.loads(self.js('LoryWalk.run(%s, %s).then((out) => { out.shots = Object.keys(out.shots); return JSON.stringify(out); })' % (json.dumps({'steps': steps}), json.dumps(more)), 60))
+        self.assertEqual(got['ok'], all(s['ok'] for s in got['steps']))
+        return [(s['do'], s['ok'], s['said']) for s in got['steps']]
+
+    def fails(self, steps, words):
+        """The last of the steps, and no other, fails and says so."""
+        got = self.walked(steps)
+        self.assertEqual([ok for _, ok, _ in got], [True] * (len(steps) - 1) + [False], got)
+        self.assertIn(words, got[-1][2])
+
+    def test_a_walk_of_every_kind_of_step_holds(self):
+        point, there = [0, 1, -2], [1, 1, -2]
+        rec = self.kept([[0, 0.5]] * 4)
+        for do, ok, said in self.walked([
+                {'do': 'head', 'turn': 5}, {'do': 'enter'}, {'do': 'wait'}, {'do': 'until', 'js': 'page.drawn > 5'}, {'do': 'look', 'at': point}, {'do': 'hand', 'x': 0.1}, {'do': 'aim', 'at': point},
+                {'do': 'press', 'at': point}, {'do': 'press'}, {'do': 'down', 'through': [0.5, 0.5]}, {'do': 'up'}, {'do': 'drag', 'at': point, 'to': {'at': there}},
+                {'do': 'drag', 'through': [0.2, 0.5], 'to': {'through': [0.7, 0.5]}, 'grip': True}, {'do': 'drag', 'at': point, 'grip': True, 'stick': 1}, {'do': 'squeeze'}, {'do': 'stick', 'y': 1}, {'do': 'button', 'which': 'b'},
+                {'do': 'check', 'js': 'sim.inside'}, {'do': 'shot'}, {'do': 'cost', 'frames': 5}, {'do': 'count'}, {'do': 'replay', 'recording': rec, 'pace': 'fast'}, {'do': 'leave'}]):
+            self.assertTrue(ok, (do, said))
+
+    def kept(self, sticks):
+        """A recording of as many frames as `sticks`, the head and the right hand still."""
+        hand = lambda stick: {'r': [0.2, 1, -0.3, 0, 0, 0, 1], 'b': [0, 0, 0, 0, 0, 0], 'a': [0, 0] + stick, 'bare': False}
+        return {'samples': [{'t': 10 * i, 'c': 1, 'h': [0, 1.2, 0, 0, 0, 0, 1], 'k': {'right': hand(s)}} for i, s in enumerate(sticks)], 'events': []}
+
+    def test_a_walk_of_no_steps_is_refused(self):
+        for walk in ('{}', '{steps: []}', '{step: [{do: "check", js: "false"}]}', '{steps: {}}'):
+            self.go('/page.html')
+            self.js(studio.read(os.path.join(studio.WEB, 'headset.js')) + studio.read(os.path.join(studio.WEB, 'walk.js')) + '; 1')
+            with self.assertRaisesRegex(studio.Refused, 'the walk has no steps'):
+                self.js('LoryWalk.run(%s)' % walk)
+
+    def test_a_program_that_stopped_fails_the_step_it_stopped_in_and_ends_the_walk(self):
+        got = self.walked([{'do': 'enter'}, {'do': 'js', 'js': '(page.crow.stopped = true, 1)'}, {'do': 'cost', 'under': 5}, {'do': 'leave'}])
+        self.assertEqual([ok for _, ok, _ in got], [True, False])
+        self.assertIn('the page\'s program stopped', got[-1][2])
+
+    def test_a_step_that_needs_the_headset_fails_out_of_it(self):
+        for step in ({'do': 'press', 'at': [0, 1, -2]}, {'do': 'down'}, {'do': 'up'}, {'do': 'drag', 'at': [0, 1, -2], 'to': {'at': [1, 1, -2]}}, {'do': 'squeeze'}, {'do': 'stick', 'y': 1}, {'do': 'button'},
+                     {'do': 'cost', 'under': 5}, {'do': 'count', 'draws': 0}, {'do': 'replay', 'recording': self.kept([[0, 0]])}):
+            self.fails([{'do': 'wait', 'frames': 2}, step], 'not in its headset')
+
+    def test_a_step_that_says_nothing_to_do_fails(self):
+        enter = {'do': 'enter'}
+        for step, words in (({'do': 'aim', 'onn': 'Catalog'}, '`aim` takes'), ({'do': 'head', 'yaw': 5}, '`head` takes'), ({'do': 'hand', 'hand': 'left'}, '`hand` takes'), ({'do': 'stick', 'frames': 4}, '`stick` takes'),
+                            ({'do': 'button', 'which': 'y'}, '`button` is'), ({'do': 'drag', 'at': [0, 1, -2]}, '`drag` goes'), ({'do': 'drag', 'at': [0, 1, -2], 'to': {'through': [0, 0]}}, '`drag` goes'),
+                            ({'do': 'replay', 'recording': {'samples': [], 'events': []}}, 'holds no frames'), ({'done': 'wait'}, 'there is no step'), (None, 'there is no step'), ({'do': 'constructor'}, 'there is no step')):
+            self.fails([enter, step], words)
+
+    def test_sizes_are_not_held_where_the_page_names_nothing(self):
+        none = {'do': 'js', 'js': '(page.lory_targets = () => [{name: "words", kind: "text", quad: [[0, 1, -1], [1, 1, -1], [1, 0, -1], [0, 0, -1]]}], 1)'}
+        self.fails([{'do': 'enter'}, none, {'do': 'targets', 'kind': 'text'}, {'do': 'targets', 'kind': 'target', 'note': True}, {'do': 'targets', 'kind': 'target'}], 'names nothing to measure')
+
+    def test_calls_counted_before_a_walk_are_counted_after_it(self):
+        self.walked([{'do': 'enter'}, {'do': 'js', 'js': '(sim.count(true), 1)'}, {'do': 'count'}])
+        self.assertTrue(self.js('!!LoryHeadset.now.state.counting'))
+        self.walked([{'do': 'enter'}, {'do': 'count'}])
+        self.assertFalse(self.js('!!LoryHeadset.now.state.counting'))
+
+
+class TheShell(InChrome):
+    """`studio.py walk` and `profile`: a walk file taken in a browser of their own."""
+
+    def shell(self, what, walk, *more):
+        """What the command came to and said, for a walk written out as JSON (or as the text given)."""
+        file = os.path.join(self.folder, 'a walk.json')
+        with open(file, 'w', encoding='utf-8') as f:
+            f.write(walk if isinstance(walk, str) else json.dumps(walk))
+        r = subprocess.run([sys.executable, '-I', '-B', os.path.join(studio.HERE, 'studio.py'), what, file] + list(more), capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    def walk(self, steps):
+        return {'name': 'a walk', 'at': self.at + '/page.html', 'steps': steps}
+
+    def shots(self):
+        folder = os.path.join(self.folder, 'a walk.shots')
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def test_a_file_that_is_no_walk_is_refused_in_a_line(self):
+        for walk, words in (('[1, 2]', 'an object with its "steps"'), ('{"steps"', 'not JSON'), ({'at': self.at + '/page.html'}, 'the walk has no steps'), ({'steps': [{'do': 'enter'}]}, 'says no page to walk'),
+                            (dict(self.walk([{'do': 'enter'}]), recordings={'one': 'no such file.json'}), 'the walk\'s recording "one" cannot be read')):
+            code, said = self.shell('walk', walk)
+            self.assertEqual(code, 2, said)
+            self.assertIn(words, said)
+            self.assertNotIn('Traceback', said)
+
+    def test_a_page_that_cannot_be_reached_is_said_at_once(self):
+        began = time.time()
+        code, said = self.shell('walk', dict(self.walk([{'do': 'enter'}]), at='http://localhost:1/'))
+        self.assertEqual(code, 2)
+        self.assertIn('the page could not be opened', said)
+        self.assertLess(time.time() - began, 15)
+
+    def test_a_picture_is_kept_once_and_held_to_after_but_not_of_a_program_that_stopped(self):
+        shot = {'do': 'shot', 'name': 'ahead', 'wide': 60}
+        stop = {'do': 'js', 'js': '(page.crow.gl.clear = () => { page.crow.stopped = true; }, 1)'}
+        code, said = self.shell('walk', self.walk([{'do': 'enter'}, stop, shot]))
+        self.assertEqual((code, self.shots()), (1, []), said)
+        code, said = self.shell('walk', self.walk([{'do': 'enter'}, shot]))
+        self.assertEqual((code, self.shots()), (0, ['ahead.png']), said)
+        self.assertIn('ahead: as kept', self.shell('walk', self.walk([{'do': 'enter'}, shot]))[1])
+        red = {'do': 'js', 'js': '(page.crow.gl.clearColor = () => page.WebGL2RenderingContext.prototype.clearColor.call(page.crow.gl, 1, 0, 0, 1), 1)'}
+        code, said = self.shell('walk', self.walk([{'do': 'enter'}, red, shot]))
+        self.assertEqual(code, 1, said)
+        self.assertIn('differs from the one kept in 100.00% of its dots', said)
+
+    def test_a_profile_is_of_a_walk_that_came_to_its_end(self):
+        code, said = self.shell('profile', self.walk([{'do': 'enter'}, {'do': 'aim'}, {'do': 'wait', 'frames': 30}]), '--frames', '20')
+        self.assertEqual(code, 2, said)
+        self.assertIn('did not come to its end', said)
+        code, said = self.shell('profile', self.walk([{'do': 'enter'}, {'do': 'wait'}]), '--frames', '20')
+        self.assertEqual(code, 0, said)
 
 
 if __name__ == '__main__':

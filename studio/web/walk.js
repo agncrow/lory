@@ -130,6 +130,8 @@
     const win = options.win || window;
     const H = win.LoryHeadset;
     if (!H) throw new Error('the page has no LoryHeadset (headset.js is not loaded in it)');
+    const list = walk.steps;
+    if (!Array.isArray(list) || !list.length) throw new Error('the walk has no steps (its "steps", a list)');
     const till = Date.now() + (walk.start_ms || 30000);
     while (!(win.crow && win.crow.gl) && Date.now() < till) await sleep(50);
     if (!(win.crow && win.crow.gl)) throw new Error('the page started no Crow program (it keeps none as `window.crow`)');
@@ -147,6 +149,9 @@
     const frames_of = (s, otherwise) => (s.frames !== undefined ? s.frames : s.ms !== undefined ? Math.max(1, Math.round(s.ms * hz / 1000)) : otherwise);
     const value = (code) => new win.Function('sim', 'crow', 'page', 'return (' + code + '\n);')(sim, win.crow, win);
     const head_at = () => { const m = sim.pose().head; return [m[12], m[13], m[14]]; };
+    // (a step that could do nothing says so, or a walk of a page that broke would hold)
+    const held = () => { if (!sim.inside) throw new Error('the page is not in its headset'); };
+    const some = (s, names, what) => { if (!names.some((n) => s[n] !== undefined)) throw new Error('`' + s.do + '` takes ' + what); };
     // the middle of a thing the page names: of those so named, the one nearest where the head faces
     const named = (s) => {
       if (typeof win.lory_targets !== 'function') throw new Error('the page names nothing to find by name (it has no `lory_targets()`)');
@@ -184,7 +189,11 @@
           await pump(1, 20);
         }
       },
-      async head(s) { sim.head(pick(s, ['x', 'y', 'z', 'turn', 'nod'])); await pump(frames_of(s, 1), 0); },
+      async head(s) {
+        some(s, ['x', 'y', 'z', 'turn', 'nod'], 'a place ("x", "y", "z"), a "turn" or a "nod"');
+        sim.head(pick(s, ['x', 'y', 'z', 'turn', 'nod']));
+        await pump(frames_of(s, 1), 0);
+      },
       async look(s) {
         const to = s.on ? named(s) : s.at, from = head_at();
         if (!to) throw new Error('`look` takes a thing\'s name ("on") or a point ("at")');
@@ -192,9 +201,18 @@
         sim.head({ turn: Math.atan2(d[0], -d[2]) / RAD, nod: Math.asin(d[1] / far) / RAD });
         await pump(frames_of(s, 2), 0);
       },
-      async hand(s) { sim.hand(s.hand || 'right', pick(s, ['x', 'y', 'z', 'turn', 'nod', 'shown'])); await pump(frames_of(s, 1), 0); },
-      async aim(s) { aimed(s); await pump(frames_of(s, 2), 0); },
+      async hand(s) {
+        some(s, ['x', 'y', 'z', 'turn', 'nod', 'shown'], 'a place ("x", "y", "z"), a "turn", a "nod" or "shown"');
+        sim.hand(s.hand || 'right', pick(s, ['x', 'y', 'z', 'turn', 'nod', 'shown']));
+        await pump(frames_of(s, 1), 0);
+      },
+      async aim(s) {
+        some(s, ['on', 'through', 'at', 'turn', 'nod'], 'a thing\'s name ("on"), a point ("through" or "at"), a "turn" or a "nod"');
+        aimed(s);
+        await pump(frames_of(s, 2), 0);
+      },
       async press(s) {
+        held();
         // (a thing the page names but has scrolled out of view, `hidden`:
         // brought into it first, as `drawn_press` does)
         if (s.on && typeof win.drawn_reveal === 'function' && typeof win.lory_targets === 'function') {
@@ -213,10 +231,13 @@
         sim.press(hand, false);
         await pump(2, 2);
       },
-      async down(s) { const hand = aimed(s); await pump(1, 0); sim.press(hand, true); await pump(frames_of(s, 1), 0); },
-      async up(s) { const hand = aimed(s); await pump(1, 0); sim.press(hand, false); await pump(frames_of(s, 2), 2); },
+      async down(s) { held(); const hand = aimed(s); await pump(1, 0); sim.press(hand, true); await pump(frames_of(s, 1), 0); },
+      async up(s) { held(); const hand = aimed(s); await pump(1, 0); sim.press(hand, false); await pump(frames_of(s, 2), 2); },
       async drag(s) {
-        const hand = aimed(s), n = Math.max(2, frames_of(s, 24)), to = s.to || {};
+        held();
+        const to = s.to || {};
+        if (s.to ? !(s.through && to.through) && !(s.at && to.at) : s.stick === undefined) throw new Error('`drag` goes from a point to one of the same kind ("through" to "through", or "at" to "at"), or holds a "stick"');
+        const hand = aimed(s), n = Math.max(2, frames_of(s, 24));
         const hold = (down) => (s.grip ? sim.squeeze(hand, down) : sim.press(hand, down));
         await pump(2, 0);
         hold(true);
@@ -232,6 +253,7 @@
         await pump(2, 2);
       },
       async squeeze(s) {
+        held();
         const hand = aimed(s);
         await pump(1, 0);
         sim.squeeze(hand, true);
@@ -240,6 +262,8 @@
         await pump(2, 0);
       },
       async stick(s) {
+        held();
+        some(s, ['x', 'y'], 'how far it is held: "x", "y"');
         const hand = s.hand || 'right';
         sim.stick(hand, s.x || 0, s.y || 0);
         await pump(frames_of(s, 12), 0);
@@ -247,7 +271,9 @@
         await pump(2, 0);
       },
       async button(s) {
-        const h = sim.state.hands[s.hand || 'right'], which = s.which === 'b' ? 'b' : 'a';
+        held();
+        const h = sim.state.hands[s.hand || 'right'], which = s.which === undefined ? 'a' : s.which;
+        if (which !== 'a' && which !== 'b') throw new Error('`button` is "a" or "b" ("which")');
         h[which] = 1;
         await pump(frames_of(s, 3), 0);
         h[which] = 0;
@@ -280,18 +306,25 @@
         r.said = d.part ? 'as kept, but for ' + (d.part * 100).toFixed(3) + '% of its dots' : 'as kept';
       },
       async cost(s, r) {
+        held();
         sim.state.cost.length = 0;
         await pump(frames_of(s, 120), 0);
+        if (!sim.state.cost.length) throw new Error('no frame was drawn to time');
         const c = sim.cost();
         r.cost = c;
         r.said = 'a frame costs ' + c.median + ' ms here (95 in 100 under ' + c.p95 + ', the worst ' + c.worst + ')';
         if (s.under !== undefined && c.median > s.under) throw new Error('a frame costs ' + c.median + ' ms here, more than ' + s.under);
       },
       async count(s, r) {
+        held();
+        // (its holder may be counting already: that goes on after)
+        const counting = !!sim.state.counting;
+        sim.state.counts = null;
         sim.count(true);
         await pump(2, 0);
-        const c = Object.assign({}, sim.state.counts);
-        sim.count(false);
+        const c = sim.state.counts && Object.assign({}, sim.state.counts);
+        if (!counting) sim.count(false);
+        if (!c) throw new Error('no frame was drawn to count');
         const draws = c.drawArrays + c.drawElements;
         r.counts = c;
         r.said = draws + ' draws, ' + (c.bufferData + c.bufferSubData) + ' buffers filled (' + Math.round(c.bytes / 1024) + ' KB), ' + (c.texImage2D + c.texSubImage2D) + ' pictures sent';
@@ -306,17 +339,20 @@
         r.targets = { all: all.length, small: small.map(brief), beyond: beyond.map(brief) };
         const asked = s.kind === 'text' ? text_dp + ' dp of letters' : s.kind === 'target' ? target_dp + ' dp of a thing pressed' : 'a guideline';
         r.said = all.length + ' measured, ' + small.length + ' under what ' + (s.kind ? 'is asked (' + asked + ')' : 'a guideline asks') + (s.within === undefined ? '' : ', ' + beyond.length + ' more than ' + s.within + '° to a side');
+        if (!all.length && !s.note) throw new Error('the page names nothing to measure' + (s.kind ? ' of the kind "' + s.kind + '"' : ''));
         if ((small.length || beyond.length) && !s.note) throw new Error(r.said);
       },
       async replay(s, r) {
         const got = typeof s.recording === 'string' ? (options.recordings || {})[s.recording] : s.recording;
         if (!got) throw new Error('there is no recording `' + s.recording + '`');
         const rec = got.recording || got, most = s.most || hz * 900, pace = s.pace === 'fast' ? 0 : 1000 / hz;
+        held();
+        if (!Array.isArray(rec.samples) || !rec.samples.length) throw new Error('the recording holds no frames');
         sim.replay(rec);
         let n = 0;
         const began = performance.now();
         while (!sim.played && n < most) {
-          sim.pump();
+          if (!sim.pump()) { sim.stop(); throw new Error('the page left its headset after ' + n + ' frames of the recording'); }
           seen();
           n++;
           // (the page's own doings, a fetch or a picture of itself, take the time they took)
@@ -328,22 +364,28 @@
       },
     };
 
-    const list = walk.steps || [];
     for (let i = 0; i < list.length; i++) {
-      const s = list[i], r = { n: i + 1, do: s.do, ok: true, said: '' };
+      const s = list[i] || {}, r = { n: i + 1, do: String(s.do), ok: true, said: '' };
       try {
-        if (!steps[s.do]) throw new Error('there is no step `' + s.do + '`');
+        if (!Object.prototype.hasOwnProperty.call(steps, s.do)) throw new Error('there is no step `' + s.do + '`');
         await steps[s.do](s, r);
       } catch (e) {
         r.ok = false;
         r.said = String((e && e.message) || e);
+      }
+      // (a program that has stopped draws no more, and its headset goes on asking for frames: nothing
+      // after this is so of it. What it said as it stopped is in the page's own words)
+      const stopped = !!win.crow.stopped;
+      if (stopped) {
+        r.said = 'the page\'s program stopped' + (r.ok ? '' : ': ' + r.said);
+        r.ok = false;
       }
       out.steps.push(r);
       if (options.on) options.on(r, out);
       if (!r.ok) {
         out.ok = false;
         // (a picture or a measure that fails is told and the walk goes on; a step that could not be taken ends it)
-        if (!['shot', 'cost', 'count', 'targets', 'check'].includes(s.do) && !walk.carry_on) break;
+        if (stopped || (!['shot', 'cost', 'count', 'targets', 'check'].includes(s.do) && !walk.carry_on)) break;
       }
     }
     return out;

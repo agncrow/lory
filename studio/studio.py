@@ -993,6 +993,8 @@ class Walked:
             self.w = json.loads(read(self.path))
         except ValueError as e:
             raise Refused('the walk is not JSON (%s): %s' % (e, self.path))
+        if not isinstance(self.w, dict):
+            raise Refused('a walk is an object with its "steps" in it: ' + self.path)
         folder = os.path.dirname(self.path)
         self.kept = os.path.splitext(self.path)[0] + '.shots'
         self.server = None
@@ -1016,7 +1018,10 @@ class Walked:
                         self.refs[name[:-4]] = 'data:image/png;base64,' + base64.b64encode(f.read()).decode()
         self.recs = {}
         for name, file in (self.w.get('recordings') or {}).items():
-            self.recs[name] = json.loads(read(os.path.join(folder, file)))
+            try:
+                self.recs[name] = json.loads(read(os.path.join(folder, file)))
+            except (OSError, ValueError) as e:
+                raise Refused('the walk\'s recording "%s" cannot be read: %s' % (name, e))
         try:
             self.chrome = Chrome(show=args.show)
             self.tab = self.chrome.tab()
@@ -1027,7 +1032,10 @@ class Walked:
             # several times slower than a desk's)
             if getattr(args, 'throttle', 1.0) and args.throttle > 1.0:
                 self.tab.ask('Emulation.setCPUThrottlingRate', {'rate': args.throttle})
-            self.tab.ask('Page.navigate', {'url': at})
+            # (a page that cannot be reached is said at once: the browser shows a page of its own in its place)
+            missed = self.tab.ask('Page.navigate', {'url': at}).get('errorText')
+            if missed:
+                raise Refused('the page could not be opened (%s): %s' % (missed, at))
             till = time.time() + 30 * max(1.0, getattr(args, 'throttle', 1.0) or 1.0)
             while self.tab.evaluate('document.readyState') != 'complete':
                 if time.time() > till:
@@ -1083,7 +1091,7 @@ def walk(args):
     fresh, differed = [], []
     for name, url in got.get('shots', {}).items():
         png = base64.b64decode(url.split(',', 1)[1])
-        if name not in refs:
+        if name not in refs and not any(s.get('shot') == name and not s['ok'] for s in got['steps']):
             os.makedirs(kept, exist_ok=True)
             with open(os.path.join(kept, name + '.png'), 'wb') as f:
                 f.write(png)
@@ -1265,6 +1273,8 @@ def profile(args):
         print('walk "%s" at %s' % (page.w.get('name') or os.path.basename(page.path), page.at))
         got = page.taken(args.most)
         told_steps(got, page.w)
+        if len(got['steps']) < len(page.w['steps']) or page.tab.evaluate('!!window.crow.stopped'):
+            raise Refused('the walk did not come to its end: a profile is of the frames where it ends')
         if not page.tab.evaluate('!!(LoryHeadset.now && LoryHeadset.now.inside)'):
             raise Refused('the walk did not end in the headset: a profile is of its frames (no `leave` at the walk\'s end)')
         each = (args.each + ';') if args.each else ''
