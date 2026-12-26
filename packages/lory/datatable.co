@@ -2344,16 +2344,20 @@ fn _sort_names[]
 --- The sort function a column sorts with: its own ('basic' for a name not
 --- known), or for 'auto' one chosen by the first ten filtered rows' values:
 --- 'datetime' for a date, 'alphanumeric' for text with a digit in it,
---- 'text' for other text, and 'basic' otherwise.
+--- 'text' for other text, and 'basic' otherwise: numbers, beside words
+--- without a digit in them (`n/a`) too.
 fn sort_name[c, filtered]
     if c.sort_with ne 'auto'
         if c.sort_with in _sort_names[]
             return c.sort_with
         return 'basic'
     worded = false
+    numbered = false
     i = 0
     while i lt len[filtered.flat] and i lt 10
         v = value_of[filtered.flat[i], c]
+        if v.is eq 'number'
+            numbered = true
         if v.is eq 'date'
             return 'datetime'
         if v.is eq 'text'
@@ -2362,7 +2366,7 @@ fn sort_name[c, filtered]
                 if _is_digit[ch]
                     return 'alphanumeric'
         i = i + 1
-    if worded
+    if worded and not numbered
         return 'text'
     'basic'
 
@@ -2374,67 +2378,121 @@ fn _sorters[t, filtered]
             out = push[out, Sorter[c, s.desc, c.absent, c.invert, sort_name[c, filtered]]]
     out
 
-fn _by_rank[a, b, c]
-    if c.id in a.ranks
-        other = 0.0
-        if c.id in b.ranks
-            other = b.ranks[c.id]
-        n = rank_compare[a.ranks[c.id], other]
-        if n ne 0
-            return n
-    sort_compare['alphanumeric', value_of[a, c], value_of[b, c]]
+--- What a row is placed by in one column of a sort: its part first
+--- (numbers, then words, then what is neither), then its number, then its
+--- words.
+struct Mark [part, num, words]
 
-fn _rows_compare[sorters, a, b]
+fn _no_marks[]
+    one = [Mark[0, 0.0, '']]
+    slice[one, 0, 0]
+
+--- The marks 'basic' and 'datetime' place a column's values by. Two values
+--- alone compare as JavaScript's < and > find them, which is no order
+--- among several of different kinds: a number is neither under nor over
+--- words that read as none, and '10' is under '9' but over 9.5, so a sort
+--- by it leaves the numbers around such words out of their order. Where a
+--- column holds numbers, truths or dates, words that read as a number
+--- therefore stand where it does, the others after all the numbers in the
+--- order of words, and what is neither (NaN, or no value) last; a column
+--- of words alone keeps the order of words.
+fn _mixed_marks[vs]
+    numbers = false
+    for v in vs
+        if v.is eq 'number' or v.is eq 'bool' or v.is eq 'date'
+            numbers = true
+    out = _no_marks[]
+    for v in vs
+        p = _primitive[v]
+        x = js_number[p]
+        if p.is eq 'text' and (not numbers or x ne x)
+            out = push[out, Mark[1, 0.0, p.words]]
+        else if x eq x
+            out = push[out, Mark[0, x, '']]
+        else
+            out = push[out, Mark[2, 0.0, '']]
+    out
+
+--- which way a column of a sort goes: 1, or -1 where it is turned round
+fn _turn_of[s]
+    if s.desc ne s.invert
+        return -1
+    1
+
+--- Rows' marks in one column of a sort. A row missing the column's value
+--- goes where the column says: 'first' or 'last' whichever way the column
+--- goes, else as if smaller or larger than all the others.
+fn _sort_marks[s, rows]
+    vs = _no_values[]
+    for r in rows
+        vs = push[vs, value_of[r, s.column]]
+    marks = _no_marks[]
+    if s.by eq 'basic' or s.by eq 'datetime'
+        marks = _mixed_marks[vs]
+    else
+        for v in vs
+            t = _sort_text[v]
+            if s.by ne 'alphanumericCaseSensitive' and s.by ne 'textCaseSensitive'
+                t = lower[t]
+            marks = push[marks, Mark[0, 0.0, t]]
+    if s.by eq 'rank'
+        --- (the better rank first; a row its filter gave none has the lowest)
+        i = 0
+        for r in rows
+            if s.column.id in r.ranks
+                marks[i].num = 0.0 - r.ranks[s.column.id]
+            i = i + 1
+    if s.absent ne 'compared'
+        away = 9
+        if s.absent eq 'smaller'
+            away = -9
+        else if s.absent eq 'first'
+            away = -9 * _turn_of[s]
+        else if s.absent eq 'last'
+            away = 9 * _turn_of[s]
+        i = 0
+        for v in vs
+            if v.is eq 'missing'
+                marks[i] = Mark[away, 0.0, '']
+            i = i + 1
+    marks
+
+fn _marks_compare[a, b, runs]
+    if a.part ne b.part
+        return a.part - b.part
+    if a.num lt b.num
+        return -1
+    if a.num gt b.num
+        return 1
+    if runs
+        return alphanumeric_compare[a.words, b.words]
+    _text_compare[a.words, b.words]
+
+--- How the row at one place sorts against the row at another, by each
+--- column of a sort in turn (its rows' marks, which way it goes, and
+--- whether its words compare in runs of digits and of other characters),
+--- then by their places.
+fn _places_compare[marks, turns, runs, a, b]
     i = 0
-    while i lt len[sorters]
-        s = sorters[i]
-        n = 0
-        skip = false
-        if s.absent ne 'compared'
-            gone_a = value_of[a, s.column].is eq 'missing'
-            gone_b = value_of[b, s.column].is eq 'missing'
-            if gone_a and gone_b
-                skip = true
-            else if gone_a or gone_b
-                if s.absent eq 'first'
-                    if gone_a
-                        return -1
-                    return 1
-                if s.absent eq 'last'
-                    if gone_a
-                        return 1
-                    return -1
-                n = 1
-                if s.absent eq 'smaller'
-                    n = -1
-                if gone_b
-                    n = 0 - n
-        if not skip
-            if n eq 0
-                if s.by eq 'rank'
-                    n = _by_rank[a, b, s.column]
-                else
-                    n = sort_compare[s.by, value_of[a, s.column], value_of[b, s.column]]
-            if n ne 0
-                if s.desc
-                    n = 0 - n
-                if s.invert
-                    n = 0 - n
-                return n
+    while i lt len[turns]
+        n = _marks_compare[marks[i][a], marks[i][b], runs[i]]
+        if n ne 0
+            return n * turns[i]
         i = i + 1
-    a.index - b.index
+    a - b
 
-fn _merge_sorted[sorters, rows]
-    if len[rows] lte 1
-        return rows
-    half = len[rows] / 2
-    left = _merge_sorted[sorters, slice[rows, 0, half]]
-    right = _merge_sorted[sorters, slice[rows, half, len[rows]]]
-    out = _no_rows[]
+--- places in the order those marks sort them
+fn _merged_places[marks, turns, runs, places]
+    if len[places] lte 1
+        return places
+    half = len[places] / 2
+    left = _merged_places[marks, turns, runs, slice[places, 0, half]]
+    right = _merged_places[marks, turns, runs, slice[places, half, len[places]]]
+    out = []
     i = 0
     j = 0
     while i lt len[left] and j lt len[right]
-        if _rows_compare[sorters, right[j], left[i]] lt 0
+        if _places_compare[marks, turns, runs, right[j], left[i]] lt 0
             out = push[out, right[j]]
             j = j + 1
         else
@@ -2449,8 +2507,16 @@ fn _merge_sorted[sorters, rows]
     out
 
 fn _sorted_rows[sorters, rows]
+    marks = slice[[_no_marks[]], 0, 0]
+    turns = []
+    runs = []
+    for s in sorters
+        marks = push[marks, _sort_marks[s, rows]]
+        turns = push[turns, _turn_of[s]]
+        runs = push[runs, s.by in ['alphanumeric', 'alphanumericCaseSensitive', 'rank']]
     out = _no_rows[]
-    for r in _merge_sorted[sorters, rows]
+    for at in _merged_places[marks, turns, runs, range[len[rows]]]
+        r = rows[at]
         if len[r.subs] gt 0
             r.subs = _sorted_rows[sorters, r.subs]
         out = push[out, r]
@@ -3463,63 +3529,50 @@ fn _grid_text[v]
 fn grid_matches[cells, keyword]
     if keyword eq ''
         return true
-    sought = _canonical[trim[keyword]]
+    _cells_hold[cells, _canonical[trim[keyword]]]
+
+fn _cells_hold[cells, sought]
     for v in cells
         if sought in _canonical[_grid_text[v]]
             return true
     false
 
-fn _grid_compare[a, b]
-    if js_less[b, a]
-        return 1
-    if js_less[a, b]
-        return -1
-    0
-
-fn _grid_rows_compare[g, a, b]
-    for s in g.sorts
-        n = _grid_compare[g.rows[a][s.index], g.rows[b][s.index]] * s.direction
-        if n ne 0
-            return n
-    0
-
-fn _grid_merge[g, order]
-    if len[order] lte 1
-        return order
-    half = len[order] / 2
-    left = _grid_merge[g, slice[order, 0, half]]
-    right = _grid_merge[g, slice[order, half, len[order]]]
-    out = []
-    i = 0
-    j = 0
-    while i lt len[left] and j lt len[right]
-        if _grid_rows_compare[g, right[j], left[i]] lt 0
-            out = push[out, right[j]]
-            j = j + 1
-        else
-            out = push[out, left[i]]
-            i = i + 1
-    while i lt len[left]
-        out = push[out, left[i]]
-        i = i + 1
-    while j lt len[right]
-        out = push[out, right[j]]
-        j = j + 1
-    out
-
---- The rows a grid's search keeps, by their places in its rows, sorted as
---- its sort says (by each sorting column in turn, as JavaScript's < and >
---- compare the cells; ties keep their order).
-fn grid_order[g]
+--- the rows a grid's search keeps, by their places in its rows
+fn _grid_kept[g]
     kept = []
+    sought = _canonical[trim[g.keyword]]
     i = 0
-    while i lt len[g.rows]
-        if grid_matches[g.rows[i], g.keyword]
+    for cells in g.rows
+        if g.keyword eq '' or _cells_hold[cells, sought]
             kept = push[kept, i]
         i = i + 1
+    kept
+
+--- The rows a grid's search keeps, by their places in its rows, sorted as
+--- its sort says (by each sorting column in turn: numbers, then words;
+--- ties keep their order).
+fn grid_order[g]
+    kept = _grid_kept[g]
     if len[g.sorts] eq 0
         return kept
-    _grid_merge[g, kept]
+    marks = slice[[_no_marks[]], 0, 0]
+    turns = []
+    runs = []
+    for s in g.sorts
+        vs = _no_values[]
+        for at in kept
+            --- (a row may hold fewer cells than the others)
+            if s.index lt len[g.rows[at]]
+                vs = push[vs, g.rows[at][s.index]]
+            else
+                vs = push[vs, missing[]]
+        marks = push[marks, _mixed_marks[vs]]
+        turns = push[turns, s.direction]
+        runs = push[runs, false]
+    out = []
+    for at in _merged_places[marks, turns, runs, range[len[kept]]]
+        out = push[out, kept[at]]
+    out
 
 --- How many rows a grid's search keeps.
 fn grid_total[g]
@@ -3724,6 +3777,48 @@ test a_number_column_sorts_down_first_and_counts_a_missing_value_greatest[]
     _page_ids[t] eq ['r2', 'r3', 'r0', 'r1', 'r4']
     t = sort_toggled[t, 'age', false]
     _page_ids[t] eq ['r1', 'r4', 'r0', 'r3', 'r2']
+
+--- a table of one column holding these values, sorted by it, and its rows'
+--- values as they come
+fn _one_column[vs, by]
+    rows = _no_rows[]
+    for v in vs
+        rows = push[rows, row['r`len[rows]`', map[v = v]]]
+    sorted_by[new[[column['v', sort_with = by]], rows], [Sort['v', false]]]
+
+fn _in_order[t]
+    texts = for r in models[t].page.rows
+        shown[value_of[r, column_of[t, 'v']]]
+    join[texts, ' ']
+
+test numbers_keep_their_order_around_words_and_dates_do[]
+    vs = [number[30], number[7], number[12], number[3], number[44], number[9], number[21], number[5], number[18], number[2], number[9.5], words['n/a'], number[1]]
+    t = page_size_set[_one_column[vs, 'auto'], 20]
+    _in_order[t] eq '1 2 3 5 7 9 9.5 12 18 21 30 44 n/a'
+    t.state.sorting = [Sort['v', true]]
+    _in_order[t] eq 'n/a 44 30 21 18 12 9.5 9 7 5 3 2 1'
+    --- (beside words among its first rows too, where numbers were sorted as text)
+    _in_order[_one_column[[words['n/a'], number[10], number[9], number[100]], 'auto']] eq '9 10 100 n/a'
+    --- (words that read as numbers stand where the numbers do)
+    _in_order[_one_column[[words['10'], number[9.5], words['9'], words['none']], 'basic']] eq '9 9.5 10 none'
+    _in_order[_one_column[[words['10'], words['9'], words['b'], words['a']], 'basic']] eq '10 9 a b'
+    _in_order[_one_column[[number[3], number[0.0 / 0.0], number[1]], 'basic']] eq '1 3 NaN'
+    day = 86400000.0
+    t = _one_column[[date[4 * day], date[3 * day], words['soon'], date[2 * day], date[1 * day]], 'datetime']
+    order = for r in models[t].page.rows
+        r.id
+    order eq ['r4', 'r3', 'r1', 'r0', 'r2']
+
+test a_sort_by_rank_places_the_rows_its_filter_did_not_rank_last[]
+    --- (a fuzzy search asks a row's columns until one holds it, so a row
+    --- found by its name has no rank for its city)
+    rows = _no_rows[]
+    for pair in [['zz', 'abby'], ['abc', 'aa'], ['yy', 'xab'], ['ab', 'aaa'], ['ww', 'ab']]
+        rows = push[rows, row['r`len[rows]`', map[name = words[pair[0]], city = words[pair[1]]]]]
+    t = new[[column['name'], column['city', sort_with = 'rank']], rows]
+    t.options.search_filter = 'fuzzy'
+    t = sorted_by[search_set[t, words['ab']], [Sort['city', false]]]
+    _page_ids[t] eq ['r4', 'r0', 'r2', 'r1', 'r3']
 
 test a_shift_press_adds_a_column_to_the_sort[]
     t = _tested[]
@@ -3962,3 +4057,9 @@ test a_grid_pages_with_buttons_around_its_page_and_a_summary[]
     empty = grid_searched[g, 'none such']
     grid_summary[empty, lang] eq ''
     len[grid_buttons[empty, lang]] eq 2
+
+test a_grid_sorts_numbers_around_words_and_rows_that_are_short[]
+    rows = [[words['a'], number[10]], [words['b'], words['n/a']], [words['c'], number[9]], [words['d']], [words['e'], number[-1]]]
+    g = grid_sort_pressed[grid[rows], 1, false]
+    grid_order[g] eq [4, 2, 0, 1, 3]
+    grid_order[grid_sort_pressed[g, 1, false]] eq [3, 1, 0, 2, 4]

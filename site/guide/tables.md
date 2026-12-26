@@ -52,7 +52,9 @@ log['`dt.page_count[t, m]` page']
 A cell says what kind of value it holds: `dt.words`, `dt.number`,
 `dt.truth`, `dt.date`, `dt.listed`, or `dt.missing[]` for none. A missing
 value sorts after the others, and text that holds digits sorts as words and
-numbers (`item 9` before `item 10`).
+numbers (`item 9` before `item 10`). In a column of numbers that also holds
+words, such as `n/a`, the numbers keep their order and the words come after
+them.
 
 ## In a headset
 
