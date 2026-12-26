@@ -2500,6 +2500,12 @@ fn scroll_most[g, k, tall]
     body = tall - head_tall[] - _foot_tall[g]
     max[0.0, len[k.spans.rows] * row_tall[] - body]
 
+--- how far the body is scrolled as it is drawn: rows filtered away, closed
+--- into their groups or removed may leave a grid's scroll past its last
+--- row, and its last rows are then the ones that show
+fn _scroll_shown[g, k, tall]
+    max[0.0, min[g.scroll, scroll_most[g, k, tall]]]
+
 fn _align_of[g, column, v]
     s = _spec_of[g, column]
     if s.align ne ''
@@ -2532,6 +2538,16 @@ fn _span_across[sp, row, column]
     if not n.ok
         return 1
     n
+
+--- the place of the row whose cell covers a row's in a column: its own,
+--- or the first of the merge it stands in
+fn _run_begins[sp, column, row]
+    at = row
+    if column in sp.down
+        spans = sp.down[column]
+        while at gt 0 and spans[at] eq 0
+            at = at - 1
+    at
 
 fn _width_at[widths, i]
     w = widths[i]
@@ -2597,7 +2613,10 @@ fn _sort_at[t, id]
 --- size of its merge, its tones, the selection and focus, its flashes, a
 --- tree's indent and toggles, and the summary's footer.
 fn painting[g, wide, tall]
-    k = grid_laid[g]
+    _painting_on[g, grid_laid[g], wide, tall]
+
+--- the same, on a layout already worked out
+fn _painting_on[g, k, wide, tall]
     sp = k.spans
     widths = _widths[g, k, wide]
     xs = []
@@ -2615,17 +2634,19 @@ fn painting[g, wide, tall]
     bounds = selection_bounds[k, g.sel]
     chosen_some = g.selected or g.whole
     rows = sp.rows
-    i = 0
-    odd = false
-    while (i + 1) * row_tall[] lte g.scroll
-        i = i + 1
-        odd = not odd
+    first = max[0, int[g.scroll / row_tall[]]]
+    i = first
     while i lt len[rows] and top + i * row_tall[] - g.scroll lt bottom
-        r = rows[i]
-        y = top + i * row_tall[] - g.scroll
         c = 0
         while c lt len[k.columns]
             col = k.columns[c].id
+            --- (a merged cell whose first row is above the first in sight is
+            --- drawn from there, what shows of it)
+            at = i
+            if i eq first
+                at = _run_begins[sp, col, i]
+            r = rows[at]
+            y = top + at * row_tall[] - g.scroll
             down = _span_down[sp, r.id, col]
             across = _span_across[sp, r.id, col]
             if down gt 0 and across gt 0
@@ -2650,11 +2671,10 @@ fn painting[g, wide, tall]
                 depth = 0
                 if c eq 0
                     depth = r.depth
-                b = Box['cell', r.id, col, _width_at[xs, c], y, w, down * row_tall[], words, _align_at[g, col, v], _tone_at[g, k, r.id, col], chosen, edges, focus, _flash_at[g, r.id, col], depth, toggle, opened, '', g.look eq 'striped' and odd]
+                b = Box['cell', r.id, col, _width_at[xs, c], y, w, down * row_tall[], words, _align_at[g, col, v], _tone_at[g, k, r.id, col], chosen, edges, focus, _flash_at[g, r.id, col], depth, toggle, opened, '', g.look eq 'striped' and at % 2 eq 1]
                 boxes = push[boxes, b]
             c = c + 1
         i = i + 1
-        odd = not odd
     c = 0
     while c lt len[k.columns]
         col = k.columns[c]
@@ -2690,6 +2710,9 @@ fn focus_label[g]
 --- what the edit bar holds: the draft while a cell is edited, else what
 --- the focused cell was given (a sheet's formula, a grid's words)
 fn bar_words[g]
+    _bar_words_on[g, grid_laid[g]]
+
+fn _bar_words_on[g, k]
     if g.editing.row ne ''
         return g.draft
     f = g.focus
@@ -2697,7 +2720,6 @@ fn bar_words[g]
         return ''
     if g.sheet.columns gt 0
         return raw_of[g.sheet, _sheet_cell[g, f.row, f.column]]
-    k = grid_laid[g]
     cell_words[cell_value[g, k, f.row, f.column]]
 
 --- the id of a grid's edit bar
@@ -2715,8 +2737,10 @@ fn editor_id[g]
 --- `words` its column, `num` 1 with Shift), `scroll` (`num` the wheel's
 --- turn in CSS pixels) and `key` (`words` the key, `num` its flags).
 fn grid_view[g, wide, tall]
-    remember['lory.datagrid:`g.id`', painting[g, wide, tall]]
-    bar = gui.row[[gui.sized[gui.text[focus_label[g], 13.0, 'muted'], 90.0], gui.sized[gui.field[editor_id[g], bar_words[g], hint = 'Edit the cell'], wide - 100.0]], gap = 10.0]
+    k = grid_laid[g]
+    g.scroll = _scroll_shown[g, k, tall]
+    remember['lory.datagrid:`g.id`', _painting_on[g, k, wide, tall]]
+    bar = gui.row[[gui.sized[gui.text[focus_label[g], 13.0, 'muted'], 90.0], gui.sized[gui.field[editor_id[g], _bar_words_on[g, k], hint = 'Edit the cell'], wide - 100.0]], gap = 10.0]
     gui.column[[bar, gui.drawn[g.id, 0.0, wide, tall, _grid_painted]], gap = 8.0]
 
 
@@ -3067,7 +3091,7 @@ fn focus_shown[g, k, tall]
         g.scroll = y
     else if y + row_tall[] gt g.scroll + body
         g.scroll = y + row_tall[] - body
-    g.scroll = max[0.0, min[g.scroll, scroll_most[g, k, tall]]]
+    g.scroll = _scroll_shown[g, k, tall]
     g
 
 fn _editing_begun[g, k]
@@ -3126,7 +3150,8 @@ fn _grid_event[g, k, e, tall]
             g.table = dt.sort_toggled[g.table, e.words, e.num eq 1.0]
         return g
     if e.act eq 'scroll'
-        g.scroll = max[0.0, min[g.scroll + e.num, scroll_most[g, k, tall]]]
+        g.scroll = _scroll_shown[g, k, tall] + e.num
+        g.scroll = _scroll_shown[g, k, tall]
         return g
     if e.act eq 'key'
         with_shift = e.num eq 1.0 or e.num eq 3.0
@@ -3467,6 +3492,55 @@ test a_painting_draws_each_shown_cell_once_under_its_header[]
     q = painting[g, 450.0, 240.0]
     q.boxes[0].row eq 'r2'
     q.boxes[0].y eq 34.0 + 60.0 - 75.0
+
+--- a grid of `n` rows, a team to every five of them, all on one page
+fn _many[n]
+    rows = _no_rows[]
+    i = 0
+    while i lt n
+        rows = push[rows, dt.row['r`i`', map[team = dt.words['team `i / 5`'], name = dt.words['n`i`'], hours = dt.number[i]]]]
+        i = i + 1
+    t = dt.new[[dt.column['team', 'Team'], dt.column['name', 'Name'], dt.column['hours', 'Hours']], rows]
+    grid['many', dt.page_size_set[t, n]]
+
+test a_merged_cell_whose_first_row_is_scrolled_away_is_still_drawn_and_pressed[]
+    gui.unfocus[]
+    g = _many[20]
+    g.spanning = spanning[rows = ['team']]
+    --- (the fourth row is the first in sight, in the first team's five)
+    g.scroll = 90.0
+    p = painting[g, 450.0, 240.0]
+    [p.boxes[0].row, p.boxes[0].column, p.boxes[0].words] eq ['r0', 'team', 'team 0']
+    p.boxes[0].y eq 34.0 - 90.0
+    p.boxes[0].h eq 150.0
+    [p.boxes[1].row, p.boxes[1].column] eq ['r3', 'name']
+    --- (its last two rows show, and a press there finds it)
+    b = gui.show[lory.begin[_screen['[]']], gui.column[[grid_view[g, 450.0, 240.0]]]].boxes['many']
+    g = _framed[g, _input[[_mouse['down', b[0] + 40.0, b[1] + 34.0 + 45.0]]]]
+    g.focus.row eq 'r0' and g.focus.column eq 'team'
+
+--- what a grid's drawing keeps for its painter
+fn _drawn_boxes[g]
+    node = grid_view[g, 450.0, 240.0]
+    recall['lory.datagrid:`g.id`', _no_painting[]].boxes
+
+test a_body_scrolled_past_the_rows_left_shows_the_last_of_them[]
+    g = _many[100]
+    g.scroll = 2000.0
+    _drawn_boxes[g][0].row eq 'r66'
+    --- (grouped by team: twenty rows, the last of them at the foot)
+    g.table = dt.grouping_set[g.table, ['team']]
+    boxes = _drawn_boxes[g]
+    boxes[0].part eq 'cell'
+    last = boxes[len[boxes] - 4]
+    last.row eq 'team:team 19'
+    last.y + last.h eq 240.0
+    --- (the wheel turned back moves it at once; and rows that all fit
+    --- begin at the top)
+    g = _grid_event[g, grid_laid[g], gui.Event['many', 'scroll', '', -30.0], 240.0]
+    g.scroll eq 20.0 * 30.0 - 206.0 - 30.0
+    g.table = dt.search_set[g.table, dt.words['n7']]
+    _drawn_boxes[g][0].y eq 34.0
 
 fn _screen[given]
     json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']
