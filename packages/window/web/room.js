@@ -100,6 +100,9 @@ let drawing = false;
 let pictured = 0;           // when the last picture was taken
 let acted = 0;              // when the reader last did something to the page
 let version = 0;
+let spill = 0;              // how much taller than its frame the page stands, where it grows with it (`picture`)
+let looked_again = false;   // the last picture was one more of what was on its way in the one before
+let unpictured = false;     // the last picture could not be made, and the reader was told
 let over = '';              // what the pointer is over, as last told
 let down = null;            // the element a press began on
 let sliding = null;         // a slider that follows the pointer while it is held
@@ -227,14 +230,26 @@ function room_words(el) {
   return out;
 }
 
-// a copy of the page's body as markup an image can hold: the values typed
-// and chosen written into it, its scripts gone
-function markup(found) {
+// a copy of the page's body as markup an image can hold, the stretch from
+// `from` to `upto` pictured
+function markup(found, from, upto) {
   const copy = doc.body.cloneNode(true);
-  values_into(doc.body, copy);
-  scrolls_into(doc.body, copy, scrolled_within(found));
-  for (const s of copy.querySelectorAll('script, iframe')) s.remove();
+  made_as(doc.body, copy, found, from, upto);
   return new XMLSerializer().serializeToString(copy);
+}
+
+// a copy of a part of the page made to stand as the part stands: the values
+// typed and chosen written into it, what moves, what is raised over the page
+// and what scrolls as they are now, what an image has no look of in its box,
+// and its scripts gone, with what a page says only where none runs
+function made_as(part, copy, found, from, upto) {
+  values_into(part, copy);
+  boxes_into(part, copy, from, upto);
+  moves_into(part, copy);
+  raised_into(part, copy);
+  scrolls_into(part, copy, scrolled_within(found));
+  for (const s of copy.querySelectorAll('script, noscript')) s.remove();
+  if (unfit.has(doc)) fitted(copy);
 }
 
 // ---- what scrolls within the page, as it is scrolled ----
@@ -310,37 +325,185 @@ function values_into(part, copy) {
         if (el.checked) o.setAttribute('checked', ''); else o.removeAttribute('checked');
       } else o.setAttribute('value', el.value);
     } else if (el.tagName === 'SELECT') {
-      Array.from(o.options).forEach((op, j) => (j === el.selectedIndex ? op.setAttribute('selected', '') : op.removeAttribute('selected')));
+      Array.from(o.options).forEach((op, j) => (el.options[j].selected ? op.setAttribute('selected', '') : op.removeAttribute('selected')));
     } else o.textContent = el.value;
   });
 }
 
-// the page's styles, and what its root and body give every element
+// ---- what a copy has no look of ----
+
+const UNHELD = 'img, video, iframe, embed, object';
+const NOTHING = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+const images = new Map();   // an image's address and size: its look, as text
+
+// An image loads nothing: a picture, a film or a page held within the page
+// has no size in the copy, or no place at all, and what stands after it
+// would be pictured where it does not lie. Each is given the box it has on
+// the page. A picture is drawn into its own where it is in the stretch
+// pictured; a film and a held page are blank
+function boxes_into(part, copy, from, upto) {
+  const all = (root) => [...(root.matches(UNHELD) ? [root] : []), ...root.querySelectorAll(UNHELD)];
+  const then = all(copy);
+  all(part).forEach((el, i) => {
+    const cs = getComputedStyle(el), pictured = el.tagName === 'IMG';
+    if (!then[i] || cs.width === 'auto' || cs.height === 'auto') return;
+    let o = then[i];
+    if (!pictured && o !== copy) {
+      // (a blank picture as large, laid as it was, in its place)
+      o = doc.createElement('img');
+      for (const a of ['class', 'id', 'style']) if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a));
+      for (const k of ['display', 'position', 'inset', 'float', 'margin', 'border', 'border-radius', 'padding', 'background-color', 'vertical-align', 'box-sizing', 'visibility']) o.style.setProperty(k, cs.getPropertyValue(k), 'important');
+      o.setAttribute('src', NOTHING);
+      then[i].replaceWith(o);
+    }
+    for (const [side, long] of [['width', cs.width], ['height', cs.height]]) {
+      o.style.setProperty(side, long, 'important');
+      o.style.setProperty('min-' + side, '0', 'important');
+      o.style.setProperty('max-' + side, 'none', 'important');
+    }
+    // (one that never came is shown as the page shows it, by its words)
+    if (!pictured || (el.complete && !el.naturalWidth)) return;
+    const r = el.getBoundingClientRect();
+    const shown = r.bottom > from && r.top < upto && !el.closest('[data-crow-widget]');
+    for (const a of ['srcset', 'sizes', 'loading']) o.removeAttribute(a);
+    if (o.parentElement && o.parentElement.tagName === 'PICTURE') for (const other of o.parentElement.querySelectorAll('source')) other.removeAttribute('srcset');
+    o.setAttribute('src', shown ? look_of(el, parseFloat(cs.width), parseFloat(cs.height)) : NOTHING);
+  });
+}
+
+// an image's look as text the copy can hold, drawn once for an address and
+// a size: no larger than the window shows it, nor (but a drawing's lines)
+// than it is. Another site's image, which the browser gives no copy of, is
+// blank
+function look_of(el, w, h) {
+  const src = el.currentSrc || el.src;
+  if (src.startsWith('data:') || !el.complete) return el.complete ? src : NOTHING;
+  const larger = Math.max(w / el.naturalWidth, h / el.naturalHeight) * SHARP;
+  const k = /\.svg([?#]|$)/i.test(src) ? larger : Math.min(1, larger);
+  const across = Math.max(1, Math.round(el.naturalWidth * k)), down = Math.max(1, Math.round(el.naturalHeight * k));
+  const key = across + ' ' + down + ' ' + src;
+  let look = images.get(key);
+  if (look === undefined) {
+    const cv = document.createElement('canvas');
+    cv.width = across;
+    cv.height = down;
+    cv.getContext('2d').drawImage(el, 0, 0, across, down);
+    try { look = cv.toDataURL(); } catch (e) { look = NOTHING; }
+    if (images.size > 60) images.clear();
+    images.set(key, look);
+  }
+  return look;
+}
+
+// What moves by a rule's animation stands in the copy as it stands now. A
+// copy's own animations begin again and are pictured at their first moment,
+// where a card that fades in is nothing: so the copy has none (`STILL`) but
+// those going on, each held where it is
+const STILL = '*,*::before,*::after{animation-name:none!important;transition:none!important}';
+let on_its_way = false;     // something that will come to rest was held so in the last copy
+
+function moves_into(part, copy) {
+  const moving = new Map();
+  for (const a of doc.getAnimations()) {
+    const el = a.animationName && a.effect && !a.effect.pseudoElement ? a.effect.target : null;
+    if (!el || a.currentTime === null || !part.contains(el)) continue;
+    moving.set(el, [...(moving.get(el) || []), a]);
+    if (a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity) on_its_way = true;
+  }
+  for (const [el, list] of moving) {
+    const o = follow(copy, path_to(part, el));
+    if (!o) continue;
+    const names = getComputedStyle(el).animationName.split(', ');
+    const now = names.map((name) => list.find((a) => a.animationName === name));
+    o.style.setProperty('animation-name', names.map((name, i) => (now[i] ? name : 'none')).join(), 'important');
+    o.style.setProperty('animation-delay', now.map((a) => (a ? a.effect.getTiming().delay - a.currentTime : 0) + 'ms').join(), 'important');
+    o.style.setProperty('animation-play-state', 'paused', 'important');
+  }
+}
+
+// What the browser raises over the whole page — a dialog that waits for its
+// answer, a menu laid over it (`popover`) — is raised by a script, which a
+// copy has none of: it is given the place it has, over the rest, and the
+// ground it dims the page with
+function raised_into(part, copy) {
+  for (const el of part.querySelectorAll('dialog[open], [popover]')) {
+    let raised = false;
+    try { raised = el.matches(':modal, :popover-open'); } catch (e) { raised = false; }
+    const o = raised ? follow(copy, path_to(part, el)) : null;
+    if (!o) continue;
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    const dims = getComputedStyle(el, '::backdrop').backgroundColor;
+    o.style.cssText += `;display:${cs.display}!important;position:fixed!important;inset:auto!important;left:${r.left}px!important;top:${r.top}px!important;box-sizing:border-box!important;width:${r.width}px!important;height:${r.height}px!important;margin:0!important;max-width:none!important;max-height:none!important;z-index:2147483647!important;box-shadow:${cs.boxShadow === 'none' ? '' : cs.boxShadow + ','}0 0 0 9999px ${dims}!important`;
+  }
+}
+
+// What a page's markup may hold and an image's may not, taken out of the
+// copy: remarks (one with two dashes in it is none of XML's), and marks and
+// elements whose names are no names there (`@click`, `:class`, `o:p`, as
+// some libraries word their own). One of these and the whole page has no
+// picture. Only where a page's picture could not be read with them (`unfit`):
+// to look at a page's every element is time a headset's frames wait for
+const unfit = new WeakSet();
+const NAMED = /^[a-z_][\w.-]*$/i;
+
+function fitted(copy) {
+  const remarks = doc.createTreeWalker(copy, NodeFilter.SHOW_COMMENT), gone = [];
+  while (remarks.nextNode()) gone.push(remarks.currentNode);
+  for (const one of gone) one.remove();
+  for (const el of copy.querySelectorAll('*')) {
+    for (const a of [...el.attributes]) if (!a.namespaceURI && !NAMED.test(a.name)) el.removeAttributeNode(a);
+    if (!NAMED.test(el.localName)) el.replaceWith(...el.childNodes);
+  }
+}
+
+// a picture's markup as an image's address; of an unfit page, less the
+// characters that no XML holds
+function addressed(svg) {
+  const text = unfit.has(doc) ? svg.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '').replace(/\p{Cs}/gu, '\ufffd') : svg;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text);
+}
+
+// the page's style sheets that are in force: those of its markup and those
+// its scripts made (`adoptedStyleSheets`), less those put off (`disabled`,
+// as a page keeps its other themes)
+const sheets_of = () => [...doc.styleSheets, ...(doc.adoptedStyleSheets || [])].filter((sheet) => !sheet.disabled);
+
+// what a sheet, or an import of one, is for (`print`, `(max-width: …)`):
+// the words that open a rule that holds for the same, or '' where it is for
+// everything
+function meant_for(media) {
+  const text = media ? media.mediaText : '';
+  return text && text !== 'all' ? '@media ' + text + ' {' : '';
+}
+
 // a style sheet's rules as text, what it imports written in: an image
 // loads nothing, so a sheet the page imports (`@import`, or a `<link>`)
 // would be missing from its picture, and the page drawn there laid out
 // other than it is — its words wrapped elsewhere than the boxes of its
-// widgets and controls, read from the page itself, say
-function sheet_text(sheet, depth) {
+// widgets and controls, read from the page itself, say. A sheet meant for
+// print, or for a window of some width, is so in the picture too
+function sheet_text(sheet, depth, media = sheet.media) {
   let rules = null;
   try { rules = sheet.cssRules; } catch (e) { return ''; }
   let out = '';
   for (const r of rules) {
     // (3: an import; the rule is of the page's own window, so its kind is asked by number)
-    if (r.type === 3) { if (r.styleSheet && depth < 4) out += sheet_text(r.styleSheet, depth + 1); }
+    if (r.type === 3) { if (r.styleSheet && depth < 4) out += sheet_text(r.styleSheet, depth + 1, r.media); }
     else out += r.cssText + '\n';
   }
-  return out;
+  const only = meant_for(media);
+  return only ? only + '\n' + out + '}\n' : out;
 }
 
-// how many rules each sheet has, imports and all: the page's styles written
-// out again only when they change
+// how many rules each sheet has, imports and all, and what it is for: the
+// page's styles written out again only when they change (one written over
+// with as many rules is seen as the page's change that it is, `noted`)
 function sheets_key(sheets, depth) {
   let key = '';
   for (const sheet of sheets) {
     let rules = null;
     try { rules = sheet.cssRules; } catch (e) { key += 'x,'; continue; }
-    key += rules.length + ',';
+    key += rules.length + (sheet.media ? sheet.media.mediaText : '') + ',';
     if (depth < 4) for (const r of rules) if (r.type === 3) key += '(' + (r.styleSheet ? sheets_key([r.styleSheet], depth + 1) : '-') + ')';
   }
   return key;
@@ -358,7 +521,7 @@ function ruled(rules, depth, out) {
     if (r.type === 3) {
       let inner = null;
       try { inner = r.styleSheet && depth < 4 ? r.styleSheet.cssRules : null; } catch (e) { inner = null; }
-      if (inner) ruled(inner, depth + 1, out);
+      if (inner) ruled_for(r.media, inner, depth + 1, out);
       continue;
     }
     const held = r.cssRules && r.cssRules.length;
@@ -367,6 +530,13 @@ function ruled(rules, depth, out) {
     else out.push({ text: r.cssText, keys: null });
   }
   return out;
+}
+
+// a sheet's rules as those of what the sheet is for
+function ruled_for(media, rules, depth, out) {
+  const only = meant_for(media);
+  if (only) out.push({ open: only, inner: ruled(rules, depth, []) });
+  else ruled(rules, depth, out);
 }
 
 // a selector list's selectors (a comma in brackets or quotes is theirs)
@@ -417,10 +587,10 @@ function subject_key(sel) {
 function rules_for(el) {
   if (!styled.rules) {
     const all = [];
-    for (const sheet of doc.styleSheets) {
+    for (const sheet of sheets_of()) {
       let rules = null;
       try { rules = sheet.cssRules; } catch (e) { rules = null; }
-      if (rules) ruled(rules, 0, all);
+      if (rules) ruled_for(sheet.media, rules, 0, all);
     }
     styled.rules = all;
   }
@@ -440,11 +610,13 @@ function rules_for(el) {
   return pick(styled.rules).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 }
 
+// the page's styles, and what its root and body give every element
 function styles() {
-  const key = sheets_key(doc.styleSheets, 0) + '|' + (doc.documentElement.getAttribute('style') || '');
+  const in_force = sheets_of();
+  const key = sheets_key(in_force, 0) + '|' + (doc.documentElement.getAttribute('style') || '');
   if (styled.doc !== doc || styled.key !== key) {
     let text = '';
-    for (const sheet of doc.styleSheets) text += sheet_text(sheet, 0);
+    for (const sheet of in_force) text += sheet_text(sheet, 0);
     styled = { doc, key, css: text, names: null, scrollers: null, rules: null };
   }
   const css = styled.css;
@@ -467,8 +639,11 @@ function styles() {
   // hold in the picture, whose body is one)
   const keep = ['font-family', 'font-size', 'color', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'color-scheme'];
   for (const name of keep) own += name + ':' + body.getPropertyValue(name) + ';';
-  return { css: css.replace(/&/g, '&amp;').replace(/</g, '&lt;'), own: (doc.body.getAttribute('style') || '').replace(/;?\s*$/, ';') + own, ground, root: marks(doc.documentElement) + ` style="font-size:${root.fontSize}"`, body: marks(doc.body) };
+  return { css: css.replace(/&/g, '&amp;').replace(/</g, '&lt;'), own: closed(doc.body) + own, ground, root: marks(doc.documentElement), root_own: closed(doc.documentElement), size: root.fontSize, body: marks(doc.body) };
 }
+
+// an element's own style, more to be said after it
+const closed = (el) => (el.getAttribute('style') || '').replace(/;?\s*$/, ';');
 
 // an element's marks as markup (but its style), for an element of the
 // picture to stand as it does: the page's root's on the picture's root, so
@@ -477,18 +652,35 @@ const marks = (el) => {
   let out = '';
   for (const a of el.attributes) {
     if (a.name === 'style' || !/^[a-z_][\w.-]*$/i.test(a.name) || /^(xmlns|width|height|viewbox|version|x|y|preserveaspectratio)$/i.test(a.name)) continue;
-    out += ' ' + a.name + '="' + a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '"';
+    out += ' ' + a.name + '="' + attribute(a.value) + '"';
   }
   return out;
 };
 
-// the page, or a part of it, as an SVG image: its body's markup in a body
-// of the picture's own (what the page's rules say of a body holds for it),
-// its rules with it; laid out `wide` by `tall` of the page's pixels, the
-// stretch from `from` to `upto` pictured, `sharp` texels a pixel
-function svg_of(st, wide, tall, from, upto, inner, sharp, body_style) {
-  return `<svg xmlns="http://www.w3.org/2000/svg"${st.root} width="${wide * sharp}" height="${(upto - from) * sharp}" viewBox="0 ${from} ${wide} ${upto - from}"><foreignObject width="${wide}" height="${tall}"><body xmlns="http://www.w3.org/1999/xhtml"${st.body} style="${(st.own + body_style).replace(/"/g, '&quot;')}"><style>${st.css}</style>${inner}</body></foreignObject></svg>`;
+// the page, or a part of it, as an SVG image: its body's markup in a root
+// and a body of the picture's own (what the page's rules say of them holds
+// for it), its rules with it; laid out `wide` by `tall` of the page's
+// pixels, the stretch from `from` to `upto` pictured. The picture itself is
+// as large as the page's own window (the frame), a pixel of the page a pixel
+// of it, and is drawn larger where it is drawn: so its rules' questions —
+// how wide is the window (`@media (max-width: …)`) — and the lengths counted
+// in it (`vw`, `vh`) are answered as the page's are. A picture of another
+// size is laid out by the rules for another window, and what is seen in it
+// does not lie where it is pressed. Only the stretch is drawn: the inner
+// picture cuts the rest. (The sizes are said as styles too, for a page with
+// a rule for every `svg` it holds)
+function svg_of(st, wide, tall, from, upto, inner, body_style, root_style) {
+  const k = squeezed(upto);
+  const size = (across, down) => `width="${across}" height="${down}" style="display:block!important;position:static!important;box-sizing:border-box!important;width:${across}px!important;height:${down}px!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;transform:none!important;font-size:${st.size}"`;
+  return `<svg xmlns="http://www.w3.org/2000/svg"${st.root} ${size(frame.clientWidth, frame.clientHeight)}><svg y="${from * k}" ${size(wide * k, (upto - from) * k)} viewBox="0 ${from} ${wide} ${upto - from}"><foreignObject width="${wide}" height="${tall}"><html xmlns="http://www.w3.org/1999/xhtml"${st.root} style="${attribute(st.root_own + root_style)}display:block!important;overflow:visible!important;font-size:${st.size}!important"><body${st.body} style="${attribute(st.own + body_style)}"><style>${st.css}${STILL}</style>${inner}</body></html></foreignObject></svg></svg>`;
 }
+
+// how much smaller than the page its picture is: not at all, but where what
+// is pictured ends below the frame's foot (`spill`), and has to fit in it
+const squeezed = (upto) => Math.min(1, frame.clientHeight / upto);
+
+// text as an attribute of a picture's markup holds it
+const attribute = (text) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
 // a widget's box made as tall as the program needs it (`@sized`): the
 // program draws it itself, and the widget's own module, unseen here, may
@@ -530,7 +722,7 @@ function tiles() {
     }
     s.pen.fillStyle = image.ground;
     s.pen.fillRect(0, 0, s.cv.width, s.cv.height);
-    s.pen.drawImage(image.img, image.left * SHARP, (k * TILE - image.from) * SHARP, image.wide * SHARP, tall * SHARP, 0, 0, image.wide * SHARP, tall * SHARP);
+    s.pen.drawImage(image.img, image.left * image.small, k * TILE * image.small, image.wide * image.small, tall * image.small, 0, 0, image.wide * SHARP, tall * SHARP);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.activeTexture(gl.TEXTURE0 + UNIT + k);
     gl.bindTexture(gl.TEXTURE_2D, s.tex);
@@ -547,9 +739,13 @@ function tiles() {
 }
 
 async function picture() {
-  if (drawing || !doc || !doc.body || !gl) return;
+  // (a page another is opened over has no window left to be laid out in: it
+  // stays as it was last pictured until the other has come whole)
+  if (drawing || !doc || !doc.body || !doc.defaultView || !gl) return;
   drawing = true;
   stale = false;
+  const was = doc;
+  const left = () => { if (doc !== was || !was.defaultView) stale = true; return doc !== was || !was.defaultView; };
   touched = [];
   unseen = null;
   pending.clear();
@@ -565,7 +761,17 @@ async function picture() {
       p = parts();
     }
     const full = p.left + across;
-    if (frame.style.height !== p.tall + 'px') frame.style.height = p.tall + 'px';
+    // (a page whose column stands as tall as its window whatever it holds —
+    // `min-height: 100vh`, a heading over it — would grow with its frame at
+    // every picture: what it stands over the frame's foot is left over it)
+    if (frame.style.height !== p.tall - spill + 'px') {
+      frame.style.height = p.tall - spill + 'px';
+      const now = parts();
+      if (now.tall > p.tall) {
+        spill = now.tall - frame.clientHeight;
+        p = now;
+      }
+    }
     const st = styles();
     // (only the part of the page about the window is drawn — the tiles it
     // shows, and while the reader does something to the page one over and
@@ -577,8 +783,11 @@ async function picture() {
     const last = Math.floor((view.top + view.tall - 1) / TILE) + reach;
     const from = Math.min(first * TILE, Math.max(0, Math.ceil(p.tall / TILE) - 1) * TILE);
     const upto = Math.max(from + 1, Math.min(p.tall, (last + 1) * TILE));
+    const small = squeezed(upto);
     const scrollers = scroll_candidates();
-    const svg = svg_of(st, full, p.tall, from, upto, markup(scrollers).replace(/^<body[^>]*>/, '').replace(/<\/body>$/, ''), SHARP, `background:${st.ground}`);
+    on_its_way = false;
+    const svg = svg_of(st, full, p.tall, from, upto, markup(scrollers, from, upto).replace(/^<body[^>]*>/, '').replace(/<\/body>$/, ''), `background:${st.ground}`, '');
+    const moving = on_its_way;
     // (what stands about the stretch as it is copied: a later change outside
     // it that moves these is pictured, one that does not waits)
     const stood = anchored(from, upto, p.left, across);
@@ -590,15 +799,30 @@ async function picture() {
     for (const b of watched) boxed.set(b, stood_of(b));
     // (what the page offers, read in the same breath as its markup)
     // (the page copied, what it offers read, and its picture made, each a
-    // task of its own: the headset's frames are drawn between them)
+    // task of its own: the headset's frames are drawn between them. A page
+    // left meanwhile is not told of: its picture would stand under the name
+    // of the one that came)
     await new Promise((done) => setTimeout(done, 0));
+    if (left()) return;
     const scrolled = scrollables(p.left, scrollers);
     const found = { targets: pressables(p.left, from, upto, scrolled), side: sided(p.left), widgets: widgets(p.left), scrolls: scrolled };
     await new Promise((done) => setTimeout(done, 0));
+    if (left()) return;
     const img = new Image();
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-    await img.decode();
-    image = { img, left: p.left, wide: across, tall: p.tall, from, upto, ground: st.ground };
+    try {
+      img.src = addressed(svg);
+      await img.decode();
+    } catch (e) {
+      if (left()) return;
+      if (unfit.has(doc)) throw e;
+      // (its markup may hold what an image's may not: once more, without that)
+      unfit.add(doc);
+      stale = true;
+      pictured = 0;
+      return;
+    }
+    if (left()) return;
+    image = { img, left: p.left, wide: across, tall: p.tall, from, upto, small, ground: st.ground };
     const n = Math.max(1, Math.min(MOST, Math.ceil(p.tall / TILE)));
     for (let k = 0; k < n; k++) {
       if (!sheets[k] || sheets[k].cv.width !== across * SHARP) {
@@ -625,10 +849,18 @@ async function picture() {
     told_widgets = '';
     tell_widgets(found.widgets);
     pictured = performance.now();
+    // (what was on its way is pictured once more, further on: a notice that
+    // fades in and stands for some seconds is faint as it begins)
+    looked_again = moving && !looked_again;
+    if (looked_again) stale = true;
+    if (unpictured) said.style.display = 'none';
+    unpictured = false;
   } catch (e) {
     fail('the page could not be pictured: ' + (e && e.message ? e.message : e));
+    unpictured = true;
+  } finally {
+    drawing = false;
   }
-  drawing = false;
 }
 
 // the page's widgets, each where it lies in the main column (one not laid
@@ -776,7 +1008,7 @@ function scroll_candidates(root) {
   root = root || doc.body;
   if (!styled.scrollers) {
     const sels = new Set(['textarea', 'select[multiple]', 'select[size]', '[style*="overflow"]']);
-    for (const sheet of doc.styleSheets) {
+    for (const sheet of sheets_of()) {
       let rules = null;
       try { rules = sheet.cssRules; } catch (e) { continue; }
       scroller_rules(rules, 0, sels);
@@ -1279,6 +1511,9 @@ function opened() {
   sliding = null;
   asking = null;
   widgeted = [];
+  // (a page is measured in a window as tall as the first was, not as the last page came to be)
+  frame.style.height = '';
+  spill = 0;
   here = doc.location.pathname + doc.location.search;
   document.getElementById('back').href = here;
   history.replaceState(null, '', location.pathname + '?at=' + encodeURIComponent(here));
@@ -1292,6 +1527,12 @@ function opened() {
   new MutationObserver(noted).observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
   doc.addEventListener('scroll', scrolled_by, true);
   doc.addEventListener('input', () => { stale = true; }, true);
+  // (what changes how the page stands with no change of its markup: an image
+  // or a sheet that comes after it, and what moved by a rule come to rest)
+  for (const kind of ['load', 'transitionend', 'animationend']) doc.addEventListener(kind, (e) => {
+    if (e.target.tagName === 'LINK') styled.key = '';
+    scrolled_by(e);
+  }, true);
   stale = true;
 }
 
@@ -1303,6 +1544,8 @@ function noted(records) {
   for (const r of records) {
     const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
     if (!el) continue;
+    // (a sheet of the page's written over, or put on or off: its styles are written out again)
+    if (el.tagName === 'STYLE' || el.tagName === 'LINK') styled.key = '';
     if (el.closest('[data-crow-widget]')) restated = true;
     else if (touched.length < 400) touched.push(el);
     else stale = true;
@@ -1310,10 +1553,10 @@ function noted(records) {
 }
 
 // a thing of the page scrolled within itself — by the reader's stick or
-// wheel, or by the page — changed as the page sees it: a change to look at
-// (`in_sight`), pictured alone where it can be (its box stands where it
-// stood, and nothing in it to press moved), else the page again. A widget's
-// own scrolling is the widget's
+// wheel, or by the page — or moved, or come after the page, changed as the
+// page sees it: a change to look at (`in_sight`), pictured alone where it
+// can be (its box stands where it stood, and nothing in it to press moved),
+// else the page again. A widget's own scrolling is the widget's
 function scrolled_by(e) {
   const el = e.target;
   if (!el || el.nodeType !== 1 || el.closest('[data-crow-widget]')) return;
@@ -1553,9 +1796,7 @@ function alone(b, st) {
   const w = Math.ceil(s.x + s.w) - x0, h = Math.ceil(s.y + s.h) - y0;
   const cs = getComputedStyle(el);
   let inner = el.cloneNode(true);
-  values_into(el, inner);
-  scrolls_into(el, inner, scrolled_within(scroll_candidates(el)));
-  for (const x of inner.querySelectorAll('script, iframe')) x.remove();
+  made_as(el, inner, scroll_candidates(el), s.y, s.y + s.h);
   inner.style.cssText += ';display:' + (AS_BLOCK[cs.display] || cs.display) + '!important;margin:0!important;width:' + s.w + 'px!important;height:' + s.h + 'px!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;box-sizing:border-box!important;float:none!important;inset:auto!important;';
   for (let at = el, up = el.parentElement; up; at = up, up = up.parentElement) {
     const shell = up.cloneNode(false);
@@ -1583,10 +1824,11 @@ function alone(b, st) {
     inner = shell;
     if (up === doc.body) break;
   }
+  if (unfit.has(doc)) fitted(inner);
   const held = new XMLSerializer().serializeToString(inner).replace(/^<body[^>]*>/, '').replace(/<\/body>$/, '');
   // (the picture's body is the block's frame: no box of the page's own, the block's corner where it stands in its first pixel)
-  const svg = svg_of({ ...st, css: rules_for(el) }, w, h, 0, h, held, SHARP, `margin:0!important;border:0!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;box-sizing:border-box!important;width:${w}px!important;height:${h}px!important;overflow:hidden!important;padding:${s.y - y0}px 0 0 ${s.x - x0}px!important;background:${st.ground}!important`);
-  return { svg, x0, y0, img: null };
+  const svg = svg_of({ ...st, css: rules_for(el) }, w, h, 0, h, held, `margin:0!important;border:0!important;min-width:0!important;max-width:none!important;min-height:0!important;max-height:none!important;box-sizing:border-box!important;width:${w}px!important;height:${h}px!important;overflow:hidden!important;padding:${s.y - y0}px 0 0 ${s.x - x0}px!important;background:${st.ground}!important`, 'margin:0!important;border:0!important;padding:0!important;min-width:0!important;');
+  return { svg, x0, y0, small: squeezed(h), img: null };
 }
 
 const scratch = document.createElement('canvas');
@@ -1614,7 +1856,7 @@ function drawn_over(s, one) {
     const pen = scratch.getContext('2d');
     pen.fillStyle = image.ground;
     pen.fillRect(0, 0, scratch.width, scratch.height);
-    pen.drawImage(one.img, tx0 + (image.left - one.x0) * SHARP, ty0 + (k * TILE - one.y0) * SHARP, scratch.width, scratch.height, 0, 0, scratch.width, scratch.height);
+    pen.drawImage(one.img, (tx0 / SHARP + image.left - one.x0) * one.small, (ty0 / SHARP + k * TILE - one.y0) * one.small, scratch.width / SHARP * one.small, scratch.height / SHARP * one.small, 0, 0, scratch.width, scratch.height);
     // (the tile's canvas kept as its texture shows it)
     sheet.pen.drawImage(scratch, tx0, ty0);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -1649,7 +1891,7 @@ async function patch() {
       await new Promise((done) => setTimeout(done, 0));
       const b = blocks[i], m = made[i];
       m.img = new Image();
-      m.img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(m.svg);
+      m.img.src = addressed(m.svg);
       await m.img.decode();
       if (doc !== was || image !== from) return;
       // (the page moved while it was pictured: it is pictured whole)
