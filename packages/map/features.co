@@ -544,26 +544,103 @@ fn pin[c, x, y, s, color]
     c = lory.circle[c, x, hy, inner, color]
     lory.circle[c, x, hy, 4.5 * s, lory.white[]]
 
+--- the part of a line inside one side of a box, of the part `part` (how
+--- far along it that starts and ends, from 0 to 1): `out` is how fast the
+--- line goes out over the side, `room` how far inside it the line starts
+fn _part_within[part, out, room]
+    if out eq 0.0
+        if room lt 0.0
+            return [1.0, 0.0]
+        return part
+    if out lt 0.0
+        return [max[part[0], room / out], part[1]]
+    [part[0], min[part[1], room / out]]
+
+--- dashed lines through the points, as Lory draws them, but only where
+--- they cross the canvas's clip: a road of 700 km at street level is a
+--- million dashes long, and a hundred of them show. The pattern runs on
+--- through what does not show, so a dash stands still as the map moves
+fn _dashed_path[c, xs, ys, w, color, on, off]
+    box = lory.clipped[c]
+    into = 0.0
+    i = 1
+    while i lt len[xs]
+        x = xs[i - 1]
+        y = ys[i - 1]
+        dx = xs[i] - x
+        dy = ys[i] - y
+        long = sqrt[dx * dx + dy * dy]
+        part = _part_within[[0.0, 1.0], 0.0 - dx, x - box[0] + w]
+        part = _part_within[part, dx, box[2] + w - x]
+        part = _part_within[part, 0.0 - dy, y - box[1] + w]
+        part = _part_within[part, dy, box[3] + w - y]
+        if part[0] lt part[1]
+            c = lory.dashed[c, x + dx * part[0], y + dy * part[0], x + dx * part[1], y + dy * part[1], w, color, on, off, lory.dash_phase[into, long * part[0], on, off]]
+        into = lory.dash_phase[into, long, on, off]
+        i = i + 1
+    c
+
+--- whether the box between (x0, y0) and (x1, y1) meets the one from
+--- (left, top) to (right, bottom)
+fn _meets[x0, y0, x1, y1, left, top, right, bottom]
+    min[x0, x1] lt right and max[x0, x1] gt left and min[y0, y1] lt bottom and max[y0, y1] gt top
+
+--- the points of a line that are drawn, as indexes into xs and ys: its
+--- ends, and each point more than `near` pixels from the last before it
+--- that is (a coast of 16,000 points is a few hundred of them where the
+--- world fits a screen)
+fn _drawn_points[xs, ys, near]
+    kept = slice[[0], 0, 0]
+    last = 0
+    for i in range[len[xs]]
+        dx = xs[i] - xs[last]
+        dy = ys[i] - ys[last]
+        if i eq 0 or i eq len[xs] - 1 or dx * dx + dy * dy gt near * near
+            kept = push[kept, i]
+            last = i
+    kept
+
 --- the lines through screen points xs and ys drawn in a style, closed
---- back to the first where `closed`, `s` canvas pixels a CSS pixel
+--- back to the first where `closed`, `s` canvas pixels a CSS pixel: those
+--- of them the canvas's clip shows, points within a CSS pixel of each
+--- other as one (a ring that is all one is a dot as wide as its line)
 fn _stroke_path[c, xs, ys, st, s, closed]
     if not st.stroke or len[xs] lt 2
         return c
-    px = xs
-    py = ys
     if closed
-        px = push[px, xs[0]]
-        py = push[py, ys[0]]
+        xs = push[xs, xs[0]]
+        ys = push[ys, ys[0]]
+    kept = _drawn_points[xs, ys, s]
+    px = for i in kept
+        xs[i]
+    py = for i in kept
+        ys[i]
     color = lory.fade[st.color, st.opacity]
     w = st.weight * s
+    if closed and len[px] eq 2
+        return lory.circle[c, px[0], py[0], w / 2.0, color]
     if st.dash_on gt 0.0
-        return lory.dashed_path[c, px, py, w, color, st.dash_on * s, st.dash_off * s]
-    c = lory.path[c, px, py, w, color]
+        return _dashed_path[c, px, py, w, color, st.dash_on * s, st.dash_off * s]
+    box = lory.clipped[c]
+    left = box[0] - w
+    top = box[1] - w
+    right = box[2] + w
+    bottom = box[3] + w
+    for i in range[len[px] - 1]
+        if _meets[px[i], py[i], px[i + 1], py[i + 1], left, top, right, bottom]
+            c = lory.line[c, px[i], py[i], px[i + 1], py[i + 1], w, color]
     --- (round joins where the line is opaque)
     if w gte 2.0 and st.opacity gte 1.0
         for i in range[len[px]]
-            c = lory.circle[c, px[i], py[i], w / 2.0, color]
+            if _meets[px[i], py[i], px[i], py[i], left, top, right, bottom]
+                c = lory.circle[c, px[i], py[i], w / 2.0, color]
     c
+
+--- how many corners an ellipse `r` CSS pixels at its widest is drawn with:
+--- 48, and more where it is large, so that its edge stands within a
+--- quarter of a pixel of where it is (to 720: two pixels off at 200,000)
+fn _corners[r]
+    int[max[48.0, min[720.0, geo.ceil_whole[pi * sqrt[2.0 * r]]]]]
 
 --- a feature drawn in the view: its polygons filled and stroked, lines
 --- stroked, circles of metres as the ellipses Web Mercator makes of them,
@@ -577,6 +654,7 @@ fn draw_feature[c, f, k, zoom, ox, oy, bx, by, s, lit, points]
     if lit
         st.weight = st.weight + 2.0
         st.fill_opacity = min[1.0, st.fill_opacity + 0.2]
+    box = lory.clipped[c]
     for p in f.pieces
         n = len[p.xs]
         sx = []
@@ -587,16 +665,19 @@ fn draw_feature[c, f, k, zoom, ox, oy, bx, by, s, lit, points]
                 sy = push[sy, by + (p.ys[i] * k - oy) * s]
         if p.form eq 'circle' and not points
             r = geo.circle_radius[p.lats[0], p.lngs[0], f.metres, zoom]
+            corners = _corners[max[r.x, r.y]]
             ex = []
             ey = []
-            for i in range[48]
-                a = 2.0 * pi * i / 48.0
+            for i in range[corners]
+                a = 2.0 * pi * i / (0.0 + corners)
                 ex = push[ex, sx[0] + r.x * s * cos[a]]
                 ey = push[ey, sy[0] + r.y * s * sin[a]]
             if st.fill
                 color = lory.fade[st.fill_color, st.fill_opacity]
-                for i in range[48]
-                    c = lory.triangle[c, sx[0], sy[0], ex[i], ey[i], ex[(i + 1) % 48], ey[(i + 1) % 48], color]
+                for i in range[corners]
+                    j = (i + 1) % corners
+                    if _meets[min[sx[0], min[ex[i], ex[j]]], min[sy[0], min[ey[i], ey[j]]], max[sx[0], max[ex[i], ex[j]]], max[sy[0], max[ey[i], ey[j]]], box[0], box[1], box[2], box[3]]
+                        c = lory.triangle[c, sx[0], sy[0], ex[i], ey[i], ex[j], ey[j], color]
             c = _stroke_path[c, ex, ey, st, s, true]
         if p.form eq 'polygon' and not points
             if st.fill
@@ -607,7 +688,8 @@ fn draw_feature[c, f, k, zoom, ox, oy, bx, by, s, lit, points]
                     a = t[q * 3]
                     b = t[q * 3 + 1]
                     d = t[q * 3 + 2]
-                    c = lory.triangle[c, sx[a], sy[a], sx[b], sy[b], sx[d], sy[d], color]
+                    if _meets[min[sx[a], min[sx[b], sx[d]]], min[sy[a], min[sy[b], sy[d]]], max[sx[a], max[sx[b], sx[d]]], max[sy[a], max[sy[b], sy[d]]], box[0], box[1], box[2], box[3]]
+                        c = lory.triangle[c, sx[a], sy[a], sx[b], sy[b], sx[d], sy[d], color]
             for r in range[len[p.ring_at]]
                 from = p.ring_at[r]
                 upto = n
@@ -631,12 +713,26 @@ fn draw_feature[c, f, k, zoom, ox, oy, bx, by, s, lit, points]
                     c = pin[c, sx[0], sy[0], s, lory.hex['#2f7ed8']]
     c
 
---- whether any of a feature's box shows in a view: its zoom-0 box
---- scaled by `k`, against the view's pixels from (ox, oy), `w` by `h`
+--- how far past its box of places a feature may be drawn, in CSS pixels,
+--- where the world is `k` times its size at zoom 0: 50, or as far as a
+--- wider stroke, a point's circle, its picture or its icon goes, and for a
+--- circle of metres, whose box is its middle alone, its radius besides
+fn reach_of[f, k]
+    s = f.style
+    reach = max[50.0, max[s.weight / 2.0, max[s.radius + s.weight, max[s.icon_w, s.icon_h]]]]
+    if f.metres gt 0.0 and len[f.pieces] gt 0
+        p = f.pieces[0]
+        r = geo.circle_radius[p.lats[0], p.lngs[0], f.metres, geo.zoom_of[256.0 * k]]
+        reach = reach + max[abs[r.x], abs[r.y]]
+    reach
+
+--- whether any of a feature shows in a view: its zoom-0 box scaled by
+--- `k`, and what is drawn past it, against the view's pixels from
+--- (ox, oy), `w` by `h`
 fn shows[f, k, ox, oy, w, h]
     a = geo.project[f.north, f.west, 0.0]
     b = geo.project[f.south, f.east, 0.0]
-    pad = 50.0
+    pad = reach_of[f, k]
     a.x * k - ox lt w + pad and b.x * k - ox gt 0.0 - pad and a.y * k - oy lt h + pad and b.y * k - oy gt 0.0 - pad
 
 --- a circle `metres` across its radius about a place, in a style
@@ -787,3 +883,94 @@ test what_has_no_place_leaves_the_rest_of_a_layer_as_it_is[]
     len[yard.pieces[0].ring_at] eq 1
     len[yard.pieces[0].triangles] eq 3
     len[read_geojson['none', '{"type": "FeatureCollection"}', style[]]] eq 0
+
+test a_feature_shows_while_any_of_what_is_drawn_of_it_does[]
+    --- (a circle of 25 km at zoom 11 reaches 526 pixels from its middle, and
+    --- its middle stands 430 west of the view)
+    ring = circle_of['rings', 'ring', 51.5, -0.12, 25000.0, style[]]
+    k = geo.world[11.0] / 256.0
+    v = geo.seen[51.5, 0.45, 11.0, 800.0, 600.0]
+    shows[ring, k, v.ox, v.oy, 800.0, 600.0]
+    far = geo.seen[51.5, 0.7, 11.0, 800.0, 600.0]
+    not shows[ring, k, far.ox, far.oy, 800.0, 600.0]
+    --- (a point's circle 80 pixels about it, 70 above the view)
+    p = geo.unproject[v.ox + 400.0, v.oy - 70.0, 11.0]
+    spot = marker_of['spots', 'spot', p.lat, p.lng, circles[style[], 80.0]]
+    shows[spot, k, v.ox, v.oy, 800.0, 600.0]
+    not shows[marker_of['spots', 'pin', p.lat, p.lng, style[]], k, v.ox, v.oy, 800.0, 600.0]
+
+fn _paper[]
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+
+--- the points of what was drawn on a canvas that stand inside its clip,
+--- each as words, rounded to a millionth of a pixel
+fn _points_inside[c]
+    box = lory.clipped[c]
+    each = lory.floats[]
+    out = slice[[''], 0, 0]
+    i = 0
+    while i lt len[c.verts]
+        x = c.verts[i]
+        y = c.verts[i + 1]
+        if x gt box[0] and x lt box[2] and y gt box[1] and y lt box[3]
+            out = push[out, '`fmt[x, decimals = 6]` `fmt[y, decimals = 6]`']
+        i = i + each
+    out
+
+test dashes_are_drawn_where_they_show_and_only_there[]
+    xs = [-3000.0, 100.0, 450.0, 460.0, 5000.0]
+    ys = [-900.0, 40.0, 700.0, 300.0, 310.0]
+    c = lory.clip[_paper[], 50.0, 60.0, 700.0, 500.0]
+    seen = _dashed_path[c, xs, ys, 3.0, lory.black[], 8.0, 6.0]
+    whole = lory.dashed_path[c, xs, ys, 3.0, lory.black[], 8.0, 6.0]
+    len[_points_inside[seen]] gt 400
+    join[_points_inside[seen], ', '] eq join[_points_inside[whole], ', ']
+    len[seen.verts] lt len[whole.verts] / 3
+    --- (the road from Paris to Marseille by Lyon at street level: 1.4 million
+    --- vertices, were it dashed from end to end)
+    road = read_geojson['roads', '{"type": "LineString", "coordinates": [[2.3522, 48.8566], [4.8357, 45.7640], [5.3698, 43.2965]]}', dashes[style[], 8.0, 6.0]][0]
+    v = geo.seen[48.8566, 2.3522, 19.0, 900.0, 700.0]
+    c = lory.clip[_paper[], 0.0, 0.0, 900.0, 700.0]
+    c = draw_feature[c, road, geo.world[19.0] / 256.0, 19.0, v.ox, v.oy, 0.0, 0.0, 1.0, false, false]
+    drawn = len[c.verts] / lory.floats[]
+    drawn gt 60
+    drawn lt 600
+
+--- a feature drawn at a zoom about a place on a page 900 by 700
+fn _drawn_about[f, lat, lng, zoom]
+    v = geo.seen[lat, lng, zoom, 900.0, 700.0]
+    c = lory.clip[_paper[], 0.0, 0.0, 900.0, 700.0]
+    draw_feature[c, f, geo.world[zoom] / 256.0, zoom, v.ox, v.oy, 0.0, 0.0, 1.0, false, false]
+
+test an_outline_of_many_points_is_drawn_with_those_that_show[]
+    turns = for i in range[1200]
+        a = 2.0 * pi * i / 1200.0
+        r = 40.0 + 3.0 * sin[a * 37.0]
+        '[`r * cos[a]`, `r * sin[a]`]'
+    listed = join[turns, ', ']
+    island = read_geojson['islands', '{"type": "Polygon", "coordinates": [[`listed`, `turns[0]`]]}', unfilled[style[]]][0]
+    --- (a line and the join after it are six numbered corners each)
+    each = 12 * lory.floats[]
+    whole = _drawn_about[island, 0.0, 0.0, 3.0]
+    len[whole.verts] / each eq 1200
+    far = _drawn_about[island, 0.0, 0.0, 0.0]
+    len[far.verts] / each gt 100
+    len[far.verts] / each lt 600
+    edge = island.pieces[0]
+    near = _drawn_about[island, edge.lats[0], edge.lngs[0], 11.0]
+    len[near.verts] / each gte 1
+    len[near.verts] / each lt 10
+    --- (one that is all within a pixel is a dot)
+    speck = _drawn_about[island, 0.0, 0.0, -8.0]
+    len[speck.verts] eq 6 * lory.floats[]
+
+test a_large_circle_is_round_to_a_quarter_of_a_pixel[]
+    for r in [10.0, 640.0, 6400.0, 20000.0]
+        r * (1.0 - cos[pi / _corners[r]]) lt 0.2501
+    _corners[10.0] eq 48
+    _corners[inf] eq 720
+    --- (100 pixels from its middle to its edge, and 400, on the equator)
+    metres = geo.metres_per_pixel[0.0, 10.0]
+    small = _drawn_about[circle_of['rings', 'small', 0.0, 0.0, 100.0 * metres, style[]], 0.0, 0.0, 10.0]
+    large = _drawn_about[circle_of['rings', 'large', 0.0, 0.0, 400.0 * metres, style[]], 0.0, 0.0, 10.0]
+    len[large.verts] gt len[small.verts]
