@@ -1578,6 +1578,75 @@ fn value_fault[holds, v]
         return 'true or false'
     return ''
 
+--- what an input of the page holds: `text`, `whole` (a whole number) or
+--- `yes-no`, as its component's manifest says; one a dialog asks, what it
+--- asks; '' where the page has no such input
+fn held_kind[pg, flows, kit_parts, id]
+    el = element_of[pg, id]
+    if el.id eq ''
+        return asked_kind[flows, id]
+    if not is_input[kit_parts, el.type]
+        return ''
+    holds = part_drawing[kit_parts, el.type].holds
+    if holds eq ''
+        return 'text'
+    return holds
+
+fn kind_words[holds]
+    if holds eq 'whole'
+        return 'a whole number'
+    if holds eq 'number' or holds eq 'money'
+        return 'a number'
+    if holds eq 'yes-no'
+        return 'yes or no'
+    return 'text'
+
+--- what is wrong with the kinds of the values of a flow: what an input
+--- starts as, is set to or is said to hold (`while:`) is of the kind it
+--- holds, and a question holds a column to an input that can hold its
+--- values (words can say any; a number or a yes or no only its own kind)
+fn kind_faults[fl, pg, flows, sources, kit_parts]
+    found = no_texts[]
+    for t in fl.takes
+        if t.what eq 'element' and t.fallback ne ''
+            why = value_fault[held_kind[pg, flows, kit_parts, t.id], t.fallback]
+            if why ne ''
+                found = push[found, 'flow `fl.id` takes `t.id` with the default "`t.fallback`", which is not `why`']
+    for a in fl.asks
+        cols = asked_columns[a, flows, sources]
+        for c in a.conds
+            holds = holds_in[cols, c.column]
+            by = held_kind[pg, flows, kit_parts, c.source]
+            of_numbers = by eq 'whole' and not is_number_kind[holds]
+            of_yes_no = by eq 'yes-no' and holds ne 'yes-no'
+            if holds ne '' and (of_numbers or of_yes_no)
+                found = push[found, 'flow `fl.id`, question `a.id`: `c.column` holds `kind_words[holds]`, and is held to `c.source`, which holds `kind_words[by]`']
+    for st in fl.steps
+        if st.verb eq 'set' and len[st.puts] gt 0
+            p = st.puts[0]
+            holds = held_kind[pg, flows, kit_parts, st.target]
+            by = held_kind[pg, flows, kit_parts, p.input]
+            why = value_fault[holds, p.value]
+            if p.input eq '' and p.value ne '' and why ne ''
+                found = push[found, 'flow `fl.id`, action `st.id` sets `st.target` to "`p.value`", which is not `why`']
+            --- (words can say any kind's value; a number and a yes or no
+            --- take their own)
+            if p.input ne '' and by ne '' and holds ne '' and holds ne 'text' and by ne holds
+                found = push[found, 'flow `fl.id`, action `st.id` sets `st.target`, which holds `kind_words[holds]`, from `p.input`, which holds `kind_words[by]`']
+    for s in fl.shows
+        why = value_fault[held_kind[pg, flows, kit_parts, s.while_of], s.while_is]
+        if s.while_how eq 'holds' and s.while_is ne '' and why ne ''
+            found = push[found, 'flow `fl.id`: `s.element` is shown while `s.while_of` holds "`s.while_is`", which is not `why`']
+    return found
+
+--- the columns a question keeps its rows by: its table's, or those of the
+--- output it asks over
+fn asked_columns[a, flows, sources]
+    m = mix_named[flows, a.id]
+    if combined[a] and is_over[m] and len[m.sides] eq 1
+        return output_source[flows, sources, m.sides[0], 1].columns
+    return source_named[sources, a.source].columns
+
 --- what is wrong with an action of a flow: what it is, the press it runs
 --- on, what it is handed, the table it writes and the row it names, the
 --- question it asks first, the questions it asks again
@@ -3556,12 +3625,7 @@ fn over_function_lines[m, a, src, kept]
     lines = push[lines, '    if len[f] eq 0']
     lines = push[lines, '        return `empty`']
     for c in a.conds
-        p = 'p_`named[c.source, kept]`'
-        if c.unless_empty
-            lines = push[lines, '    if `p` ne \'\'']
-            lines = push[lines, '        f = f[f.`c.column` eq `p`]']
-        else
-            lines = push[lines, '    f = f[f.`c.column` eq `p`]']
+        lines = concat[lines, cond_lines[c, holds_in[src.columns, c.column], kept]]
     if len[a.conds] gt 0 and m.keep ne 'all'
         lines = push[lines, '    if len[f] eq 0']
         lines = push[lines, '        return `empty`']
@@ -4370,8 +4434,14 @@ fn faults_with[pg, flows, sources, inputs, kit_parts, every]
     seen = concat[flows, givers_of[flows, every]]
     found = concat[found, group_while_faults[pg, flows, seen]]
     found = concat[found, group_across_faults[pg, seen]]
+    for g in pg.groups
+        s = group_show[g]
+        why = value_fault[held_kind[pg, flows, kit_parts, s.while_of], s.while_is]
+        if s.while_how eq 'holds' and s.while_is ne '' and why ne ''
+            found = push[found, 'the group `g.id` of the page `pg.id` is drawn while `s.while_of` holds "`s.while_is`", which is not `why`']
     for fl in flows
         found = concat[found, format_faults[fl, pg]]
+        found = concat[found, kind_faults[fl, pg, flows, sources, kit_parts]]
         if len[fl.own_rows] gt 0
             found = push[found, 'flow `fl.id` says writes: on the page `pg.id`, which Build writes: its actions (does) say what it writes']
         for t in fl.takes
@@ -5161,6 +5231,38 @@ fn show_of[flows, id]
                 return s
     return Show['', '', '', '', no_shown_cols[], '', '', no_chart_conf[], '', '', '', no_tile_conf[], '', '', '', '', no_cell_conf[]]
 
+--- the lines that keep the rows a condition says: those whose column is
+--- what an input holds (`p_<input>`), every row while it is empty where the
+--- condition says so (unless-empty). The input may hold words where the
+--- column holds numbers (a select of a table's keys, a field typed in):
+--- they are read as one, and words that say none keep no row; a yes or no
+--- is kept as the words true and false
+fn cond_lines[c, holds, kept]
+    bt = '\`'
+    p = 'p_`named[c.source, kept]`'
+    said = '\'`bt``p``bt`\''
+    pad = ''
+    lines = no_texts[]
+    if c.unless_empty
+        pad = '    '
+        if is_number_kind[holds] or holds eq 'yes-no'
+            lines = push[lines, '    if `said` ne \'\'']
+        else
+            lines = push[lines, '    if `p` ne \'\'']
+    if is_number_kind[holds]
+        reads = 'float'
+        if holds eq 'whole'
+            reads = 'int'
+        lines = push[lines, '    `pad`n_`c.column` = `reads`[`said`]']
+        lines = push[lines, '    `pad`if n_`c.column`.ok']
+        lines = push[lines, '    `pad`    f = f[f.`c.column` eq n_`c.column`]']
+        lines = push[lines, '    `pad`else']
+        lines = push[lines, '    `pad`    f = head[f, 0]']
+        return lines
+    if holds eq 'yes-no'
+        p = said
+    return push[lines, '    `pad`f = f[f.`c.column` eq `p`]']
+
 --- a question as the function that asks it: the table read at `place` (an
 --- expression for its folder), then its conditions, order, limit, columns
 --- (`kept_by`: the table is one a notebook keeps, there or not yet: it
@@ -5195,12 +5297,7 @@ fn asked_lines[a, kept, place, live, also, kept_by, src]
     if live
         lines = push[lines, '    f = table_rows.live[f]']
     for c in a.conds
-        p = 'p_`named[c.source, kept]`'
-        if c.unless_empty
-            lines = push[lines, '    if `p` ne \'\'']
-            lines = push[lines, '        f = f[f.`c.column` eq `p`]']
-        else
-            lines = push[lines, '    f = f[f.`c.column` eq `p`]']
+        lines = concat[lines, cond_lines[c, holds_of[src, c.column], kept]]
     for o in a.orders
         if o.newest
             lines = push[lines, '    f = sort[f, `lit[o.column]`, desc = true]']
@@ -6042,6 +6139,9 @@ fn step_lines[st, fl, pg, flows, sources, kept, kit_parts, shared_ids]
         v = ''
         if p.input ne ''
             v = named[p.input, kept]
+            --- (words given a number or a yes or no: what it says)
+            if held_kind[pg, flows, kit_parts, p.input] in ['whole', 'yes-no'] and held_kind[pg, flows, kit_parts, st.target] in ['text', '']
+                v = '\'`bt``v``bt`\''
         else
             holds = part_drawing[kit_parts, target.type].holds
             v = lit[p.value]
@@ -6672,7 +6772,7 @@ fn granted_group_lines[g, pg, flows, kept, kit_parts, pages, gr]
         --- drawn: a headset draws the page's tree, which the web's view is)
         --- (a button that stands in a table's rows is drawn by that table)
         if el.group eq g.id and not headset_only[el] and el.id not in tiled_parts and look_value[el, 'stands'] ne 'in-rows'
-            s = show_of[flows, el.id]
+            s = kinded_show[show_of[flows, el.id], pg, flows, kit_parts]
             whose = press_flow[flows, el.id]
             refused = whose ne '' and refused_here[gr, whose, pg.id]
             if refused
@@ -6918,7 +7018,7 @@ fn granted_group_lines[g, pg, flows, kept, kit_parts, pages, gr]
             held = own
         else
             held = '`own` and (`held`)'
-        after = concat[after, group_while_lines[g, kept]]
+        after = concat[after, group_while_lines[g, kinded_show[group_show[g], pg, flows, kit_parts], kept]]
     if held ne ''
         lines = push[lines, '    if not (`held`)']
         lines = push[lines, '        return `hidden_part[]`']
@@ -6993,7 +7093,7 @@ fn top_lines[pg, flows, kept, kit_parts, pages]
                 one = asking_line[el, kept, kit_parts, ask_of[flows, el.id], shut_of[flows, el.id, kept], words_code[el, show_of[flows, el.id], flows, kept]]
             --- (a press of the top bar shown only while something holds, as
             --- one in a group is)
-            s = show_of[flows, el.id]
+            s = kinded_show[show_of[flows, el.id], pg, flows, kit_parts]
             run = push[run, while_line[el, s, one, no_texts[], kept]]
             handed = concat[handed, while_lines[el, s, one, no_texts[], kept]]
     if len[run] eq 0
@@ -7013,9 +7113,24 @@ fn while_line[el, s, line, handed, kept]
         return line
     return '_`named[el.id, kept]`_while[`commas[handed]`]'
 
+--- a show whose `while:` names an input that holds a whole number or a yes
+--- or no, its kind said with it (`holds-whole`, `holds-yes-no`), so the
+--- value is written as one; any other as it is
+fn kinded_show[s, pg, flows, kit_parts]
+    out = s
+    holds = held_kind[pg, flows, kit_parts, s.while_of]
+    if s.while_how eq 'holds' and (holds eq 'whole' or holds eq 'yes-no')
+        out.while_how = 'holds-`holds`'
+    return out
+
 --- whether an element is shown now: what its `while:` says, as Crow
 fn while_test[s, kept]
     n = named[s.while_of, kept]
+    if s.while_how eq 'holds-whole'
+        return '`n` eq `whole_of[s.while_is]`'
+    if s.while_how eq 'holds-yes-no'
+        flag = jbool[s.while_is eq 'true']
+        return '`n` eq `flag`'
     if s.while_how eq 'picked'
         return '`n`_picked ne \'\''
     if s.while_how eq 'unpicked'
@@ -7036,7 +7151,7 @@ fn while_words[s]
         return 'while no row of `s.while_of` is picked'
     if s.while_how eq 'rows'
         return 'while `s.while_of` has rows'
-    if s.while_how eq 'holds'
+    if starts[s.while_how, 'holds']
         return 'while `s.while_of` holds `s.while_is`'
     if s.while_how eq 'told'
         return 'while the page tells what was done'
@@ -7068,8 +7183,7 @@ fn while_lines[el, s, line, handed, kept]
 
 --- the derive that says whether a group is drawn, its `while:` (none
 --- where it says none)
-fn group_while_lines[g, kept]
-    s = group_show[g]
+fn group_while_lines[g, s, kept]
     if s.while_how eq ''
         return no_texts[]
     lines = ['', '--- the group `g.id`: drawn `while_words[s]`']
@@ -14971,3 +15085,83 @@ test a_control_whose_label_is_its_id_keeps_its_id_beside_the_words_it_is_given[]
     --- a group's does)
     assert['button[bar_go_words, click = bar_go_pressed, id = \'bar-go\']' in code, code]
     assert['button[top_go_words, click = top_go_pressed, id = \'top-go\']' in code, code]
+
+--- a page of an input of each kind, a press, a text and a table, and the
+--- table its flow asks (`takes` how it takes the inputs, `where` its
+--- question's conditions, `does` its actions, `shows` what it shows beside
+--- the table)
+fn kd_page[]
+    els = [el_of['k-word', 'textfield', 'Word', 'kg'], el_of['k-many', 'number', 'Many', 'kg'], el_of['k-on', 'toggle', 'On', 'kg'], el_of['k-go', 'button', 'Go', 'kg'], el_of['k-hint', 'text', 'Hint', 'kg'], el_of['k-list', 'table', 'Things', 'kg']]
+    return Page['k', 'K', '/k', [Group['kg', 'Kinds', '', '', no_texts[], no_texts[], no_texts[], no_texts[]]], els, false, '']
+
+fn kd_sources[]
+    cols = [Column['id', 'whole', false], Column['name', 'text', false], Column['count', 'whole', false], Column['price', 'money', false], Column['live', 'yes-no', false]]
+    return [Source['things', ['id'], cols, true, 'samples/things.yaml']]
+
+fn kd_takes[]
+    return '    - { element: k-word }\n    - { element: k-many }\n    - { element: k-on }\n'
+
+fn kd_flow[takes, where, does, shows]
+    return act_flow['flow:\n  id: kinds\n  page: k\n  takes:\n`takes`    - { press: k-go }\n  asks:\n    - { id: all, query: { table: things, rows: latest, where: [`where`], columns: [name, count] } }\n  does:\n`does`  gives:\n    - { id: all, shape: rows, reach: flow }\n    - { id: found, shape: row, reach: page, columns: [name] }\n  shows:\n    - { element: k-list, reads: all, columns: [{ column: name }] }\n`shows`']
+
+fn kd_does[]
+    return '    - { id: go, trigger: { press: k-go }, custom: kinds.go, as: function, with: [k-word], gives: found }\n'
+
+fn kd_said[takes, where, does, shows]
+    fl = kd_flow[takes, where, does, shows]
+    return faults_with[kd_page[], [fl], kd_sources[], json['{}'], test_kit[], [fl]]
+
+fn kd_code[takes, where, does, shows]
+    fl = kd_flow[takes, where, does, shows]
+    found = kd_said[takes, where, does, shows]
+    assert[len[found] eq 0, faults_said[found]]
+    return page_code[kd_page[], [fl], kd_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [kd_page[]]]
+
+test an_input_starts_as_is_set_to_and_holds_a_value_of_its_own_kind[]
+    starts_right = '    - { element: k-word, default: lots }\n    - { element: k-many, default: -7 }\n    - { element: k-on, default: true }\n'
+    assert[len[kd_said[starts_right, '', kd_does[], '']] eq 0, faults_said[kd_said[starts_right, '', kd_does[], '']]]
+    starts_wrong = kd_said['    - { element: k-word }\n    - { element: k-many, default: "0\\nlog[1]" }\n    - { element: k-on, default: yes }\n', '', kd_does[], '']
+    assert[any_says[starts_wrong, 'flow kinds takes k-on with the default "yes", which is not true or false'], faults_said[starts_wrong]]
+    assert[any_says[starts_wrong, 'log[1]", which is not a whole number'], faults_said[starts_wrong]]
+    --- (what an action sets one to, or from)
+    set_wrong = kd_said[kd_takes[], '', '    - { id: put, trigger: { press: k-go }, set: k-many, value: lots }\n', '']
+    assert[any_says[set_wrong, 'flow kinds, action put sets k-many to "lots", which is not a whole number'], faults_said[set_wrong]]
+    set_from = kd_said[kd_takes[], '', '    - { id: put, trigger: { press: k-go }, set: k-on, is: k-word }\n', '']
+    assert[any_says[set_from, 'flow kinds, action put sets k-on, which holds yes or no, from k-word, which holds text'], faults_said[set_from]]
+    assert['    k_word = \'\`k_many\`\'' in kd_code[kd_takes[], '', '    - { id: put, trigger: { press: k-go }, set: k-word, is: k-many }\n', ''], 'words are given what a number says']
+    assert['    k_many = 0' in kd_code[kd_takes[], '', '    - { id: put, trigger: { press: k-go }, set: k-many, value: \'\' }\n', ''], 'a number set to nothing is 0']
+    --- (what a part is shown while one holds)
+    held_wrong = kd_said[kd_takes[], '', kd_does[], '    - { element: k-hint, while: { holds: k-many, is: lots } }\n']
+    assert[any_says[held_wrong, 'flow kinds: k-hint is shown while k-many holds "lots", which is not a whole number'], faults_said[held_wrong]]
+    by_many = kd_code[kd_takes[], '', kd_does[], '    - { element: k-hint, while: { holds: k-many, is: 5 } }\n']
+    assert['--- k-hint: shown while k-many holds 5\nderive k_hint_showing\n    return k_many eq 5\n' in by_many, by_many]
+    by_on = kd_code[kd_takes[], '', kd_does[], '    - { element: k-hint, while: { holds: k-on, is: true } }\n']
+    assert['derive k_hint_showing\n    return k_on eq true\n' in by_on, by_on]
+    by_word = kd_code[kd_takes[], '', kd_does[], '    - { element: k-hint, while: { holds: k-word, is: 5 } }\n']
+    assert['derive k_hint_showing\n    return k_word eq \'5\'\n' in by_word, by_word]
+    --- (a group drawn while one holds)
+    pg = kd_page[]
+    pg.groups = push[pg.groups, Group['kh', 'More', '', '', no_texts[], no_texts[], ['holds', 'k-on', 'true'], no_texts[]]]
+    pg.elements[4].group = 'kh'
+    fl = kd_flow[kd_takes[], '', kd_does[], '']
+    good = faults_with[pg, [fl], kd_sources[], json['{}'], test_kit[], [fl]]
+    assert[len[good] eq 0, faults_said[good]]
+    code = page_code[pg, [fl], kd_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg]]
+    assert['derive kh_showing\n    return k_on eq true\n' in code, code]
+    pg.groups[1].shown = ['holds', 'k-on', 'open']
+    odd = faults_with[pg, [fl], kd_sources[], json['{}'], test_kit[], [fl]]
+    assert[any_says[odd, 'the group kh of the page k is drawn while k-on holds "open", which is not true or false'], faults_said[odd]]
+
+test a_question_holds_a_column_to_an_input_of_another_kind_as_its_own[]
+    --- (words held to a column of numbers are read as one, a yes or no as
+    --- the words it is kept as; a column of words is held as it was)
+    by_word = kd_code[kd_takes[], '{ column: count, is: k-word, unless-empty: true }, { column: price, is: k-word }', kd_does[], '']
+    assert['    if \'\`p_k_word\`\' ne \'\'\n        n_count = int[\'\`p_k_word\`\']\n        if n_count.ok\n            f = f[f.count eq n_count]\n        else\n            f = head[f, 0]\n    n_price = float[\'\`p_k_word\`\']\n    if n_price.ok\n        f = f[f.price eq n_price]\n    else\n        f = head[f, 0]\n' in by_word, by_word]
+    by_on = kd_code[kd_takes[], '{ column: live, is: k-on, unless-empty: true }, { column: name, is: k-word, unless-empty: true }', kd_does[], '']
+    assert['    if \'\`p_k_on\`\' ne \'\'\n        f = f[f.live eq \'\`p_k_on\`\']\n    if p_k_word ne \'\'\n        f = f[f.name eq p_k_word]\n' in by_on, by_on]
+    --- (what no value of the input could be is said)
+    odd = kd_said[kd_takes[], '{ column: name, is: k-many }, { column: count, is: k-on }, { column: live, is: k-many }', kd_does[], '']
+    assert[any_says[odd, 'flow kinds, question all: name holds text, and is held to k-many, which holds a whole number'], faults_said[odd]]
+    assert[any_says[odd, 'flow kinds, question all: count holds a whole number, and is held to k-on, which holds yes or no'], faults_said[odd]]
+    assert[any_says[odd, 'flow kinds, question all: live holds yes or no, and is held to k-many, which holds a whole number'], faults_said[odd]]
+
