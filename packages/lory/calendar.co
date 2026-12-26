@@ -1636,9 +1636,9 @@ fn whole_days[id, title, first, last]
 fn _no_entries[]
     slice[[Entry['', '', moment[0], moment[0], false, '']], 0, 0]
 
---- an entry laid in a day's hours: the minutes of the day where it begins
---- and ends there (clipped to the day), its column among the entries it
---- overlaps, and how many columns those take
+--- an entry laid in a day's hours: the minutes of the day its clock shows
+--- where it begins and ends there (clipped to the day), its column among
+--- the entries it overlaps, and how many columns those take
 struct Laid [entry, top, bottom, column, columns]
 
 fn _no_laid[]
@@ -1651,17 +1651,36 @@ fn _no_laid[]
 --- number of columns. An entry ending as another begins does not overlap
 --- it.
 fn side_by_side[entries, d, zone]
+    _laid_hours[entries, d, zone, 0.0, 1440.0, 0.0]
+
+--- the minutes a zone's clock shows at a moment since the midnight of the
+--- day `d` (below 0 before it, from 1440 after it): where the moment is
+--- on a day's rows of hours. On a day the clocks turn they are not the
+--- minutes gone by since its midnight.
+fn _clock_minutes[t, d, zone]
+    there = in_zone[t, zone]
+    days_between[day_of[there], d] * 1440.0 + seconds_into[there] / 60.0
+
+--- the same between two times of the day (`low` to `high`, in minutes),
+--- each entry as tall as it is drawn: `least` minutes at the least, so
+--- short ones that would be drawn over one another stand side by side,
+--- and one that begins too near the end for that is moved up to fit
+fn _laid_hours[entries, d, zone, low, high, least]
     begins = day_start[d, zone]
-    most = hours_in_day[d, zone] * 60.0
+    over = day_start[add_days[d, 1], zone]
     parts = _no_laid[]
     for e in entries
-        if not e.whole
-            top = (e.start - begins) / 60.0
-            bottom = (e.end - begins) / 60.0
-            if bottom gt top and top lt most and bottom gt 0.0
-                parts = push[parts, Laid[e, max[0.0, top], min[most, bottom], 0, 0]]
-            else if bottom eq top and top gte 0.0 and top lt most
-                parts = push[parts, Laid[e, top, top, 0, 0]]
+        if not e.whole and e.start lt over and (e.end gt begins or e.start gte begins)
+            top = _clock_minutes[e.start, d, zone]
+            --- (none ends before it begins, by its own times or, over an
+            --- hour the clock shows twice, by the clock's)
+            bottom = top
+            if e.end gt e.start
+                bottom = max[top, _clock_minutes[e.end, d, zone]]
+            if top lt high and (bottom gt low or top gte low)
+                bottom = min[high, max[bottom, max[low, top] + least]]
+                top = max[low, min[top, bottom - least]]
+                parts = push[parts, Laid[e, top, bottom, 0, 0]]
     parts = _in_order[parts]
     out = _no_laid[]
     ends_at = []
@@ -1982,17 +2001,16 @@ fn _week_board[sch, days]
     to_min = sch.last_hour * 60.0
     k = 0
     while k lt n
-        for p in side_by_side[sch.entries, days[k], sch.zone]
-            top = max[p.top, from_min]
-            bottom = min[max[p.bottom, p.top + 20.0], to_min]
-            if bottom gt top
-                part_w = col_w / p.columns
-                x = gx + k * col_w + p.column * part_w + 1.0
-                y = gy + (top - from_min) / 60.0 * sch.hour_tall + 1.0
-                tall = (bottom - top) / 60.0 * sch.hour_tall - 2.0
-                at = in_zone[p.entry.start, sch.zone]
-                till = in_zone[p.entry.end, sch.zone]
-                blocks = push[blocks, Block[x, y, part_w - 2.0, tall, p.entry.title, '`_clock_words[at, sch.loc]` – `_clock_words[till, sch.loc]`', p.entry.tone, 'open', p.entry.id]]
+        --- (an entry is drawn twenty minutes tall at the least, to hold a
+        --- line of words and be pressed)
+        for p in _laid_hours[sch.entries, days[k], sch.zone, from_min, to_min, 20.0]
+            part_w = col_w / p.columns
+            x = gx + k * col_w + p.column * part_w + 1.0
+            y = gy + (p.top - from_min) / 60.0 * sch.hour_tall + 1.0
+            tall = (p.bottom - p.top) / 60.0 * sch.hour_tall - 2.0
+            at = in_zone[p.entry.start, sch.zone]
+            till = in_zone[p.entry.end, sch.zone]
+            blocks = push[blocks, Block[x, y, part_w - 2.0, tall, p.entry.title, '`_clock_words[at, sch.loc]` – `_clock_words[till, sch.loc]`', p.entry.tone, 'open', p.entry.id]]
         k = k + 1
     Board[blocks, labels, small, marks, strokes, days, sch.zone, gx, gy, col_w, sch.hour_tall, sch.first_hour, sch.last_hour, false, wide, schedule_tall[sch]]
 
@@ -2312,6 +2330,55 @@ test a_week_of_the_scheduler_is_drawn_and_an_entry_pressed_is_opened[]
     _told[pressed, 'week'] eq ['open b']
     len[schedule_days[sch]] eq 7
     schedule_turned[sch, 1].shown eq day[2024, 3, 11]
+
+--- a day's scheduler in New York holding a meeting at each of these times
+--- (its hour and minute, and how many minutes it lasts), and where each
+--- stands: its top, its left and its height
+fn _hours_of[d, times]
+    es = _no_entries[]
+    i = 0
+    for m in times
+        begins = at_clock[d, m[0] * 3600 + m[1] * 60, 'America/New_York']
+        es = push[es, entry['m`i`', 'Meeting', begins, begins + m[2] * 60]]
+        i = i + 1
+    sch = schedule['hours', 'day', d, es]
+    sch.zone = 'America/New_York'
+    out = []
+    for e in es
+        b = entry_spot[sch, e.id]
+        out = push[out, [b[1], b[0], b[3]]]
+    out
+
+test entries_stand_at_the_hours_their_clock_shows_on_a_day_the_clocks_turn[]
+    --- (nine in the morning and a quarter past eleven at night, on a day of
+    --- 24 hours, one of 23 and one of 25: at the same rows)
+    times = [[9, 0, 60], [23, 15, 30]]
+    plain = _hours_of[day[2024, 3, 5], times]
+    plain[1][0] - plain[0][0] eq 14.25 * 40.0
+    _hours_of[day[2024, 3, 10], times] eq plain
+    _hours_of[day[2024, 11, 3], times] eq plain
+    --- (from 1:30 to 1:15 on the clock, the hour come round again: shown)
+    d = day[2024, 11, 3]
+    half_past = at_clock[d, 5400, 'America/New_York']
+    late = side_by_side[[entry['night', 'Shift', half_past, half_past + 45 * 60]], d, 'America/New_York']
+    late[0].top eq 90.0 and late[0].bottom eq 90.0
+
+test short_entries_are_drawn_beside_one_another_not_over_one_another[]
+    d = day[2024, 3, 5]
+    two = _hours_of[d, [[9, 0, 5], [9, 6, 5]]]
+    --- (each drawn twenty minutes tall, the second in a column of its own)
+    two[0][2] gt 10.0 and two[1][2] gt 10.0
+    two[1][1] gt two[0][1] + 100.0
+    --- (one at the day's last minutes is moved up to be as tall, one
+    --- twenty minutes after another stands under it)
+    last = _hours_of[d, [[23, 58, 1], [9, 0, 5], [9, 20, 5]]]
+    last[0][2] gt 10.0
+    last[1][1] eq last[2][1]
+    --- (and in the hours shown: from eight, one that ended before it is not
+    --- drawn)
+    sch = schedule['from_eight', 'day', d, [entry['early', 'Early', d + 7 * 3600 + 3000, d + 7 * 3600 + 3300]]]
+    sch.first_hour = 8
+    entry_spot[sch, 'early'] eq [-1.0, -1.0, 0.0, 0.0]
 
 test a_calendar_in_a_headset_is_drawn_and_pressed_as_on_a_page[]
     gui.unfocus[]
