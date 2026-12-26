@@ -108,6 +108,54 @@ fn _closings_done[]
     held.ids = slice[[''], 0, 0]
     remember['lory.overlays.closing', held]
 
+--- ---- the room an overlay has ----
+
+--- how tall what each dialog holds stood the last time it was drawn: its
+--- own height, however much of it showed
+struct Heights [by]
+
+fn _heights[]
+    recall['lory.overlays.heights', Heights[map['' = 0.0]]]
+
+--- the height of a dialog that is gone let go
+fn _height_let_go[id]
+    held = _heights[]
+    if id in held.by
+        held.by = del[del[held.by, id], '`id` top']
+        remember['lory.overlays.heights', held]
+    0.0
+
+--- what a dialog holds within `room` CSS pixels down: as it is where it
+--- stands in them, scrolled ('`id`:body') where it is taller (its height
+--- is measured as it is drawn, a frame behind a change of it)
+fn _within[id, body, room]
+    probed = gui.overlay[gui.overlay[body, _height_probe[id, 0.0], anchor = 'top'], _height_probe[id, 1.0], anchor = 'bottom']
+    held = _heights[]
+    if id in held.by
+        if held.by[id] gt room + 0.5
+            return gui.scroll['`id`:body', max[1.0, room], [probed]]
+    probed
+
+fn _height_probe[id, corner]
+    gui.drawn['', corner, 0.0, 0.0, _height_probed, words = id]
+
+--- the probes at the two ends of what a dialog holds (in the middle: a
+--- control of no width at the edge of a scrolled column is not drawn):
+--- the first keeps where it starts, the second how far below that it ends
+fn _height_probed[d]
+    held = _heights[]
+    if d.num lt 0.5
+        held.by['`d.words` top'] = d.y / d.s
+    else
+        held.by[d.words] = d.y / d.s - held.by['`d.words` top']
+    remember['lory.overlays.heights', held]
+    d
+
+--- a title in lines `room` CSS pixels long, clear of the close button
+--- after it
+fn _titled[c, title, room]
+    gui.heading[join[menus._broken[c, title, gui._type['heading'], room], '\n']]
+
 --- ---- the dimming under a modal overlay ----
 
 --- a layer over the whole page, drawn before the overlay that follows
@@ -115,12 +163,11 @@ fn _closings_done[]
 --- dimmer's (1 its black, 2 its white): it keeps the pointer from the
 --- page, as a modal overlay's dimming does
 fn _scrim[c, id, k, shade = 0.0]
-    s = lory.px[c]
-    tall = lory.height[c] / s
-    dim = gui.drawn['', k, 0.0, tall, _scrim_drawn, lo = shade]
+    dim = gui.drawn['', k, 0.0, menus._page[c][1], _scrim_drawn, lo = shade]
     gui.layer['`id`:scrim', [dim], place = 'top', bare = true, pad = 0.0, dismiss = false]
 
 fn _scrim_drawn[d]
+    menus._scaling_met[d]
     look = d.look
     color = lory.fade[look.scrim, d.num]
     if d.lo gt 0.5
@@ -169,17 +216,23 @@ fn _dialog_curve[]
 --- and the pointer from the page; Escape, a press on the dimming
 --- (`dismiss` false: neither) and its close button tell `dismiss`
 --- (`escape`, `outside`, `close`), and the program closes it. Closed, the
---- focus goes back to where it was
+--- focus goes back to where it was. On a page narrower than it, it is as
+--- wide as the page less 8 CSS pixels at each side; taller than the page,
+--- it keeps within it and what it holds is scrolled
 fn dialog[c, id, title, kids, open, words = '', wide = 440.0, dismiss = true]
     seen = motion.presence[c, 'lory.overlays/`id`', open, dialog_time[], dialog_time[], _dialog_curve[]]
     if not seen.present
+        _height_let_go[id]
         return gui.space[0.0]
-    parts = [gui.heading[title]]
+    page = menus._page[c]
+    wide = min[wide, page[0] - 16.0]
+    parts = [_titled[c, title, wide - 48.0 - 33.0]]
     if words ne ''
         parts = push[parts, gui.text[words, tone = 'muted']]
     for n in kids
         parts = push[parts, n]
-    body = gui.overlay[gui.column[parts, gap = 12.0], _closer[id, ''], anchor = 'top_right']
+    held = _within[id, gui.column[parts, gap = 12.0], page[1] - 16.0 - 48.0]
+    body = gui.overlay[held, _closer[id, ''], anchor = 'top_right']
     box = gui.layer[id, [_come[body, seen.value, 0.96, open]], place = 'center', modal = open, dismiss = dismiss and open, focused = open, wide = wide, pad = 24.0]
     gui.column[[_scrim[c, id, seen.value], box], gap = 0.0]
 
@@ -188,18 +241,26 @@ fn dialog[c, id, title, kids, open, words = '', wide = 440.0, dismiss = true]
 --- danger's tone). Open, the focus is on Cancel; a press on the dimming
 --- does not close it. Cancel and Escape tell `dismiss` (`cancel`,
 --- `escape`); the act's button tells `choose` (`act`); the program closes
---- it on either
+--- it on either. It keeps within the page as a dialog does, its two
+--- buttons always in sight under its words
 fn alert_dialog[c, id, title, words, act, open, cancel = 'Cancel', danger = false, wide = 440.0]
     seen = motion.presence[c, 'lory.overlays/`id`', open, dialog_time[], dialog_time[], _dialog_curve[]]
     if not seen.present
+        _height_let_go[id]
         return gui.space[0.0]
+    page = menus._page[c]
+    wide = min[wide, page[0] - 16.0]
     tone = 'accent'
     if danger
         tone = 'danger'
     no = gui.drawn['`id`:cancel', 0.0, lory.measure[c, cancel, 14.0] + 32.0, 34.0, _cancel_drawn, words = '\t`id`\tdismiss\tcancel\t`cancel`']
     yes = _act_button[c, '`id`:act', id, 'choose', 'act', act, tone]
-    buttons = gui.row[[no, yes], gap = 10.0, justify = 'end']
-    body = gui.column[[gui.heading[title], gui.text[words, tone = 'muted'], buttons], gap = 12.0]
+    buttons = gui.row[[no, yes], gap = 10.0, justify = 'end', wrap = true]
+    under = 34.0
+    if no.wide + 10.0 + yes.wide gt wide - 48.0
+        under = 78.0
+    said = gui.column[[gui.heading[title], gui.text[words, tone = 'muted']], gap = 12.0]
+    body = gui.column[[_within[id, said, page[1] - 16.0 - 48.0 - 12.0 - under], buttons], gap = 12.0]
     box = gui.layer[id, [_come[body, seen.value, 0.96, open]], place = 'center', modal = open, dismiss = false, focused = open, wide = wide, pad = 24.0]
     gui.column[[_scrim[c, id, seen.value], box], gap = 0.0]
 
@@ -427,7 +488,8 @@ fn tip_open[]
 --- on it `delay` ms opens it (at once while another has just been open),
 --- the focus coming to it by the keys opens it at once; it closes as the
 --- pointer leaves (unless on its way to the tip: `hoverable`), a press on
---- the control, Escape, and the focus leaving
+--- the control, Escape, and the focus leaving. Words longer than the page
+--- is wide stand in lines
 fn tooltip[c, n, words, side = 'top', gap = 5.0, delay = 700.0, hoverable = true]
     tips = _tips[]
     id = n.id
@@ -451,8 +513,12 @@ fn tooltip[c, n, words, side = 'top', gap = 5.0, delay = 700.0, hoverable = true
     probed = gui.overlay[gui.overlay[n, _tip_probe[id, 0.0, delay], anchor = 'top_left'], _tip_probe[id, 1.0, delay], anchor = 'bottom_right']
     if tips.open ne id
         return gui.row[[probed], gap = 0.0]
-    wide = lory.measure[c, words, 13.0] + 20.0
-    bubble = gui.drawn['', 0.0, wide, 28.0, _bubble, words = '`id`\t`words`\t`_one[hoverable]`']
+    lines = menus._broken[c, words, 13.0, menus._page[c][0] - 16.0 - 20.0]
+    wide = 0.0
+    for one in lines
+        wide = max[wide, lory.measure[c, one, 13.0] + 20.0]
+    said = join[lines, '\n']
+    bubble = gui.drawn['', 0.0, wide, 10.0 + 18.0 * len[lines], _bubble, words = '`id`\t`said`\t`_one[hoverable]`']
     layer = gui.layer['`id`:tip', [bubble], at = id, side = side, gap = gap, dismiss = false, bare = true, pad = 0.0, fade = 100.0]
     gui.row[[probed, layer], gap = 0.0]
 
@@ -597,10 +663,15 @@ fn _bubble[d]
                     if tips.downed eq id
                         tips.downed = ''
     remember['lory.overlays.tips', tips]
+    menus._scaling_met[d]
     c = d.c
     look = d.look
     c = lory.round_rect[c, d.x, d.y, d.w, d.h, 6.0 * s, look.ink]
-    d.c = lory.text_centered[c, d.x + d.w / 2.0, d.y + d.h / 2.0, parts[1], 13.0 * s, look.page]
+    mid = d.y + 14.0 * s
+    for one in split[parts[1], '\n']
+        c = lory.text_centered[c, d.x + d.w / 2.0, mid, one, 13.0 * s, look.page]
+        mid = mid + 18.0 * s
+    d.c = c
     d
 
 --- the side of `box` nearest the point (x, y) left it by: top, bottom,
@@ -774,18 +845,20 @@ fn time_left[id, notice_id]
 --- Escape closes it and Enter does its act. Its events, each naming the
 --- notice: `act` (its act's words) and `dismiss` (`timeout`, `swipe`,
 --- `close`, `escape`, `act`); the program takes a notice away on its
---- `dismiss`
+--- `dismiss`. Each is `wide` CSS pixels, or as wide as the page less 16 at
+--- each side where the page is narrower
 fn toasts[c, id, notices, place = 'bottom_right', most = 3, swipe = 'right', threshold = 50.0, wide = 360.0]
-    _stacked[c, id, notices, place, most, swipe, threshold, wide, 'toast', 10.0]
+    _stacked[c, id, notices, place, most, swipe, threshold, min[wide, menus._page[c][0] - 32.0], 'toast', 10.0]
 
 --- snackbars, in a queue: `most` (one by
 --- default) at the foot of the page, the rest waiting; each shows its
 --- `lasts`, and the pointer on it or the focus in it holds it, its time
 --- starting again once they leave, as the window
 --- without the keyboard does; a touch swiped 50 CSS pixels up or down
---- closes it. Its events are a toast's
+--- closes it. Its events are a toast's, and it keeps 8 CSS pixels in from
+--- each side of a page narrower than it
 fn snackbars[c, id, notices, most = 1, wide = 560.0]
-    _stacked[c, id, notices, 'bottom', most, 'down', 50.0, wide, 'snack', snack_gap[]]
+    _stacked[c, id, notices, 'bottom', most, 'down', 50.0, min[wide, menus._page[c][0] - 16.0], 'snack', snack_gap[]]
 
 fn _stacked[c, id, notices, place, most, swipe, threshold, wide, style, gap]
     st = _stack_of[id]
@@ -831,15 +904,24 @@ fn _stacked[c, id, notices, place, most, swipe, threshold, wide, style, gap]
         return gui.layer['`id`:queue', [column], place = place, bare = true, pad = 8.0, dismiss = false]
     gui.layer['`id`:viewport', [column], place = place, bare = true, pad = 8.0, dismiss = false, wide = wide + 16.0]
 
---- a notice's control: as wide as its stack, as tall as its lines
+--- a notice's control: as wide as its stack, as tall as its lines (its
+--- title and its words wrap clear of its act and its close button)
 fn _notice_node[c, id, n, wide, style, swipe, threshold]
-    tall = 52.0
-    if n.words ne ''
-        tall = 70.0
     act_wide = 0.0
+    taken = 18.0
+    if style eq 'toast'
+        taken = 38.0
     if n.act ne ''
         act_wide = lory.measure[c, n.act, 13.0] + 20.0
-    gui.drawn['`id`:`n.id`', n.lasts, wide, tall, _notice_drawn, lo = act_wide, hi = threshold, words = '`id`\t`n.id`\t`n.title`\t`n.words`\t`n.act`\t`n.tone`\t`swipe`\t`style`']
+        taken = act_wide + 38.0 + 12.0
+    titles = menus._broken[c, n.title, 14.0, wide - 18.0 - taken]
+    said = menus._broken[c, n.words, 13.0, wide - 18.0 - taken]
+    tall = 52.0 + 20.0 * (len[titles] - 1)
+    if n.words ne ''
+        tall = tall + 18.0 * len[said]
+    title = join[titles, '\n']
+    words = join[said, '\n']
+    gui.drawn['`id`:`n.id`', n.lasts, wide, tall, _notice_drawn, lo = act_wide, hi = threshold, words = '`id`\t`n.id`\t`title`\t`words`\t`n.act`\t`n.tone`\t`swipe`\t`style`']
 
 --- where a notice's act stands in it, and its close button (CSS pixels
 --- from its top left)
@@ -861,6 +943,7 @@ fn swiped_past[dx, dy, way, threshold]
 --- close button, its swipe, the keys on it, and drawn (moved as far as
 --- it is swiped)
 fn _notice_drawn[d]
+    menus._scaling_met[d]
     clock = lory.time[d.c]
     if not clock.ok
         return d
@@ -1026,11 +1109,18 @@ fn _notice_painted[d, parts, shift_x, shift_y, act_box, shut_box, style]
     if tone ne ''
         c = lory.round_rect[c, x + 6.0 * s, y + 10.0 * s, 3.0 * s, d.h - 20.0 * s, 1.5 * s, stripe]
     tx = x + 18.0 * s
+    titles = split[parts[2], '\n']
+    ty = y + 14.0 * s
     if parts[3] eq ''
-        c = lory.text[c, tx, y + (d.h - lory.line_height[c, 14.0 * s]) / 2.0, parts[2], 14.0 * s, look.ink]
-    else
-        c = lory.text[c, tx, y + 14.0 * s, parts[2], 14.0 * s, look.ink]
-        c = lory.text[c, tx, y + 38.0 * s, parts[3], 13.0 * s, look.muted]
+        ty = y + (d.h - lory.line_height[c, 14.0 * s] - 20.0 * s * (len[titles] - 1)) / 2.0
+    for one in titles
+        c = lory.text[c, tx, ty, one, 14.0 * s, look.ink]
+        ty = ty + 20.0 * s
+    if parts[3] ne ''
+        ty = ty + 4.0 * s
+        for one in split[parts[3], '\n']
+            c = lory.text[c, tx, ty, one, 13.0 * s, look.muted]
+            ty = ty + 18.0 * s
     if d.lo gt 0.0
         ax = x + act_box[0] * s
         ay = y + act_box[1] * s
@@ -1055,25 +1145,24 @@ fn sheet_time[]
 --- or foot), over the page dimmed: its `title` and its controls under it
 --- (scrolled where they are more), a close button at its top right. It
 --- slides in from its side; open, it keeps the focus, Tab and the pointer
---- as a dialog does, and tells `dismiss` (`escape`, `outside`, `close`)
+--- as a dialog does, and tells `dismiss` (`escape`, `outside`, `close`).
+--- It is no more across than the page is
 fn sheet[c, id, kids, open, side = 'right', size = 320.0, title = '', dismiss = true]
     seen = motion.presence[c, 'lory.overlays/`id`', open, sheet_time[], sheet_time[], 'cubic-bezier(0.4, 0, 0.2, 1)']
     if not seen.present
         return gui.space[0.0]
-    s = lory.px[c]
-    page_w = lory.width[c] / s
-    page_h = lory.height[c] / s
-    wide = size
-    tall = page_h
+    page = menus._page[c]
+    wide = min[size, page[0]]
+    tall = page[1]
     if side eq 'top' or side eq 'bottom'
-        wide = page_w
-        tall = size
+        wide = page[0]
+        tall = min[size, page[1]]
     parts = slice[[gui.space[0.0]], 0, 0]
     if title ne ''
-        parts = push[parts, gui.heading[title]]
+        parts = push[parts, _titled[c, title, wide - 40.0 - 33.0]]
     for n in kids
         parts = push[parts, n]
-    inner = gui.scroll['`id`:body', tall - 40.0, [gui.column[parts, gap = 12.0]]]
+    inner = gui.sized[gui.scroll['`id`:body', tall - 40.0, [gui.column[parts, gap = 12.0]]], wide - 40.0]
     content = gui.column[[gui.overlay[inner, _closer[id, ''], anchor = 'top_right']], pad = 20.0]
     ground = gui.drawn['', 0.0, wide, tall, _sheet_ground, words = side]
     body = gui.overlay[ground, content, anchor = 'top_left']
@@ -1737,6 +1826,137 @@ test a_dimmer_covers_what_it_dims_and_a_banner_lays_its_acts_at_its_end[]
     first.boxes['ban:retry'][0] + first.boxes['ban:retry'][2] + 8.0 eq close[0]
     dim_depth[] eq 0.85
     dim_time[] eq 500.0
+
+--- a frame of a page `w` by `h`
+fn _page_at[t, given, w, h]
+    lory.begin[json['{"t": `t`, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+fn _form_dialog[c, fields]
+    kids = slice[[gui.space[0.0]], 0, 0]
+    k = 0
+    while k lt fields
+        kids = push[kids, gui.field['field`k`', 'x']]
+        k = k + 1
+    dialog[c, 'form', 'A title of more words than the line it is given has room for', push[kids, gui.button['save', 'Save']], true]
+
+--- whether the box is on a page `w` by `h`, whole
+fn _on_page[b, w, h]
+    b[0] gte 0.0 and b[1] gte 0.0 and b[0] + b[2] lte w + 0.001 and b[1] + b[3] lte h + 0.001
+
+--- on a phone a dialog and an alert dialog are as wide as the page less 8
+--- CSS pixels a side, and one that holds more than the page is tall is as
+--- tall as it less 8 above and under, what it holds scrolled: its close
+--- button (an alert's two buttons) always on the page, and its title clear
+--- of the close button
+test a_dialog_keeps_within_a_page_smaller_than_it[]
+    _begun[]
+    for w in [375.0, 320.0]
+        at = (1000.0 - w) * 1000.0
+        c = _page_at[at, '[]', w, 667.0]
+        gui.show[c, gui.column[[_form_dialog[c, 2]]]]
+        c = _page_at[at + 200.0, '[]', w, 667.0]
+        b = gui.show[c, gui.column[[_form_dialog[c, 2]]]].boxes
+        b['form'][0] eq 8.0
+        b['form'][2] eq w - 16.0
+        abs[b['form'][1] - (667.0 - b['form'][3]) / 2.0] lt 0.000001
+        _on_page[b['form:close'], w, 667.0]
+        not ('form:body' in b)
+        --- (its title in lines, then 12, and the first field)
+        lines = menus._broken[c, 'A title of more words than the line it is given has room for', 22.0, w - 97.0]
+        len[lines] gte 3
+        abs[b['field0'][1] - (b['form'][1] + 24.0 + len[lines] * 30.8 + 12.0)] lt 0.000001
+        c = _page_at[at + 5000.0, '[]', w, 500.0]
+        gui.show[c, gui.column[[_form_dialog[c, 14]]]]
+        c = _page_at[at + 5200.0, '[]', w, 500.0]
+        tall = gui.show[c, gui.column[[_form_dialog[c, 14]]]].boxes
+        abs[tall['form'][1] - 8.0] lt 0.000001
+        abs[tall['form'][3] - 484.0] lt 0.000001
+        _on_page[tall['form:close'], w, 500.0]
+        --- (the wheel over it brings its last control in)
+        c = _page_at[at + 5216.0, '[{"type": "wheel", "x": 100, "y": 200, "dx": 0, "dy": 3000}]', w, 500.0]
+        gui.show[c, gui.column[[_form_dialog[c, 14]]]]
+        c = _page_at[at + 5232.0, '[]', w, 500.0]
+        _on_page[gui.show[c, gui.column[[_form_dialog[c, 14]]]].boxes['save'], w, 500.0]
+        c = _page_at[at + 5248.0, '[]', w, 500.0]
+        gui.show[c, gui.column[[gui.space[10.0]]]]
+    long = 'This cannot be undone. '
+    k = 0
+    while k lt 6
+        long = '`long``long`'
+        k = k + 1
+    sure = map['' = [0.0, 0.0, 0.0, 0.0]]
+    for t in [900000.0, 900200.0]
+        c = _page_at[t, '[]', 320.0, 500.0]
+        sure = gui.show[c, gui.column[[alert_dialog[c, 'all', 'Are you sure?', long, 'Delete everything for ever', true, danger = true]]]].boxes
+    _on_page[sure['all'], 320.0, 500.0]
+    _on_page[sure['all:cancel'], 320.0, 500.0]
+    _on_page[sure['all:act'], 320.0, 500.0]
+    --- (the two too wide for one line: one under the other)
+    sure['all:act'][1] eq sure['all:cancel'][1] + 44.0
+
+--- the frame's tree where a theme's scaling is `by`
+fn _scaled_show[c, tree, by]
+    gui.show_at[c, tree, 24.0, 24.0, 852.0, gui.dark[], scale = by]
+
+--- a sheet no wider than the page, its close button at its top right and
+--- what it holds as wide as it is; under a theme's scaling it is as tall
+--- as the page, not that much taller
+test a_sheet_keeps_within_the_page_and_its_close_button_at_its_right[]
+    _begun[]
+    _sheet_page[0.0, '[]', true]
+    b = _sheet_page[300.0, '[]', true].boxes
+    b['side:close'][0] + b['side:close'][2] eq 880.0
+    b['side:close'][1] eq 20.0
+    b['side:body'][2] eq 280.0
+    c = _page_at[1000.0, '[]', 375.0, 667.0]
+    gui.show[c, gui.column[[sheet[c, 'big', [gui.button['go', 'Go']], true, size = 400.0]]]]
+    c = _page_at[1300.0, '[]', 375.0, 667.0]
+    gui.show[c, gui.column[[sheet[c, 'big', [gui.button['go', 'Go']], true, size = 400.0]]]].boxes['big'] eq [0.0, 0.0, 375.0, 667.0]
+    larger = map['' = [0.0, 0.0, 0.0, 0.0]]
+    for t in [2000.0, 2300.0]
+        c = _frame_at[t, '[]']
+        larger = _scaled_show[c, gui.column[[sheet[c, 'side', [gui.button['go', 'Go']], true]]], 1.25].boxes
+    abs[larger['side:body'][1] + larger['side:body'][3] - 675.0] lt 0.000001
+    remember['lory.menus.scaling', menus.Scaling[1.0]]
+
+--- on a phone the toasts and a snackbar are on the page whole, and a
+--- notice's words stand in lines, clear of its act and its close button:
+--- 18 CSS pixels more for each line of its words
+test notices_keep_within_a_phone_and_wrap_their_words[]
+    _begun[]
+    long = 'The file could not be saved, as the network went away while it was sent.'
+    listed = [notice['kept', 'Not saved', words = long, act = 'Try again'], notice['short', 'Saved']]
+    c = _page_at[0.0, '[]', 320.0, 667.0]
+    b = gui.show[c, gui.column[[toasts[c, 'some', listed]]]].boxes
+    b['some:kept'][0] eq 16.0
+    b['some:kept'][2] eq 288.0
+    b['some:short'][3] eq 52.0
+    --- (its words have 288 - 18 less the act's 84.35 and 50 more: 135.65)
+    b['some:kept'][3] eq 52.0 + 18.0 * len[menus._broken[c, long, 13.0, 135.65]]
+    c = _page_at[16.0, '[]', 375.0, 667.0]
+    bar = gui.show[c, gui.column[[snackbars[c, 'bars', listed]]]].boxes['bars:kept']
+    bar[0] eq 8.0
+    bar[2] eq 359.0
+    for one in menus._broken[c, long, 13.0, 135.65]
+        lory.measure[c, one, 13.0] lte 135.65
+    join[menus._broken[c, long, 13.0, 135.65], ' '] eq long
+    menus._broken[c, 'one\ntwo', 13.0, 200.0] eq ['one', 'two']
+    len[menus._broken[c, 'https://example.com/a/long/address', 13.0, 60.0]] eq 5
+    menus._broken[c, '', 13.0, 60.0] eq ['']
+
+--- a tooltip of more words than the page is wide stands in lines on it
+test a_long_tooltip_stands_in_lines_on_the_page[]
+    _begun[]
+    long = 'Every column of the table is written to the file, the hidden ones as well'
+    c = _page_at[0.0, '[]', 320.0, 667.0]
+    gui.show[c, gui.column[[tooltip[c, gui.button['save', 'Save'], long]]]]
+    gui.focus_only['save']
+    c = _page_at[16.0, '[]', 320.0, 667.0]
+    gui.show[c, gui.column[[tooltip[c, gui.button['save', 'Save'], long]]]]
+    c = _page_at[32.0, '[]', 320.0, 667.0]
+    tip = gui.show[c, gui.column[[tooltip[c, gui.button['save', 'Save'], long]]]].boxes['save:tip']
+    _on_page[tip, 320.0, 667.0]
+    tip[3] eq 10.0 + 18.0 * 2.0
 
 --- the button that brought a dimmer keeps the focus under it, but Enter
 --- on it presses nothing until the dimmer goes, and Tab passes what is
