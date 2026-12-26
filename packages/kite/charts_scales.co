@@ -67,18 +67,54 @@ fn _scale_of[ch, a, place]
     horizontal = a.position eq 'top' or a.position eq 'bottom' or a.axis eq 'x'
     if a.axis eq 'r'
         horizontal = false
-    user_min = a.min
-    user_max = a.max
-    if a.form eq 'category'
-        user_min = _category_index[labels, a.min]
-        user_max = _category_index[labels, a.max]
+    asked = _ends_asked[a, labels]
+    soft_min = a.soft_min
+    soft_max = a.soft_max
+    zero = false
+    if a.form eq 'logarithmic' or a.form eq 'time' or a.form eq 'timeseries'
+        soft_min = _end_asked[a, labels, a.soft_min]
+        soft_max = _end_asked[a, labels, a.soft_max]
+    if a.form eq 'logarithmic'
+        zero = a.min eq 0.0 or a.max eq 0.0 or a.soft_min eq 0.0 or a.soft_max eq 0.0
     no = charts_model.no_numbers[]
-    Scale[a.id, a.form, a.axis, a.position, horizontal, a.display, place, labels, user_min, user_max, a.soft_min, a.soft_max, false, 0.0, 1.0, 0.0, 1.0, no, slice[[''], 0, 0], slice[[false], 0, 0], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0, 0.0, false, 0.0, 1.0, a.unit, a.round, '', [0.0, 0.0, 1.0], no, no, 0.0, 1.0, 0.0, 0.0, 0.0, slice[[''], 0, 0], slice[[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], 0, 0], slice[[''], 0, 0], slice[[false], 0, 0]]
+    Scale[a.id, a.form, a.axis, a.position, horizontal, a.display, place, labels, asked[0], asked[1], soft_min, soft_max, zero, 0.0, 1.0, 0.0, 1.0, no, slice[[''], 0, 0], slice[[false], 0, 0], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, 0.0, 0.0, 0.0, false, 0.0, 1.0, a.unit, a.round, '', [0.0, 0.0, 1.0], no, no, 0.0, 1.0, 0.0, 0.0, 0.0, slice[[''], 0, 0], slice[[[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], 0, 0], slice[[''], 0, 0], slice[[false], 0, 0]]
 
-fn _category_index[labels, v]
-    if v ne v
-        return v
-    charts_model.limited[charts_model.js_round[v], 0.0, 0.0 + len[labels] - 1]
+--- the range asked for along the axis, its least and its most (nan where
+--- it was not asked for), as it can be laid: the lesser first, whichever
+--- way round they were given, and two ends on one value moved apart as the
+--- range of data that are all one value is (an axis of categories or of
+--- times spans one of itself)
+fn _ends_asked[a, labels]
+    lo = _end_asked[a, labels, a.min]
+    hi = _end_asked[a, labels, a.max]
+    if lo gt hi
+        return [hi, lo]
+    if lo ne hi or a.form eq 'category' or a.form eq 'time' or a.form eq 'timeseries'
+        return [lo, hi]
+    if a.form eq 'logarithmic'
+        return [_exponent_moved[lo, -1], _exponent_moved[hi, 1]]
+    [lo - _room_about[lo], hi + _room_about[hi]]
+
+--- an end of a range as the axis reads it: a category's place kept among
+--- its labels; nan for none, for one without end, for a time no date is
+--- and, on a logarithmic axis, for naught and less, where it has no place
+fn _end_asked[a, labels, v]
+    if not charts_model.finite[v]
+        return nan
+    if a.form eq 'category'
+        return charts_model.limited[charts_model.js_round[v], 0.0, 0.0 + len[labels] - 1]
+    if a.form eq 'time' or a.form eq 'timeseries'
+        return charts_time.dated[v]
+    if a.form eq 'logarithmic' and v lte 0.0
+        return nan
+    v
+
+--- how far each way a range of the one value `v` is widened: a twentieth
+--- of it, or 1 about naught
+fn _room_about[v]
+    if v eq 0.0
+        return 1.0
+    abs[v * 0.05]
 
 --- the place among `scales` of the axis of that id, -1 for none
 fn scale_at[scales, id]
@@ -550,8 +586,9 @@ fn _ranged_scale[ch, ps, scales, k, a]
     sc.hi = g[1]
     sc
 
---- the range kept to naught where asked (`from_zero`) and widened where
---- it is one value, widened
+--- the range kept to naught where asked (`from_zero`), and widened where
+--- it is one value: upward from naught, or below it where its most was
+--- asked for and cannot move
 fn _linear_range_options[sc, a]
     lo = sc.min
     hi = sc.max
@@ -565,14 +602,11 @@ fn _linear_range_options[sc, a]
             if not lo_set
                 lo = 0.0
     if lo eq hi
-        more = abs[hi * 0.05]
-        if hi eq 0.0
-            more = 1.0
+        more = _room_about[hi]
         if not hi_set
             hi = hi + more
-        if not a.from_zero
-            if not lo_set
-                lo = lo - more
+        if not lo_set and (hi_set or not a.from_zero)
+            lo = lo - more
     sc.min = lo
     sc.max = hi
     sc
@@ -594,7 +628,7 @@ fn _graced[lo, hi, a]
 fn _log_limits[ch, ps, scales, k, a]
     sc = scales[k]
     r = min_max[ch, ps, scales, k, true]
-    zero = _met_naught[ch, ps, sc]
+    zero = sc.zero or _met_naught[ch, ps, sc]
     lo = nan
     hi = nan
     if charts_model.finite[r[0]]
@@ -746,19 +780,30 @@ fn _label_room[value, min_spacing, horizontal, min_rotation]
 --- the ticks of a numeric axis over the range `rmin` to `rmax`, as
 --- they are generated: nice steps, at most `max_ticks`, the ends
 --- asked for (`user_min`, `user_max`, nan for none) kept where
---- `include_bounds`, a step or a count of ticks where asked, rounded to
---- `precision` decimals where asked
-fn numeric_ticks[bounds, step, user_min, user_max, precision, count, max_ticks, max_digits, horizontal, min_rotation, include_bounds, rmin, rmax]
+--- `include_bounds`, a step or a count of ticks where asked (a thousand
+--- of them at most), rounded to `decimals` decimals where asked (20 at
+--- most: a number holds no more); a range too narrow to step along, or
+--- wider than a number holds, has its ends alone
+fn numeric_ticks[bounds, step, user_min, user_max, decimals, count, max_ticks, max_digits, horizontal, min_rotation, include_bounds, rmin, rmax]
     out = charts_model.no_numbers[]
+    precision = decimals
+    if precision gt 20.0
+        precision = 20.0
     unit = 1.0
     if step eq step and step ne 0.0
         unit = step
     max_spaces = max_ticks - 1.0
+    each = (rmax - rmin) / max_spaces / unit
+    if not (rmax gt rmin) or each eq 0.0 or not charts_model.finite[each]
+        out = push[out, rmin]
+        if rmax ne rmin
+            out = push[out, rmax]
+        return out
     min_defined = user_min eq user_min
     max_defined = user_max eq user_max
     count_defined = count eq count
     min_spacing = (rmax - rmin) / (max_digits + 1.0)
-    spacing = nice_num[(rmax - rmin) / max_spaces / unit] * unit
+    spacing = nice_num[each] * unit
     if spacing lt 10.0 ^ -14 and not min_defined and not max_defined
         out = push[out, rmin]
         return push[out, rmax]
@@ -784,7 +829,7 @@ fn numeric_ticks[bounds, step, user_min, user_max, precision, count, max_ticks, 
             nice_min = user_min
         if max_defined
             nice_max = user_max
-        spaces = count - 1.0
+        spaces = min[count, 1000.0] - 1.0
         spacing = (nice_max - nice_min) / spaces
     else
         spaces = (nice_max - nice_min) / spacing
@@ -833,7 +878,8 @@ struct Logged [values, significands]
 
 --- the ticks of a logarithmic axis from `lo` to `hi`, its ends asked for
 --- kept, stepped: 1 to 9 times each power of ten (then 15
---- and 20 of the last), from the order of the range's tenth
+--- and 20 of the last), from the order of the range's tenth; a range that
+--- starts at a number too small to be stepped along has its ends alone
 fn log_ticks[user_min, user_max, lo, hi]
     vals = charts_model.no_numbers[]
     sigs = charts_model.no_numbers[]
@@ -845,6 +891,8 @@ fn log_ticks[user_min, user_max, lo, hi]
     precision = 1.0
     if power lt 0
         precision = 10.0 ^ abs[power]
+    if not charts_model.finite[precision]
+        return Logged[[start_at, hi], [1.0, 1.0]]
     step = charts_model.pow10[power]
     base = 0.0
     if min_exp gt power
@@ -1370,7 +1418,41 @@ test numeric_ticks_fall_on_nice_steps[]
     l.values[0] eq 1.0
     l.values[len[l.values] - 1] eq 100000.0
 
+test a_range_asked_for_is_one_an_axis_can_be_laid_over[]
+    a = charts_model.axis_of['y', 'linear', 'y', 'left']
+    a.min = 10.0
+    a.max = 1.0
+    _ends_asked[a, ['']] eq [1.0, 10.0]
+    a.min = 5.0
+    a.max = 5.0
+    _ends_asked[a, ['']] eq [4.75, 5.25]
+    a.min = 0.0
+    a.max = 0.0
+    _ends_asked[a, ['']] eq [-1.0, 1.0]
+    a.max = inf
+    _ends_asked[a, ['']][1] ne _ends_asked[a, ['']][1]
+    a.form = 'logarithmic'
+    a.max = 100.0
+    lo = _ends_asked[a, ['']][0]
+    lo ne lo
+    a.min = 100.0
+    _ends_asked[a, ['']] eq [10.0, 1000.0]
+    c = charts_model.axis_of['x', 'category', 'x', 'bottom']
+    c.min = 2.0
+    c.max = 1.0
+    _ends_asked[c, ['a', 'b', 'c']] eq [1.0, 2.0]
+    numeric_ticks['ticks', nan, nan, nan, nan, nan, 11.0, 20.0, false, 0.0, true, 3.0, 3.0] eq [3.0]
+
 test labels_are_written_as_an_axis_writes_them[]
     numeric_label[[0.0, 0.5, 1.0, 1.5], 1] eq '0.5'
     numeric_label[[0.0, 20.0, 40.0], 2] eq '40'
     numeric_label[[1000.0, 2000.0], 0] eq '1,000'
+
+test ticks_stay_few_and_finite_whatever_is_asked[]
+    many = numeric_ticks['ticks', nan, nan, nan, nan, 1000000000.0, 11.0, 20.0, false, 0.0, true, 0.0, 90.0]
+    len[many] eq 1000
+    fine = numeric_ticks['ticks', nan, nan, nan, 400.0, nan, 11.0, 20.0, false, 0.0, true, 0.0, 90.0]
+    fine[len[fine] - 1] eq 90.0
+    least = 5.0 / 10.0 ^ 300 / 10.0 ^ 24
+    ends_alone = log_ticks[nan, nan, least, 1.0].values
+    ends_alone eq [least, 1.0]
