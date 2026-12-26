@@ -391,6 +391,18 @@ fn _all_words_of[d]
             out = push[out, markup_words[tree.opt[k, 'html', '']]]
         if k.node eq 'element' and k.tag eq 'br'
             out = push[out, '\n']
+        --- (a control in a table's cell: its label and what it holds, a
+        --- progress its share of the whole, a password nothing)
+        if k.node eq 'control' and k.tag ne 'icon'
+            label = tree.opt[k, 'label', '']
+            held = tree.value_of[k, '']
+            if tree.opt[k, 'type', ''] eq 'password'
+                held = ''
+            most = number_of[tree.opt[k, 'max', '1'], 1.0]
+            if k.tag eq 'progress' and most gt 0.0
+                share = fmt[max[0.0, min[1.0, number_of[held, 0.0] / most]], percent = true, decimals = 0]
+                held = '`share`'
+            out = push[out, trim['`label` `held`']]
         if k.node eq 'element'
             out = push[out, join[_all_words_of[k], '']]
     out
@@ -457,10 +469,12 @@ fn _heads[l]
         return c.tag eq 'th'
     false
 
---- what is pressed in a node, outermost first: a button, a link, an
---- element with a click
+--- what is pressed or filled in, in a node, outermost first: a button, a
+--- link, an element with a click, a control
 fn _pressed_in[d, out]
     for k in d.kids
+        if k.node eq 'control' and k.tag ne 'icon' and k.tag ne 'progress'
+            out = push[out, k]
         if k.node eq 'element' and not _elsewhere[k]
             if len[k.evs] gt 0 or tree.opt[k, 'href', ''] ne '' or k.tag eq 'button' or k.tag eq 'a'
                 out = push[out, k]
@@ -516,8 +530,8 @@ fn rows_for[d]
 --- a hand-written table drawn: Lory's table of its cells' words (its
 --- columns in line and windowed where they do not fit, a row chosen by a
 --- press, as a data table's), then what its heading holds to press (its
---- sorts), then what the chosen row holds to press (a link, a button),
---- each drawn as its own view draws it
+--- sorts), then what the chosen row holds to press or fill in (a link, a
+--- button, a box to tick), each drawn as its own view draws it
 fn _hand_table[x, d, above]
     lines = table_lines[d, slice[[d], 0, 0]]
     if len[lines] eq 0
@@ -528,10 +542,13 @@ fn _hand_table[x, d, above]
     if _heads[lines[0]]
         from = 1
         heads = _no_nodes[]
+        words = 'Sort by'
         for k in _pressed_in[lines[0], slice[[d], 0, 0]]
             heads = push[heads, node_of[x, k, under]]
+            if k.node eq 'control'
+                words = 'Heading:'
         if len[heads] gt 0
-            parts = push[parts, gui.row[concat[[gui.note['Sort by']], heads], gap = 8.0, align = 'center', wrap = true]]
+            parts = push[parts, gui.row[concat[[gui.note[words]], heads], gap = 8.0, align = 'center', wrap = true]]
     chosen = chosen_row[d, hand_rows[d]]
     if chosen gte 0
         acts = _no_nodes[]
@@ -1218,8 +1235,9 @@ fn let_go[key]
     widgets.let_go[key]
 
 --- what each row of a table is known by from one tree to the next: the
---- values a press on it and its buttons send, which are its key, and the
---- pages they lead to; else its cell of the table's key, else its first
+--- values a press on it and its buttons send, which are its key, the
+--- pages they lead to and what its controls are bound to; else its cell
+--- of the table's key, else its first
 fn _rows_known[d, r]
     lines = slice[[d], 0, 0]
     if hand_table[d]
@@ -1242,8 +1260,9 @@ fn _rows_known[d, r]
                 said = push[said, r.sends[i][k]]
                 k = k + 2
         if len[lines] gt 0
-            for one in _pressed_in[lines[from + i], slice[[d], 0, 0]]
+            for one in _pressed_in[lines[from + i], slice[lines, from + i, from + i + 1]]
                 said = push[said, tree.opt[one, 'href', '']]
+                said = push[said, tree.opt[one, 'bind', '']]
                 for e in one.evs
                     if e.value ne '[]'
                         said = push[said, e.value]
@@ -1640,6 +1659,11 @@ fn _sends_of[root, ev]
         keep_tab[key, t]
         if r.click ne '' and i lt len[r.sends] and len[r.sends[i]] gt 1
             out.sends = [Send[r.sends[i][0], r.sends[i][1], true, false]]
+        --- (a line written by hand that is pressed itself: its own click)
+        if hand_table[d]
+            lines = table_lines[d, slice[[d], 0, 0]]
+            for line in slice[lines, len[lines] - len[r.cells] + i, len[lines] - len[r.cells] + i + 1]
+                out.sends = click_of[line]
         return out
     if len[parts] lt 3 or ev.act ne 'press'
         return out
@@ -2265,3 +2289,24 @@ test a_slider_past_its_end_is_at_its_end[]
     node_of[_ctx[], d, 0].num eq 10.0
     d.opts['value'] = '40'
     node_of[_ctx[], d, 0].num eq 40.0
+
+--- a table written by hand is used whole: a line pressed itself sends its
+--- click, and a control in a cell is in its words by its label and what it
+--- holds (not a password), the control itself shown for the row chosen, to
+--- tick and to type in
+test a_table_written_by_hand_is_pressed_and_filled_in[]
+    lines = no_texts_of[]
+    for name in ['A', 'B']
+        cells = [_el['td', _tx[name]], _el['td', '{"node": "control", "kind": "checkbox", "label": "Done", "bind": "done_`name`", "value": false}'], _el['td', '{"node": "control", "kind": "field", "label": "", "bind": "qty_`name`", "value": "5", "type": "number", "lines": 1}'], _el['td', '{"node": "control", "kind": "field", "label": "PIN", "bind": "pin_`name`", "value": "1234", "type": "password", "lines": 1}'], _el['td', '{"node": "control", "kind": "progress", "value": 2.0, "max": 4.0}']]
+        under = join[cells, ', ']
+        lines = push[lines, '{"node": "element", "kind": "tr", "options": {}, "events": [{"on": "click", "handler": "open", "args": ["`name`"], "value": "[\\"`name`\\"]"}], "children": [`under`]}']
+    root = tree.node_sure[json[_el['stack', _el['table', join[lines, ', ']]]]]
+    t = root.kids[0]
+    keep_tab[t.key, _no_tab[]]
+    table_words[t] eq [['A', 'Done false', '5', 'PIN', '50%'], ['B', 'Done false', '5', 'PIN', '50%']]
+    send_json[sent[root, _ev['w:`t.key`', 'choose', '', 1.0]].sends[0]] eq '{"event": "open", "value": "[\\"B\\"]"}'
+    boxes = gui.show_at[_frame[''], node_of[_ctx[], root, 0], 0.0, 0.0, 700.0, gui.dark[], scale = 1.0].boxes
+    tick = 't:`t.kids[1].kids[1].kids[0].key`'
+    tick in boxes and 'f:`t.kids[1].kids[2].kids[0].key`' in boxes
+    not ('t:`t.kids[0].kids[1].kids[0].key`' in boxes)
+    send_json[sent[root, _ev[tick, 'toggle', '', 1.0]].sends[0]] eq '{"event": "__field:done_B", "value": "true"}'
