@@ -334,12 +334,13 @@ const check_key = () => st.app + '::' + st.page;
 async function check_page() {
   const a = app_now(), p = page_now(), A = a && LoryFlow.state.apps[a.id];
   if (!A || !p || st.checking) return;
-  st.checking = check_key(); st.check_said = ''; st.picked = '';
+  const key = st.checking = check_key(); // (what it finds is this page's, whichever is in view by then)
+  st.check_said = ''; st.picked = '';
   const began = Date.now(), tick = setInterval(() => { st.check_said = 'checking ' + p.meta.label + ' against its design on ' + devices_of(a).map((s) => NAMES[s]).join(', ') + '… ' + Math.round((Date.now() - began) / 1000) + ' s'; draw_page_view(); }, 1000);
   draw();
   try {
     const r = await (await helper('/flow/conform', { at: A.at, page: p.id, surfaces: devices_of(a) })).json();
-    st.checked[check_key()] = Object.assign(r, { at: Date.now() });
+    st.checked[key] = Object.assign(r, { at: Date.now() });
     st.check_said = r.says ? 'not checked: ' + r.says : '';
   } catch (e) { st.check_said = 'not checked: ' + e.message; }
   clearInterval(tick);
@@ -662,10 +663,27 @@ function draw_project() {
 function asked(into, words, done) {
   const li = h('li', 'ask'), i = h('input');
   i.type = 'text'; i.placeholder = words; i.spellcheck = false;
-  i.onkeydown = (ev) => { if (ev.key === 'Enter') { const v = i.value.trim(); st.asking = ''; if (v) done(v); else draw(); } else if (ev.key === 'Escape') { st.asking = ''; draw(); } };
+  i.dataset.k = 'tree.ask'; // (what is typed is kept while the page is drawn again: `keep_typed`)
+  // (one it cannot be named is not taken: why is said under it, what was typed staying to be mended)
+  const said = h('span', 'fv-said bad');
+  said.setAttribute('role', 'status'); said.dataset.k = 'tree.ask.said';
+  i.oninput = () => said.remove();
+  i.onkeydown = (ev) => {
+    if (ev.key === 'Enter') { const v = i.value.trim(), why = v ? not_named(v) : ''; if (why) { said.textContent = why; li.append(said); return; } st.asking = ''; if (v) done(v); else draw(); }
+    else if (ev.key === 'Escape') { st.asking = ''; draw(); }
+  };
   li.append(i);
   into.append(li);
-  setTimeout(() => i.focus(), 0);
+  // (not from a field written in meanwhile, when the page is drawn again)
+  setTimeout(() => { const at = document.activeElement; if (!at || at === document.body || into.contains(at)) i.focus(); }, 0);
+}
+// (why the words typed for a new page, group or tab name none: its id is made of them)
+function not_named(words) {
+  const at = st.asking.indexOf(':'), kind = st.asking.slice(0, at), p = page_now(), id = slug(words);
+  if (kind === 'group') return ''; // (a group's new heading, its id staying)
+  if (!id) return 'Its id is made of its name, which needs a letter a to z or a digit.';
+  const [app, now] = kind === 'page' ? [st.asking.slice(at + 1), id] : [st.app, kind === 'tab' ? p.id + '-' + id : group_id(app_now(), p, words)];
+  return now && !st.ix.by.has(app + '.' + now) ? '' : 'Something of ' + app + ' has the id ' + (now || id) + ' already: another name.';
 }
 // a new group's id on a page: the prefix its elements' ids share (sim- of sim-date), then
 // the heading's words, `-group` after it where an element has that id already
@@ -1410,9 +1428,13 @@ function draw_details() {
     box.append(h('h2', '', 'Tab'), field('id', h('code', '', t.id)), field('label', text_input(t.label, (v) => { if (v) t.label = v; done(); })), h('p', 'hint', 'On which surfaces it is:'), surfaces_input(t, done));
     const gone = h('button', '', 'Remove the tab');
     gone.onclick = () => { p.body.tabs.splice(p.body.tabs.indexOf(t), 1); st.tab = ((p.body.tabs || [])[0] || {}).id || ''; done(); };
+    // (taken off once nothing is on it, as a group is: what is on it would go with it unseen)
+    const on = (t.elements || []).length;
+    gone.dataset.k = 'prop.tab.remove'; gone.title = 'Take the tab off the page'; gone.disabled = on > 0;
     const r = h('div', 'row');
     r.append(gone);
     box.append(r);
+    if (on) { const why = h('p', 'hint', 'Removed once nothing is on it: move or remove its ' + on + ' element' + (on === 1 ? '' : 's') + ' first.'); why.dataset.k = 'prop.tab.remove.said'; box.append(why); }
   }
   if (p) {
     const done = () => touched(a, 'app.yaml');

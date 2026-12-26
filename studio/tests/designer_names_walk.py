@@ -25,7 +25,11 @@ kind of thing, leaves nothing behind that names or says the old one.
    action made a change, a question made custom code and back: the file says
    the new kind alone. Custom code set to run on a dialog's button is run by
    it, and gives an output no more once it is told to.
-7. The helper and Chrome are stopped; the copy is kept, and its place said.
+7. IN THE PAGE: a name that makes no id, or one in use, is said where it was
+   asked for, and what is typed there outlives a drawing. A tab is not taken
+   off with what is on it. What the browser checker finds of a page is kept
+   for that page.
+8. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -264,6 +268,75 @@ def run_by_a_button(me, ck):
     ck.that(len(made) == 1 and made[0]['id'] in then, 'custom code set to run on a dialog\'s button is what the button does next (%s)' % ', '.join(then))
 
 
+def asked_names(me, ck):
+    def ask(find, what, words):
+        me.press_at(find, what)
+        me.wait('!!document.querySelector("#tree li.ask input")', 10, 'the name asked for')
+        me.t.ask('Input.insertText', {'text': words})
+
+    me.page_mode()
+    add_page = '[...document.querySelectorAll("#tree .plus")].find((b) => (b.title || "").startsWith("Add a page to"))'
+    pages = me.js('design.model.apps[0].pages.length')
+    for words, why in [('Clock', 'another name'), ('株価', 'a letter a to z')]:
+        ask(add_page, 'the + that adds a page', words)
+        me.key('Enter', 'Enter', 13, text='\r')
+        me.settle()
+        said = me.js('(document.querySelector("#tree li.ask") || {}).textContent || ""')
+        ck.that(why in said and me.js('design.model.apps[0].pages.length') == pages, 'a page cannot be named %s, and why is said (%s)' % (words, said))
+        ck.that(me.js('(document.querySelector("#tree li.ask input") || {}).value') == words, 'what was typed stays to be mended')
+        me.key('Escape', 'Escape', 27)
+        me.settle()
+    ask(add_page, 'the + that adds a page', 'Half a na')
+    me.js('draw()')
+    me.settle()
+    me.t.ask('Input.insertText', {'text': 'me'})
+    ck.that(me.js('(document.querySelector("#tree li.ask input") || {}).value') == 'Half a name', 'a name half typed outlives a drawing of the page (%s)' % me.js('(document.querySelector("#tree li.ask input") || {}).value'))
+    # (and a drawing takes nobody out of the field written in)
+    me.press('tree.page.%s.clock' % APP)
+    me.press('props.label')
+    me.js('draw()')
+    me.settle()
+    ck.that(me.js('(document.activeElement.dataset || {}).k') == 'props.label', 'the field written in keeps the focus (%s)' % me.js('(document.activeElement.dataset || {}).k || document.activeElement.tagName'))
+    if me.js('!!document.querySelector("#tree li.ask input")'):
+        me.js('document.querySelector("#tree li.ask input").focus()')
+        me.key('Escape', 'Escape', 27)
+    me.settle()
+
+
+def tabs(me, ck):
+    me.press('tree.page.%s.clock' % APP)
+    me.press('prop.page.addtab')
+    me.wait('!!document.querySelector("#tree li.ask input")', 10, 'the new tab\'s name')
+    me.t.ask('Input.insertText', {'text': 'More'})
+    me.key('Enter', 'Enter', 13, text='\r')
+    me.settle()
+    me.js('add_element("text")')
+    # (the tab's own card, its one element no longer picked)
+    me.js('st.sel = ""; draw()')
+    me.settle()
+    held = 'design.model.apps[0].pages.find((p) => p.id === "clock").body.tabs[0]'
+    remove = '[...document.querySelectorAll("#props button")].find((b) => b.textContent === "Remove the tab")'
+    said = me.js('(document.querySelector(\'[data-k="prop.tab.remove.said"]\') || {}).textContent || ""')
+    ck.that(me.js(remove + '.disabled') and '1 element' in said, 'a tab that holds an element is not taken off, and why is said (%s)' % said)
+    me.js(held + '.elements.pop(); draw()')
+    me.settle()
+    me.press_at(remove, 'Remove the tab')
+    ck.that(me.js('!(design.model.apps[0].pages.find((p) => p.id === "clock").body.tabs || []).length'), 'an empty one is')
+
+
+def checked_page(me, ck):
+    said = {'faults': [{'surface': 'web', 'at': 'clock-runs', 'kind': 'gap', 'says': 'stands too low'}], 'checked': ['web'], 'seconds': 1}
+    me.press('tree.page.%s.clock' % APP)
+    me.js('gate.answering = [/flow.conform/, %s]; gate.hold(/flow.conform/); void check_page()' % json.dumps(said))
+    me.wait('gate.caught', 20, 'the check')
+    me.press('tree.page.%s.looks' % APP)
+    me.js('gate.release()')
+    me.quiet()
+    got = me.js('Object.keys(design.checked)')
+    ck.that(got == [APP + '::clock'], 'what the checker finds of a page is kept for that page (%s)' % ', '.join(got))
+    me.js('gate.answering = null')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scratch', required=True, help='the folder the working copies are made in (a new folder in it)')
@@ -295,7 +368,8 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds)]:
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('names asked for', asked_names),
+                           ('tabs', tabs), ('checked', checked_page)]:
             try:
                 part(me, ck)
             except (Failed, studio.Refused) as e:
