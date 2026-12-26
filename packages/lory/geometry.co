@@ -590,10 +590,13 @@ fn capsule[radius = 1.0, height = 1.0, cap_segments = 4, radial_segments = 8, he
     Geometry[positions, normals, uvs, indices, []]
 
 --- a lathe: the points (x, y each) turned about the y axis in
---- `segments`, from `phi_start` over `phi_length` (at most a turn)
+--- `segments`, from `phi_start` over `phi_length` (at most a turn);
+--- fewer than two have no line between them to turn, and make nothing
 fn lathe[points, segments = 12, phi_start = 0.0, phi_length = 6.283185307179586]
     profile = _floats[points]
     n = len[profile] / 2
+    if n lt 2
+        return _empty[]
     turn = max[0.0, min[6.283185307179586, phi_length]]
     inverse = 1.0 / (0.0 + segments)
     --- (each point's normal across the outline: the first and last from
@@ -739,9 +742,14 @@ fn _cubic[t, a, b, c, d]
     k * k * k * a + 3.0 * k * k * t * b + 3.0 * (1.0 - t) * t * t * c + t * t * t * d
 
 --- a Catmull-Rom spline's point: the segment `t` falls in, between the
---- points about it (an open spline's ends reflected past it)
+--- points about it (an open spline's ends reflected past it); a spline of
+--- one point is that point all along, and one of none is the origin
 fn _spline_point[points, closed, spline, tension, t]
     l = len[points] / 3
+    if l eq 0
+        return [0.0, 0.0, 0.0]
+    if l eq 1
+        return [points[0], points[1], points[2]]
     reach = l - 1
     if closed
         reach = l
@@ -834,10 +842,10 @@ fn _uneven_cubic[x0, x1, x2, x3, dt0, dt1, dt2, w]
 
 --- of a curve's lengths, the measure at which `u` of its whole length
 --- is reached (a binary search, then a straight line between the two
---- steps about it)
+--- steps about it): before the start the start, past the end the end
 fn _measure_at[lengths, u]
     count = len[lengths]
-    target = u * lengths[count - 1]
+    target = max[0.0, min[1.0, 0.0 + u]] * lengths[count - 1]
     low = 0
     high = count - 1
     while low lte high
@@ -858,6 +866,8 @@ fn _measure_at[lengths, u]
     ((0.0 + i) + (target - before) / segment) / (0.0 + (count - 1))
 
 --- the point `u` of the way along the curve by its length: three numbers
+--- (a curve holds a `u` below 0 to its start and one above 1 to its end;
+--- a line goes on past them)
 fn point_at[curve, u]
     if curve.form eq 'line'
         return point_on[curve, u]
@@ -1012,9 +1022,11 @@ fn path_from[x = 0.0, y = 0.0]
     Path[[], 0.0 + x, 0.0 + y]
 
 --- a path through the points (x, y each): to the first, then a line to
---- each of the rest
+--- each of the rest (through none, a path not begun)
 fn path_through[points]
     numbers = _floats[points]
+    if len[numbers] lt 2
+        return path_from[]
     p = path_from[numbers[0], numbers[1]]
     i = 2
     while i + 1 lt len[numbers]
@@ -1051,9 +1063,12 @@ fn cubic_to[p, ax, ay, bx, by, x, y]
     p.y = 0.0 + y
     p
 
---- a spline through the points (x, y each) from where the path is
+--- a spline through the points (x, y each) from where the path is (none:
+--- the path as it was)
 fn spline_to[p, points]
     numbers = _floats[points]
+    if len[numbers] lt 2
+        return p
     p.pieces = push[p.pieces, Piece['spline', concat[_two_onto[[], p.x, p.y], numbers]]]
     p.x = numbers[len[numbers] - 2]
     p.y = numbers[len[numbers] - 1]
@@ -2935,6 +2950,27 @@ test curves_answer_their_points_by_measure_and_by_length[]
     q[0] eq -1.0 and q[1] eq 1.0 and q[2] eq 0.5
     e = point_on[s, 1.0]
     abs[e[0] - 2.0] lt 0.000000000001 and abs[e[1]] lt 0.000000000001
+
+test a_place_past_a_curve_s_end_is_its_end[]
+    c = spline_curve[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]]
+    point_at[c, 1.0] eq [1.0, 1.0, 0.0]
+    point_at[c, 1.0000001] eq [1.0, 1.0, 0.0]
+    point_at[c, 2.0] eq [1.0, 1.0, 0.0]
+    point_at[c, -0.5] eq [0.0, 0.0, 0.0]
+    tangent_at[c, 1.5] eq tangent_at[c, 1.0]
+    tangent_at[c, -1.0] eq tangent_at[c, 0.0]
+
+test fewer_points_than_a_line_has_make_a_curve_a_path_and_a_lathe_of_what_there_is[]
+    one = spline_curve[[1.0, 2.0, 3.0]]
+    point_at[one, 0.5] eq [1.0, 2.0, 3.0]
+    curve_length[one] eq 0.0
+    vertex_count[tube[one, 4, 0.1, 3]] eq 20
+    point_at[spline_curve[[1.0, 2.0, 3.0], true], 0.5] eq [1.0, 2.0, 3.0]
+    point_at[spline_curve[slice[[0.0], 0, 0]], 0.5] eq [0.0, 0.0, 0.0]
+    vertex_count[lathe[[1.0, 0.0], 4]] eq 0
+    vertex_count[lathe[[1.0, 0.0, 1.0, 1.0], 4]] eq 10
+    len[path_points[path_through[slice[[0.0], 0, 0]]]] eq 0
+    len[path_points[spline_to[line_to[path_from[], 1.0, 0.0], slice[[0.0], 0, 0]]]] eq 4
 
 test frames_turn_with_the_curve_and_no_more[]
     f = frenet_frames[line_curve[0.0, 0.0, 0.0, 1.0, 2.0, 3.0], 4]
