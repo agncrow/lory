@@ -467,46 +467,58 @@ fn _cci[b, params]
             total = total - (b.h[i - p] + b.l[i - p] + b.c[i - p]) / 3.0
     map[cci = cci]
 
+--- how far the highs of the last bars went over the middle of the bar
+--- before each, against how far the lows went under it, and four averages
+--- of it, each drawn some bars after its own
 fn _cr[b, params]
     n = len[b.c]
     cr = nans[n]
-    out = map[]
     p0 = int[params[0]]
-    for j in range[4]
-        out['ma`j + 1`'] = nans[n]
-    sums = [0.0, 0.0, 0.0, 0.0]
-    lists = [[], [], [], []]
-    forward = []
-    for j in range[4]
-        forward = push[forward, int[ceil[params[j + 1] / 2.5 + 1.0]]]
+    over = 0.0
+    under = 0.0
     for i in range[n]
-        prev = max[0, i - 1]
-        prev_mid = (b.h[prev] + b.c[prev] + b.l[prev] + b.o[prev]) / 4.0
-        high_sub = max[0.0, b.h[i] - prev_mid]
-        mid_sub = max[0.0, prev_mid - b.l[i]]
+        over = over + _over_middle[b, i]
+        under = under + _under_middle[b, i]
+        if i gte p0
+            over = over - _over_middle[b, i - p0]
+            under = under - _under_middle[b, i - p0]
         if i gte p0 - 1
             value = 0.0
-            if mid_sub ne 0.0
-                value = high_sub / mid_sub * 100.0
+            if under ne 0.0
+                value = over / under * 100.0
             cr[i] = value
-            for j in range[4]
-                sums[j] = sums[j] + value
-            for j in range[4]
-                pj = int[params[j + 1]]
+    out = map[]
+    for j in range[4]
+        pj = int[params[j + 1]]
+        forward = int[ceil[params[j + 1] / 2.5 + 1.0]]
+        ma = nans[n]
+        means = []
+        total = 0.0
+        for i in range[n]
+            if i gte p0 - 1
+                total = total + cr[i]
                 if i gte p0 + pj - 2
-                    held = lists[j]
-                    held = push[held, sums[j] / params[j + 1]]
-                    lists[j] = held
-                    --- (the list is read at `length - 1 - forward`,
-                    --- which is -1 at the first such bar: undefined there)
-                    at = len[held] - 1 - forward[j]
-                    if i gte p0 + pj + forward[j] - 3 and at gte 0
-                        col = out['ma`j + 1`']
-                        col[i] = held[at]
-                        out['ma`j + 1`'] = col
-                    sums[j] = sums[j] - _or0[cr[i - (pj - 1)]]
+                    means = push[means, total / params[j + 1]]
+                    --- (the averages are read at `length - 1 - forward`,
+                    --- which is -1 at the first such bar: none there)
+                    at = len[means] - 1 - forward
+                    if at gte 0
+                        ma[i] = means[at]
+                    total = total - _or0[cr[i - (pj - 1)]]
+        out['ma`j + 1`'] = ma
     out['cr'] = cr
     out
+
+--- the middle of the bar before bar `i` (its own, at the first)
+fn _middle_before[b, i]
+    prev = max[0, i - 1]
+    (b.h[prev] + b.l[prev]) / 2.0
+
+fn _over_middle[b, i]
+    max[0.0, b.h[i] - _middle_before[b, i]]
+
+fn _under_middle[b, i]
+    max[0.0, _middle_before[b, i] - b.l[i]]
 
 fn _dma[b, params]
     n = len[b.c]
@@ -749,17 +761,17 @@ fn _obv[b, params]
             total = total - _or0[obv_v[i - (p - 1)]]
     map[obv = obv_v, maObv = ma]
 
+--- each bar's volume by the share its close moved from the one before,
+--- added up
 fn _pvt[b]
     n = len[b.c]
     pvt = nans[n]
     acc = 0.0
     for i in range[n]
-        close = b.c[i]
         prev_close = b.c[max[0, i - 1]]
         x = 0.0
-        total = prev_close * b.v[i]
-        if total ne 0.0
-            x = (close - prev_close) / total
+        if prev_close ne 0.0
+            x = (b.c[i] - prev_close) / prev_close * b.v[i]
         acc = acc + x
         pvt[i] = acc
     map[pvt = pvt]
@@ -789,6 +801,8 @@ fn _psy[b, params]
             ups = ups - flags[i - (p0 - 1)]
     map[psy = psy, maPsy = ma]
 
+--- how far a close is from the one so many bars before it, in percent (none
+--- until there is one so many before)
 fn _roc[b, params]
     n = len[b.c]
     roc = nans[n]
@@ -797,23 +811,22 @@ fn _roc[b, params]
     p1 = int[params[1]]
     total = 0.0
     for i in range[n]
-        if i gte p0 - 1
-            ago = i - (p0 - 1)
-            if i - p0 gte 0
-                ago = i - p0
-            ago_close = b.c[ago]
+        if i gte p0
+            ago_close = b.c[i - p0]
             value = 0.0
             if ago_close ne 0.0
                 value = (b.c[i] - ago_close) / ago_close * 100.0
             roc[i] = value
             total = total + value
-            if i gte p0 - 1 + p1 - 1
+            if i gte p0 + p1 - 1
                 ma[i] = total / params[1]
                 total = total - _or0[roc[i - (p1 - 1)]]
     map[roc = roc, maRoc = ma]
 
---- (rises and falls start unset: a rise's total read before
---- any rise was added is undefined, and so is the RSI made from it)
+--- the average rise against the average fall, from 0 to 100: the first over
+--- as many moves as the period, each after it a period's share of the
+--- newest move and the rest of the average before (Wilder's). 100 where
+--- nothing fell
 fn _rsi[b, params]
     n = len[b.c]
     out = map[]
@@ -822,41 +835,24 @@ fn _rsi[b, params]
         vals = nans[n]
         rises = 0.0
         falls = 0.0
-        rose = false
-        fell = false
         for i in range[n]
-            prev_close = b.c[max[0, i - 1]]
-            tmp = b.c[i] - prev_close
-            if tmp gt 0.0
-                rises = rises + tmp
-                rose = true
+            moved = b.c[i] - b.c[max[0, i - 1]]
+            rise = max[moved, 0.0]
+            fall = max[0.0 - moved, 0.0]
+            if i gt p
+                rises = (rises * (params[j] - 1.0) + rise) / params[j]
+                falls = (falls * (params[j] - 1.0) + fall) / params[j]
             else
-                falls = falls + abs[tmp]
-                fell = true
-            if i gte p - 1
-                a = rises
-                if not rose
-                    a = none[]
-                d = falls
-                if not fell
-                    d = none[]
-                if d ne 0.0
-                    vals[i] = 100.0 - (100.0 / (1.0 + a / d))
+                rises = rises + rise
+                falls = falls + fall
+                if i eq p
+                    rises = rises / params[j]
+                    falls = falls / params[j]
+            if i gte p
+                if falls eq 0.0
+                    vals[i] = 100.0
                 else
-                    vals[i] = 0.0
-                ago = i - (p - 1)
-                ago_pre = ago
-                if i - p gte 0
-                    ago_pre = i - p
-                ago_tmp = b.c[ago] - b.c[ago_pre]
-                if ago_tmp gt 0.0
-                    rises = rises - ago_tmp
-                    if not rose
-                        rises = none[]
-                else
-                    falls = falls - abs[ago_tmp]
-                    if not fell
-                        falls = none[]
+                    vals[i] = 100.0 - 100.0 / (1.0 + rises / falls)
         out['rsi`j + 1`'] = vals
     out
 
@@ -947,7 +943,7 @@ fn _sar[b, params]
             high_max = max[b.h[max[1, i] - 1], high]
             if sar lt b.h[i]
                 sar = ep
-                af = 0.0
+                af = start_af
                 ep = -100.0
                 rising = not rising
             else
@@ -1133,3 +1129,49 @@ test figures_follow_their_parameters[]
     len[ind.figures] eq 2
     ind.figures[1].title eq 'MA21: '
     made['VOL', []].figures[3].shape eq 'bar'
+
+--- bars whose open, high, low and close are the same
+fn _at[cs, vs]
+    t = for i in range[len[cs]]
+        0.0 + i
+    bars[t, cs, cs, cs, cs, vs]
+
+--- the strength of rises against falls, the volume a price moved with, how
+--- far it is from where it was, and the stop that turns, each worked out by
+--- hand
+test indicators_read_as_their_definitions_say[]
+    b = _at[[10.0, 11.0, 10.0, 12.0, 11.0], [0.0, 1000.0, 500.0, 500.0, 100.0]]
+    rsi = calc['RSI', [2.0], b]['rsi1']
+    is_none[rsi[1]]
+    rsi[2] eq 50.0
+    abs[rsi[3] - 250.0 / 3.0] lt 0.000000001
+    rsi[4] eq 50.0
+    --- (only rises: the strongest there is, not the weakest)
+    calc['RSI', [2.0], _at[[1.0, 2.0, 3.0, 4.0], [1.0, 1.0, 1.0, 1.0]]]['rsi1'][3] eq 100.0
+    calc['RSI', [2.0], _at[[4.0, 3.0, 2.0, 1.0], [1.0, 1.0, 1.0, 1.0]]]['rsi1'][3] eq 0.0
+    pvt = calc['PVT', [], b]['pvt']
+    pvt[1] eq 100.0
+    abs[pvt[2] - (100.0 - 500.0 / 11.0)] lt 0.000000001
+    roc = calc['ROC', [2.0, 2.0], b]
+    is_none[roc['roc'][1]]
+    roc['roc'][2] eq 0.0
+    abs[roc['roc'][3] - 100.0 / 11.0] lt 0.000000001
+    abs[roc['maRoc'][3] - 50.0 / 11.0] lt 0.000000001
+    --- (the highs over the middles before them against the lows under, two
+    --- bars at a time: 3 over and 2 under, then 3.5 and 3)
+    two = bars[[1.0, 2.0, 3.0], [10.0, 11.0, 11.0], [11.0, 12.0, 12.0], [9.0, 9.0, 8.5], [10.0, 11.0, 11.0], [1.0, 1.0, 1.0]]
+    cr = calc['CR', [2.0, 1.0, 1.0, 1.0, 1.0], two]['cr']
+    is_none[cr[0]]
+    cr[1] eq 150.0
+    abs[cr[2] - 3.5 / 3.0 * 100.0] lt 0.000000001
+
+--- the stop and reverse turns up at the third bar and begins its steps
+--- anew, as it does where it turns down: two hundredths at the turn and two
+--- more at each new high, so six of the way from 10 to 14 at the fifth bar
+test the_stop_steps_alike_whichever_way_it_turned[]
+    h = [10.0, 9.0, 12.0, 13.0, 14.0, 9.0, 8.0]
+    l = [9.0, 8.0, 10.0, 11.0, 12.0, 7.0, 6.0]
+    sar = calc['SAR', [2.0, 2.0, 20.0], bars[h, h, h, l, l, h]]['sar']
+    hand = [9.0, 9.0, 10.0, 10.0, 10.24, 14.0, 13.68]
+    for i in range[7]
+        abs[sar[i] - hand[i]] lt 0.000000001
