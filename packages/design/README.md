@@ -1873,7 +1873,10 @@ not declared, two imports into one table, a table whose `filled-by:` is
 not the import, a table marked `writes: true`, a key that is not the
 table's (or none to write by), `adds: true` with a key; how often not
 said, or a schedule's days, time or zone as a flow's are held. A table
-whose `filled-by:` names no import (an id, no path) is a fault too.
+whose `filled-by:` names no import (an id, no path) is a fault too, and
+one filled by a file of samples/ that is not there, that says its rows
+are another table's (`samples:`, `table:`), or beside which a second file
+holds rows of the table.
 
 **A table declared before it has rows.** Magpie holds no table of no
 rows, so a table of data.yaml is there from the start in two halves: the
