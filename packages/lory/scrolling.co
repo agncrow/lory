@@ -15,7 +15,7 @@
 --- - A scroll area: a viewport the program holds, scrolled by the
 ---   wheel, the keys, a thumbstick and its own bar (shown over it, on hover
 ---   by default, hidden 600 ms after), a thumb to drag and a track to
----   press: `area`, `scrolled`, `viewport`, `measured`.
+---   press: `area_of`, `area_scrolled`, `area_view`, `area_heard`.
 --- - Full-page sections: sections moved one at a time at a speed and an
 ---   easing, the keyboard, the wheel's rule, navigation dots and anchors,
 ---   loops and continuous scrolling, slides with arrows, fitting to a
@@ -32,9 +32,9 @@
 --- each record between frames and hands it back, as it holds the rest of
 --- what it shows:
 ---
----     s = scrolling.scrolled[c, s]             --- the wheel, keys, the bar
----     shown = gui.show[c, view[s]]             --- view: scrolling.viewport[s, rows]
----     s = scrolling.measured[s, shown]         --- where its rows stood
+---     a = scrolling.area_scrolled[c, a]          --- the time, the wheel, the pointer
+---     shown = gui.show[c, view[a]]               --- view: scrolling.area_view[a, 'list', 300.0, rows]
+---     a = scrolling.area_heard[a, shown, 'list'] --- its bar, its keys, where its rows stood
 ---
 --- lory.motion owns what this module computes with and does not write
 --- again: easings and their names, the first reveal rule's line
@@ -2395,22 +2395,24 @@ fn area_of[bar = 'hover', delay = 600.0, glide = false]
 fn area_most[a]
     max[0.0, a.content - a.tall]
 
---- whether its bar shows at the time it was last brought to
+--- whether its bar shows at the time it was last brought to (and all the
+--- while its thumb is held)
 fn area_bar_shown[a]
-    if area_most[a] lte 0.0
+    if area_most[a] lte 0.0 or a.tall lte 0.0
         return false
-    if a.bar eq 'always' or a.bar eq 'auto'
+    if a.bar eq 'always' or a.bar eq 'auto' or a.held
         return true
     if a.bar eq 'scroll'
         return a.now - a.scrolled_t lt a.delay
     a.over or a.now - a.left_t lt a.delay
 
 --- the thumb's top and height on a track `track` high: its share of the
---- track as the view's of the content, never under 18
+--- track as the view's of the content, never under 18 (nor longer than
+--- the track)
 fn area_thumb[a, track]
     if a.content lte 0.0
         return [0.0, track]
-    size = max[18.0, min[track, track * a.tall / a.content]]
+    size = min[track, max[18.0, track * a.tall / a.content]]
     most = area_most[a]
     at = 0.0
     if most gt 0.0
@@ -2423,7 +2425,7 @@ fn area_from_thumb[a, track, y, grab]
     t = area_thumb[a, track]
     room = track - t[1]
     if room lte 0.0
-        return 0.0
+        return a.top
     _clamped[0.0, area_most[a], (y - grab) / room * area_most[a]]
 
 --- scrolled to `top` (kept within it) at `t`
@@ -2510,19 +2512,30 @@ fn _area_taken[c, a, shifted]
     a.over = over
     a
 
---- the area drawn: its content (`kids`, a column) `tall` high, moved up
---- by how far it is scrolled and clipped, the bar over its right side
---- (`id`:bar: the thumb dragged, the track pressed, the keys while it has
---- the focus), two marks that measure the content (`id`:top, `id`:end)
+--- the area drawn: its content (`kids`, a column as wide as the area once
+--- that is known) `tall` high, moved up by how far it is scrolled and
+--- clipped, the bar over its right side (`id`:bar: the thumb dragged, the
+--- track pressed, the keys while it has the focus), two marks that measure
+--- the content (`id`:top, `id`:end)
 fn area_view[a, id, tall, kids]
     marked = push[push[[gui.area['`id`:top', 0.0, 0.0]], gui.column[kids]], gui.area['`id`:end', 0.0, 0.0]]
-    inner = gui.moved[gui.column[marked, gap = 0.0], 0.0, 0.0 - a.top]
+    laid = gui.column[marked, gap = 0.0]
+    if len[a.box] gte 4
+        laid = gui.sized[laid, a.box[2]]
+    inner = gui.moved[laid, 0.0, 0.0 - a.top]
     --- (laid over room its own height, so that gui's scroll only clips it)
     body = gui.scroll[id, tall, [gui.overlay[_ground[0.0, tall, ''], inner, anchor = 'top_left']]]
-    if not area_bar_shown[a]
+    if area_most[a] lte 0.0 or a.tall lte 0.0
         return body
+    --- (a bar that is hidden is laid too, of no height, where no pointer
+    --- reaches it: Tab comes to it all the same, and it shows for as long
+    --- as it has the focus)
+    high = 0.0
+    if area_bar_shown[a] or gui.focused_id[] eq '`id`:bar'
+        high = tall
     words = '`a.content` `a.tall`'
-    bar = gui.drawn['`id`:bar', a.top, 10.0, tall, _area_bar_painted, lo = 0.0, hi = area_most[a], words = words]
+    bar = gui.drawn['`id`:bar', a.top, 10.0, high, _area_bar_painted, lo = 0.0, hi = area_most[a], words = words]
+    bar.opts['scrolls'] = id
     gui.overlay[body, bar, anchor = 'top_right']
 
 --- the bar: a track 10 wide, its thumb; a press on the thumb grabs it
@@ -2551,12 +2564,14 @@ fn _area_bar_painted[d]
     else
         if grab gte 0.0
             remember[key, Grab[-1.0]]
-    for k in d.keys
-        moved = area_key[area_to[a, d.num, 0.0], k, 0.0]
-        d.num = moved.top
+    for e in lory.events[d.c]
+        if d.focused and e.on eq 'key'
+            moved = area_key[area_to[a, d.num, 0.0], e.key, 0.0, shift = e.shift]
+            d.num = moved.top
     a.top = d.num
     t = area_thumb[a, track]
-    d.c = lory.round_rect[d.c, d.x + 2.0 * s, d.y + t[0] * s + 2.0 * s, 6.0 * s, t[1] * s - 4.0 * s, 3.0 * s, lory.fade[d.look.muted, 0.7]]
+    if t[1] gt 4.0
+        d.c = lory.round_rect[d.c, d.x + 2.0 * s, d.y + t[0] * s + 2.0 * s, 6.0 * s, t[1] * s - 4.0 * s, 3.0 * s, lory.fade[d.look.muted, 0.7]]
     d
 
 --- (where the thumb was grabbed, kept from the press to the release)
@@ -2571,6 +2586,12 @@ fn _words_num[w]
 --- the area's controls heard: its content measured, its box, the bar
 --- dragged or keyed, at the time it was brought to
 fn area_heard[a, shown, id]
+    a = _area_told[a, shown, id]
+    a.top = _clamped[0.0, area_most[a], a.top]
+    a
+
+--- (before it is kept within how far it can scroll)
+fn _area_told[a, shown, id]
     if id in shown.boxes
         b = shown.boxes[id]
         a.box = b
@@ -2585,7 +2606,12 @@ fn area_heard[a, shown, id]
             a = area_to[a, e.num, a.now]
             if a.smooth
                 a.gliding = smooth_to[smooth_limit[a.gliding, area_most[a]], a.top, immediate = true]
-    a.top = _clamped[0.0, area_most[a], a.top]
+    --- (the bar stays while its thumb is held, wherever the pointer is
+    --- dragged, and its delay runs from there)
+    a.held = recall['lory.scrolling.grab:`id`:bar', Grab[-1.0]].at gte 0.0
+    if a.held
+        a.left_t = a.now
+        a.scrolled_t = a.now
     a
 
 --- ---- virtual lists ----
@@ -3602,6 +3628,67 @@ test a_scroll_areas_thumb_is_its_share_of_the_track_never_under_18[]
     --- (a thumb grabbed 10 below its top, dragged to 90, puts its top at 80)
     a.content = 1000.0
     area_from_thumb[a, 200.0, 90.0, 10.0] eq 400.0
+
+test a_track_shorter_than_the_least_thumb_is_all_thumb[]
+    a = area_of[bar = 'always']
+    a.content = 1000.0
+    a.tall = 12.0
+    a.top = 300.0
+    area_thumb[a, 12.0] eq [0.0, 12.0]
+    area_from_thumb[a, 12.0, 9.0, 2.0] eq 300.0
+    area_bar_shown[a]
+    a.tall = 0.0
+    not area_bar_shown[a]
+
+test words_wrap_in_a_scroll_area_as_wide_as_it_is[]
+    words = 'Words much longer than the area is wide, which a reader wants to read to their end and not to its right side'
+    a = area_of[]
+    wide = 0.0
+    for t in [0.0, 16.0, 32.0]
+        shown = gui.show_at[_frame_of[t, []], area_view[a, 'list', 200.0, [gui.text[words], gui.area['room', 0.0, 5.0]]], 0.0, 0.0, 200.0, gui.dark[]]
+        wide = shown.boxes['room'][2] + 0.0 * lory.end[shown.canvas]
+        a = area_heard[a, shown, 'list']
+    a.content gt 100.0
+    wide eq 200.0
+
+--- the bar hidden is a stop of Tab, and shows while it has the focus
+test a_scroll_area_is_scrolled_by_the_keys_alone[]
+    focus = gui.unfocus[]
+    a = _area_framed[area_of[], _frame_of[0.0, []]]
+    a = _area_framed[a, _frame_of[16.0, [_key_of['Tab']]]]
+    gui.focused_id[] eq 'list:bar' and focus eq ''
+    a = _area_framed[a, _frame_of[32.0, [_key_of['PageDown'], _key_of['ArrowDown']]]]
+    a.top eq 175.0 + 40.0
+    a = _area_framed[a, _frame_of[48.0, ['{"type": "key", "key": " ", "code": "Space", "shift": true}']]]
+    a.top eq 40.0
+    a = _area_framed[a, _frame_of[5000.0, [_key_of[' ']]]]
+    a.top eq 40.0 + 175.0
+    shown = gui.show_at[_frame_of[5016.0, []], area_view[a, 'list', 200.0, _rows[40]], 0.0, 0.0, 300.0, gui.dark[]]
+    shown.boxes['list:bar'][3] eq 200.0
+    focus = gui.unfocus[]
+    shown = gui.show_at[_frame_of[5032.0, []], area_view[a, 'list', 200.0, _rows[40]], 0.0, 0.0, 300.0, gui.dark[]]
+    shown.boxes['list:bar'][3] eq 0.0
+
+--- dragged with the pointer beside the area for a second, the thumb is
+--- held still; let go, its bar hides 600 ms after
+test a_thumb_held_follows_the_pointer_wherever_it_is_dragged[]
+    a = _area_framed[area_of[], _frame_of[0.0, []]]
+    a = _area_framed[a, _frame_of[16.0, [_mouse['move', 895.0, 5.0]]]]
+    a = _area_framed[a, _frame_of[32.0, [_mouse['down', 895.0, 5.0]]]]
+    a = _area_framed[a, _frame_of[48.0, [_mouse['move', 950.0, 50.0]]]]
+    at = a.top
+    at gt 0.0
+    for t in [300.0, 600.0, 900.0, 1200.0]
+        a = _area_framed[a, _frame_of[t, []]]
+    area_bar_shown[a]
+    a = _area_framed[a, _frame_of[1216.0, [_mouse['move', 950.0, 95.0]]]]
+    abs[a.top - 2.0 * at] lt 0.001
+    a = _area_framed[a, _frame_of[1232.0, [_mouse['up', 950.0, 95.0]]]]
+    a = _area_framed[a, _frame_of[1800.0, []]]
+    area_bar_shown[a]
+    focus = gui.unfocus[]
+    a = _area_framed[a, _frame_of[1840.0, []]]
+    not area_bar_shown[a] and focus eq ''
 
 --- on a screen of two pixels to one
 test the_wheel_scrolls_as_far_on_a_dense_screen[]
