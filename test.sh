@@ -92,14 +92,36 @@ for program in tests/modes/*.co; do
     step "both modes: $(basename "$program" .co)" bash tests/modes.sh "$CROW" "$program"
 done
 # (the crates every example stands on are compiled once, into one folder:
-# a build folder for each had come to 15 GB. An example that has one of
-# its own already keeps it)
+# a build folder for each had come to 15 GB. It is lent to an example while
+# the example is built, by a link, and the link taken away after: every
+# example's program is named `main`, and Cargo knows one from another in
+# one folder only by its source being newer than the last build, so a
+# source left as it was is touched first, or the example would be given
+# the program built before it. An example that has a folder of its own
+# keeps it)
 mkdir -p .crow_build/examples
+lent_link=''
+trap '[ -z "$lent_link" ] || rm -f "$lent_link"' EXIT
+lent() {
+    local web=$1/.crow_build/web code
+    shift
+    mkdir -p "$web"
+    if [ ! -e "$web/target" ]; then
+        lent_link=$web/target
+        ln -sfn "$PWD/.crow_build/examples" "$lent_link"
+    fi
+    if [ -L "$web/target" ] && [ -e "$web/src/main.rs" ]; then
+        touch "$web/src/main.rs"
+    fi
+    "$@"
+    code=$?
+    [ -z "$lent_link" ] || rm -f "$lent_link"
+    lent_link=''
+    return $code
+}
 for dir in examples/*/; do
     name=$(basename "$dir")
-    mkdir -p "$dir.crow_build/web"
-    [ -e "$dir.crow_build/web/target" ] || ln -sfn "$PWD/.crow_build/examples" "$dir.crow_build/web/target"
-    step "web $name" bash -c "cd '$dir' && '$CROW' build --target web main.co"
+    step "web $name" lent "${dir%/}" bash -c "cd '$dir' && '$CROW' build --target web main.co"
 done
 CHROME=${LORY_CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}
 missing=''
@@ -111,11 +133,11 @@ if [ -z "$missing" ]; then
     step "geometry in a browser: a shape drawn, turned, chosen, its edges taken away" python3 -I tests/geometry/browser.py
     step "motion in a browser: a timeline played, paused, reversed and sought, a spring" python3 -I tests/motion/browser.py
     step "map in a browser: tiles, drag, wheel, fly-to, clusters, a popup" python3 -I tests/map/browser.py
-    step "charts in a browser: a gallery drawn, a dataset hidden, a tooltip, new data" python3 -I tests/charts/browser.py
+    step "charts in a browser: a gallery drawn, a dataset hidden, a tooltip, new data" python3 -I tests/charts/browser.py --built
     step "models in a browser: a model read and drawn, turned, chosen, its file written" python3 -I tests/models/browser.py
     step "datatable in a browser: paged, sorted, searched, a row chosen" python3 -I tests/datatable/browser.py
     step "datagrid in a browser: a cell focused, edited and saved, keys, the wheel, a live feed, a sheet" python3 -I tests/datagrid/browser.py
-    step "sound in a browser: a press plays a rendered buffer" bash -c "cd examples/sound && '$CROW' build --target web main.co >/dev/null && cd ../.. && python3 -I tests/sound/browser.py"
+    step "sound in a browser: a press plays a rendered buffer" lent examples/sound bash -c "cd examples/sound && '$CROW' build --target web main.co >/dev/null && cd ../.. && python3 -I tests/sound/browser.py"
     step "icons in a browser: the whole sheet drawn, light and dark" python3 -I tests/icons/picture.py
     # (these build nothing: a stand-in answers for the Crow program)
     for file in tests/kit/*.py tests/drawn/host.py; do
