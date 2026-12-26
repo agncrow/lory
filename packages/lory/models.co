@@ -582,7 +582,8 @@ fn _object_started[name, declared]
 --- faces (each fanned into triangles from its first corner, normals
 --- worked out where a face gives none), or lines (`l`) or points (`p`)
 --- where it has them. Vertex colours (`v x y z r g b`) are taken into
---- linear light; each `usemtl` within an object is a group of its own. A
+--- linear light (a vertex that gives none, in a part where others do, is
+--- white); each `usemtl` within an object is a group of its own. A
 --- file of vertices alone is one part of points
 fn read_obj[words, mtl = '']
     t = _without_bom[words]
@@ -616,9 +617,9 @@ fn read_obj[words, mtl = '']
                     vc = push[vc, _linear[js_float[data[6]]]]
                     colored = push[colored, true]
                 else
-                    vc = push[vc, _nan[]]
-                    vc = push[vc, _nan[]]
-                    vc = push[vc, _nan[]]
+                    vc = push[vc, 1.0]
+                    vc = push[vc, 1.0]
+                    vc = push[vc, 1.0]
                     colored = push[colored, false]
             else if data[0] eq 'vn'
                 vn = push[vn, js_float[_piece[data, 1]]]
@@ -684,7 +685,7 @@ fn read_obj[words, mtl = '']
                 parts = push[parts, _obj_part[o, known, with_mtl]]
     else if len[vs] gt 0
         colors = []
-        if len[vc] gt 0 and colored[0]
+        if true in colored
             colors = vc
         parts = push[parts, Part['', 'points', geometry.Geometry[vs, [], [], [], []], colors, [plain_material['']]]]
     Model[parts, libraries, '']
@@ -719,8 +720,8 @@ fn _obj_place[words, length, width]
     (n + length / width) * width
 
 --- a face's triangle added to the object: its corners'
---- positions and colours (a colour only for a vertex that has one), its
---- normals given or worked out from its corners, its uvs given or zeros
+--- positions and colours (where any vertex of the object has given one),
+--- its normals given or worked out from its corners, its uvs given or zeros
 fn _face_added[o, vs, vc, colored, vn, vt, ca, cb, cc]
     count = 0.0 + len[vs]
     ia = _obj_place[_piece[ca, 0], count, 3.0]
@@ -735,18 +736,14 @@ fn _face_added[o, vs, vc, colored, vn, vt, ca, cb, cc]
     o.positions = push[o.positions, _at[vs, ic]]
     o.positions = push[o.positions, _at[vs, ic + 1.0]]
     o.positions = push[o.positions, _at[vs, ic + 2.0]]
-    if _has_color[colored, ia]
-        o.colors = push[o.colors, vc[floor[ia]]]
-        o.colors = push[o.colors, vc[floor[ia] + 1]]
-        o.colors = push[o.colors, vc[floor[ia] + 2]]
-    if _has_color[colored, ib]
-        o.colors = push[o.colors, vc[floor[ib]]]
-        o.colors = push[o.colors, vc[floor[ib] + 1]]
-        o.colors = push[o.colors, vc[floor[ib] + 2]]
-    if _has_color[colored, ic]
-        o.colors = push[o.colors, vc[floor[ic]]]
-        o.colors = push[o.colors, vc[floor[ic] + 1]]
-        o.colors = push[o.colors, vc[floor[ic] + 2]]
+    if len[o.colors] gt 0 or _has_color[colored, ia] or _has_color[colored, ib] or _has_color[colored, ic]
+        while len[o.colors] lt len[o.positions] - 9
+            o.colors = push[o.colors, 1.0]
+        for place in [ia, ib, ic]
+            own = _color_of[vc, place]
+            o.colors = push[o.colors, own[0]]
+            o.colors = push[o.colors, own[1]]
+            o.colors = push[o.colors, own[2]]
     na = _piece[ca, 2]
     if na ne ''
         n_count = 0.0 + len[vn]
@@ -797,10 +794,17 @@ fn _face_added[o, vs, vc, colored, vn, vt, ca, cb, cc]
 
 --- whether the vertex at a place has a colour of its own
 fn _has_color[colored, place]
-    if _is_nan[place] or place lt 0.0
+    if _is_nan[place] or place lt 0.0 or place gte 3.0 * len[colored]
         return false
-    k = floor[place] / 3
-    k lt len[colored] and colored[k]
+    colored[floor[place] / 3]
+
+--- the colour of the vertex at a place (white where it gave none, or is
+--- no vertex)
+fn _color_of[vc, place]
+    if _is_nan[place] or place lt 0.0 or place gte 0.0 + len[vc]
+        return _triple[1.0, 1.0, 1.0]
+    k = floor[place]
+    _triple[vc[k], vc[k + 1], vc[k + 2]]
 
 --- the normal of a triangle from its corners, worked out for a face
 --- that gives none: (c - b) × (a - b), made of length one
@@ -864,10 +868,13 @@ fn _points_added[o, vs, vc, colored, line]
         o.positions = push[o.positions, _at[vs, place]]
         o.positions = push[o.positions, _at[vs, place + 1.0]]
         o.positions = push[o.positions, _at[vs, place + 2.0]]
-        if _has_color[colored, place]
-            o.colors = push[o.colors, vc[floor[place]]]
-            o.colors = push[o.colors, vc[floor[place] + 1]]
-            o.colors = push[o.colors, vc[floor[place] + 2]]
+        if len[o.colors] gt 0 or _has_color[colored, place]
+            while len[o.colors] lt len[o.positions] - 3
+                o.colors = push[o.colors, 1.0]
+            own = _color_of[vc, place]
+            o.colors = push[o.colors, own[0]]
+            o.colors = push[o.colors, own[1]]
+            o.colors = push[o.colors, own[2]]
     o
 
 --- an object's materials with the last one closed where it is open (it
@@ -918,6 +925,9 @@ fn _material_started[o, name]
 --- and a material for each `usemtl` (a group each where there are more
 --- than one)
 fn _obj_part[o, known, with_mtl]
+    colors = o.colors
+    while len[colors] gt 0 and len[colors] lt len[o.positions]
+        colors = push[colors, 1.0]
     uvs = []
     if o.has_uvs
         uvs = o.uvs
@@ -939,7 +949,7 @@ fn _obj_part[o, known, with_mtl]
             groups = push[groups, o.uses[i].start]
             groups = push[groups, o.uses[i].count]
             groups = push[groups, i]
-    Part[o.name, o.form, geometry.Geometry[o.positions, o.normals, uvs, [], groups], o.colors, materials]
+    Part[o.name, o.form, geometry.Geometry[o.positions, o.normals, uvs, [], groups], colors, materials]
 
 --- ---- bytes ----
 
@@ -1556,7 +1566,8 @@ fn _color_scale[form]
 
 --- a face gathered: three corners one
 --- triangle, four two (its uvs where its texture coordinates are six or
---- eight numbers), more none; its colour on each corner of its triangles
+--- eight numbers, 0 0 at each corner of a face that gives none among
+--- others that do), more none; its colour on each corner of its triangles
 fn _face_gathered[gathered, plan, properties, row]
     corners = row.corners
     listed = false
@@ -1585,15 +1596,19 @@ fn _face_gathered[gathered, plan, properties, row]
         gathered.indices = push[gathered.indices, corners[1]]
         gathered.indices = push[gathered.indices, corners[2]]
         if len[coords] eq 6
+            while len[gathered.face_uvs] lt 2 * (len[gathered.indices] - 3)
+                gathered.face_uvs = push[gathered.face_uvs, 0.0]
             for k in range[6]
                 gathered.face_uvs = push[gathered.face_uvs, coords[k]]
     else if n eq 4
         for k in [0, 1, 2, 0, 2, 3]
             gathered.indices = push[gathered.indices, corners[k]]
         if len[coords] eq 8
+            while len[gathered.face_uvs] lt 2 * (len[gathered.indices] - 6)
+                gathered.face_uvs = push[gathered.face_uvs, 0.0]
             for k in [0, 1, 2, 3, 4, 5, 0, 1, 4, 5, 6, 7]
                 gathered.face_uvs = push[gathered.face_uvs, coords[k]]
-    if plan.r gte 0 and plan.g gte 0 and plan.b gte 0
+    if plan.r gte 0 and plan.g gte 0 and plan.b gte 0 and (n eq 3 or n eq 4)
         v = row.numbers
         scale = _color_scale[plan.color_form]
         lit = linear_color[v[plan.r] * scale, v[plan.g] * scale, v[plan.b] * scale]
@@ -1716,7 +1731,10 @@ fn _ply_model[gathered]
             typed = _typed_as[fp.coords_form]
             if typed eq ''
                 return _failed['no array keeps the PLY type `fp.coords_form` (the faces\' texture coordinates\')']
-            uvs = _all_kept_as[gathered.face_uvs, typed]
+            uvs = gathered.face_uvs
+            while len[uvs] lt 2 * len[gathered.indices]
+                uvs = push[uvs, 0.0]
+            uvs = _all_kept_as[uvs, typed]
         if len[gathered.face_colors] gt 0
             color_typed = _typed_as[fp.color_form]
             if color_typed eq ''
@@ -1733,8 +1751,9 @@ fn _ply_model[gathered]
 
 --- the points of an XYZ file: each line
 --- of three numbers a point, of six a point and its colour (0 to 255, in
---- sRGB, taken into linear light); lines beginning `#` and lines of other
---- counts are passed over
+--- sRGB, taken into linear light; a point of three among them is white);
+--- lines beginning `#`, lines of other counts and lines that name no
+--- place (a row of words above the numbers) are passed over
 fn read_xyz[words]
     positions = []
     colors = []
@@ -1742,15 +1761,23 @@ fn read_xyz[words]
         line = _js_trim[raw]
         if not starts[line, '#']
             items = js_fields[line]
-            if len[items] eq 3 or len[items] eq 6
-                positions = push[positions, js_float[items[0]]]
-                positions = push[positions, js_float[items[1]]]
-                positions = push[positions, js_float[items[2]]]
-            if len[items] eq 6
-                lit = linear_color[js_float[items[3]] / 255.0, js_float[items[4]] / 255.0, js_float[items[5]] / 255.0]
-                colors = push[colors, lit[0]]
-                colors = push[colors, lit[1]]
-                colors = push[colors, lit[2]]
+            x = js_float[items[0]]
+            y = js_float[_piece[items, 1]]
+            z = js_float[_piece[items, 2]]
+            placed = not (_is_nan[x] or _is_nan[y] or _is_nan[z])
+            if placed and (len[items] eq 3 or len[items] eq 6)
+                positions = push[positions, x]
+                positions = push[positions, y]
+                positions = push[positions, z]
+                if len[items] eq 6
+                    while len[colors] lt len[positions] - 3
+                        colors = push[colors, 1.0]
+                    lit = linear_color[js_float[items[3]] / 255.0, js_float[items[4]] / 255.0, js_float[items[5]] / 255.0]
+                    colors = push[colors, lit[0]]
+                    colors = push[colors, lit[1]]
+                    colors = push[colors, lit[2]]
+    while len[colors] gt 0 and len[colors] lt len[positions]
+        colors = push[colors, 1.0]
     _model_of[[Part['', 'points', geometry.Geometry[positions, [], [], [], []], colors, [plain_material['']]]]]
 
 --- ---- PCD ----
@@ -3509,6 +3536,34 @@ test an_off_file_is_read_with_its_faces_fanned_and_its_colours_taken_into_linear
     faced.parts[0].colors[0] eq _linear[0.5]
     points = read_off['OFF 2 0 0\n0 0 0\n1 1 1\n']
     points.parts[0].form eq 'points'
+
+test a_vertex_without_a_colour_among_others_that_have_one_is_white[]
+    white = _triple[1.0, 1.0, 1.0]
+    red = _triple[1.0, 0.0, 0.0]
+    corner = read_obj['v 0 0 0\nv 1 0 0\nv 0 1 0 1 0 0\nf 1 2 3\n'].parts[0]
+    corner.colors eq concat[concat[white, white], red]
+    second = read_obj['o a\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1 1 0 0\nf 1 2 3\nf 1 2 4\nf 1 2 3\n'].parts[0]
+    second.colors eq concat[concat[concat[concat[white, white], white], concat[white, white]], concat[red, concat[concat[white, white], white]]]
+    read_obj['v 0 0 0\nv 1 0 0 1 0 0\n'].parts[0].colors eq concat[white, red]
+    read_obj['v 0 0 0\nv 1 0 0 1 0 0\np 1 2\n'].parts[0].colors eq concat[white, red]
+    len[read_obj['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n'].parts[0].colors] eq 0
+    cloud = read_xyz['x y z\n0 0 0\n1 0 0 255 0 0\n2 0 0\n'].parts[0]
+    cloud.geometry.positions eq concat[_triple[0.0, 0.0, 0.0], concat[_triple[1.0, 0.0, 0.0], _triple[2.0, 0.0, 0.0]]]
+    cloud.colors eq concat[white, concat[red, white]]
+    --- (an index past all counting is no vertex, so has none)
+    many = repeat['9', 400]
+    len[read_obj['v 0 0 0 1 0 0\nf 1 1 `many`\n'].parts[0].colors] eq 9
+
+test a_ply_face_that_is_left_out_leaves_the_others_their_colours_and_uvs[]
+    head = 'ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement face 3\nproperty list uchar int vertex_indices\n'
+    places = 'end_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n0 2 0\n'
+    painted = read_ply[sys.bytes['`head`property uchar red\nproperty uchar green\nproperty uchar blue\n`places`3 0 1 2 255 0 0\n5 0 1 2 3 4 0 255 0\n3 0 2 3 0 0 255\n']].parts[0]
+    len[painted.geometry.positions] eq 18
+    slice[painted.colors, 0, 3] eq _triple[1.0, 0.0, 0.0]
+    slice[painted.colors, 9, len[painted.colors]] eq concat[_triple[0.0, 0.0, 1.0], concat[_triple[0.0, 0.0, 1.0], _triple[0.0, 0.0, 1.0]]]
+    pictured = read_ply[sys.bytes['`head`property list uchar float texcoord\n`places`3 0 1 2 0\n3 0 2 3 6 0.25 0.5 0.75 1 0 0.5\n3 0 3 4 0\n']].parts[0]
+    len[pictured.geometry.uvs] eq 18
+    slice[pictured.geometry.uvs, 6, 12] eq concat[_triple[0.25, 0.5, 0.75], _triple[1.0, 0.0, 0.5]]
 
 test an_off_file_s_numbers_past_all_counting_are_told_and_its_fourth_divides[]
     'does not begin with a count' in read_off['OFF\n1 1 0\n0 0 0\nInfinity 0\n'].failure
