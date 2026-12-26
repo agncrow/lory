@@ -333,14 +333,16 @@ fn _pass[tr, p]
         return [0.0, tr.loop_end, 0.0]
     [tr.loop_start, tr.loop_end, first + (p - 1) * (tr.loop_end - tr.loop_start) * _tick_seconds[tr]]
 
---- the pass the transport is making `seconds` after it started
+--- the pass the transport is making `seconds` after it started (a time
+--- a hair before a pass, a billionth of one, is its start)
 fn _pass_at[tr, seconds_in]
     if not tr.loop or tr.loop_end lte tr.loop_start
         return 0
-    first = tr.loop_end * _tick_seconds[tr]
-    if seconds_in lt first
+    each = (tr.loop_end - tr.loop_start) * _tick_seconds[tr]
+    passes = (seconds_in - tr.loop_end * _tick_seconds[tr]) / each + 0.000000001
+    if passes lt 0.0
         return 0
-    1 + floor[(seconds_in - first) / ((tr.loop_end - tr.loop_start) * _tick_seconds[tr])]
+    1 + floor[passes]
 
 --- how much later swing moves the tick `k`: an off-beat of the swung
 --- subdivision by `swing` of a third of two subdivisions, along a half sine
@@ -354,7 +356,8 @@ fn _swing_of[tr, k]
     pair / 3.0 * _tick_seconds[tr] * (sin[progress * pi] * tr.swing)
 
 --- the ticks of an event's firings within ticks `low` to `high` of a
---- pass, the event's repeats taken from its first at or after `low`
+--- pass, the event's repeats taken from its first at or after `low` (a
+--- repeat that adds up to a hair off a whole tick falls on that tick)
 fn _ticks_within[event, low, high]
     out = slice[[0.0], 0, 0]
     if event.interval lte 0.0
@@ -364,11 +367,11 @@ fn _ticks_within[event, low, high]
     n = 0
     if low gt event.at
         n = ceil[(low - event.at) / event.interval - 0.000000001]
-    k = event.at + n * event.interval
+    k = sound.whole_near[event.at + n * event.interval]
     while k lt high and k lt event.until - 0.000001
         out = push[out, k]
         n = n + 1
-        k = event.at + n * event.interval
+        k = sound.whole_near[event.at + n * event.interval]
     out
 
 --- how many times an event fires in a pass, ticks `low` to `high`
@@ -442,7 +445,10 @@ fn _in_time_order[xs]
 fn ticks_at[tr, seconds_in]
     p = _pass_at[tr, seconds_in]
     pass = _pass[tr, p]
-    pass[0] + (seconds_in - pass[2]) / _tick_seconds[tr]
+    gone = (seconds_in - pass[2]) / _tick_seconds[tr]
+    if p gt 0
+        gone = max[0.0, gone]
+    pass[0] + gone
 
 --- where the transport is `seconds` after it started, as bars, beats and
 --- sixteenths (`1:2:0.5`)
@@ -457,11 +463,13 @@ fn progress[tr, seconds_in]
     (ticks_at[tr, seconds_in] - tr.loop_start) / (tr.loop_end - tr.loop_start)
 
 --- the next time after `seconds` that falls on a subdivision (`4n`) of
---- the transport's ticks
+--- the transport's ticks (a time on one, or a hair before it, is
+--- followed by the one after)
 fn next_subdivision[tr, seconds_in, subdivision]
     each = _ticks[tr, subdivision]
-    ticks_now = ticks_at[tr, seconds_in]
-    left = each - _remainder[ticks_now, each]
+    left = each - _remainder[ticks_at[tr, seconds_in], each]
+    if left lt 0.000001
+        left = each
     seconds_in + left * _tick_seconds[tr]
 
 --- ---- handing sound ahead ----
@@ -521,6 +529,33 @@ test a_looping_transport_comes_back_to_its_start[]
     times eq [0.25, 0.5, 0.75, 1.25, 1.5, 1.75]
     position[tr, 1.25] eq '0:0:2'
     progress[tr, 1.5] eq 0.5
+
+test every_pass_begins_at_its_start_at_any_tempo[]
+    for bpm in range[40, 241]
+        tr = looping[transport[bpm], '4n', '1m']
+        bar = 240.0 / bpm
+        for passed in range[1, 9]
+            starts_at = bar + (passed - 1) * bar * 0.75
+            progress[tr, starts_at] lt 0.000001
+            position[tr, starts_at] eq '0:1:0'
+
+test each_subdivision_is_followed_by_the_next[]
+    for bpm in range[40, 241]
+        tr = transport[bpm]
+        at = 0.0
+        k = 0
+        while k lt 64
+            at = next_subdivision[tr, at, '16n']
+            k = k + 1
+        abs[at - 64.0 * 15.0 / bpm] lt 0.000001
+
+test what_adds_up_to_a_tick_falls_on_it[]
+    for bpm in range[40, 241]
+        tr = loop[every[transport[bpm], 0, '8t', '0', ''], 1, '4n.', '0', 0, 1.0]
+        f = fired[tr, 0.0, 480.0 / bpm - 0.001]
+        ticks = for x in f
+            x.tick
+        ticks eq [0, 0, 64, 128, 192, 256, 288, 320, 384, 448, 512, 576, 576, 640, 704, 768, 832, 864, 896, 960, 1024, 1088, 1152, 1152, 1216, 1280, 1344, 1408, 1440, 1472]
 
 test swing_moves_the_off_beats[]
     tr = every[swung[transport[120.0], 0.5, '8n'], 0, '8n', '0', '']
