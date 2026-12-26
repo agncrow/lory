@@ -976,7 +976,8 @@ fn match_ranges[words, query]
     q = _folded[query]
     if q eq ''
         return slice[[[0, 0]], 0, 0]
-    parts = split[_folded[words], q]
+    folded = _folded[words]
+    parts = split[folded, q]
     out = slice[[[0, 0]], 0, 0]
     at = 0
     i = 0
@@ -984,6 +985,26 @@ fn match_ranges[words, query]
         at = at + len[parts[i]]
         out = push[out, [at, at + len[q]]]
         at = at + len[q]
+        i = i + 1
+    if len[out] eq 0 or len[folded] eq len[words]
+        return out
+    --- (a letter whose small form is longer, as İ, sets the places apart)
+    from = _folded_from[words]
+    placed = slice[[[0, 0]], 0, 0]
+    for r in out
+        placed = push[placed, [from[r[0]], from[r[1] - 1] + 1]]
+    placed
+
+--- of each character of the folded words, the place of the one it is from
+fn _folded_from[words]
+    out = slice[[0], 0, 0]
+    chars = split[words, '']
+    i = 0
+    while i lt len[chars]
+        j = 0
+        while j lt len[_folded[chars[i]]]
+            out = push[out, i]
+            j = j + 1
         i = i + 1
     out
 
@@ -1569,15 +1590,30 @@ fn errors_of[wants, fields]
 --- ---- what the reader does to a control of several parts ----
 
 --- a number no field of these controls has had for its turn: gui keeps
---- the caret of every id it gave the focus, and `gui.focus` sets none, so
---- a field given new words under an id it never had takes them with its
---- caret at their end (counted for the whole program, so a record made
---- again does not take up an old id and its caret)
+--- the words and the caret of every field typed in, so a field given new
+--- words, while it has the focus or not, takes them under an id it never
+--- had (counted for the whole program, so a record made again does not
+--- take up an old id and its caret)
 fn _turn[]
     held = recall['lory.forms', Turns[0]]
     held.last = held.last + 1
     remember['lory.forms', held]
     held.last
+
+--- a new turn of a field, what gui held of its last one (`old`, its id)
+--- let go of, so that a field turned all day holds one field's words
+fn _turned_from[old]
+    held = recall['lory.gui', gui._fresh[]]
+    if old in held.texts
+        held.texts = del[held.texts, old]
+    if old in held.carets
+        held.carets = del[held.carets, old]
+    if old in held.anchors
+        held.anchors = del[held.anchors, old]
+    if old in held.scrolls
+        held.scrolls = del[held.scrolls, old]
+    remember['lory.gui', held]
+    _turn[]
 
 --- what the controls keep between frames: the last turn given a field
 struct Turns [last]
@@ -1585,6 +1621,13 @@ struct Turns [last]
 --- whether the id is the control's own or one of its parts' (`id:…`)
 fn _ours[e_id, id]
     e_id eq id or starts[e_id, '`id`:']
+
+--- whether the box of that id holds the point (CSS pixels)
+fn _in_part[shown, part, x, y]
+    if not (part in shown.boxes)
+        return false
+    b = shown.boxes[part]
+    x gte b[0] and y gte b[1] and x lt b[0] + b[2] and y lt b[1] + b[3]
 
 --- the part of the control whose box holds the point (CSS pixels), or ''
 fn _part_at[shown, id, x, y]
@@ -1596,29 +1639,14 @@ fn _part_at[shown, id, x, y]
                 hit = k
     hit
 
---- whether the focus stands on one of the control's parts once the frame
---- is answered, as far as the frame shows it: an edit, a submit or a move
---- by arrows among them puts it there; then, in the frame's order, a press
---- on one of them puts it there and a press elsewhere or Tab takes it
---- away. (Tab into the control is not seen until the reader types: gui
---- does not say where its focus is.)
-fn _focus_held[was, id, shown]
-    on = was
-    for e in shown.events
-        if _ours[e.id, id] and (e.act eq 'edit' or e.act eq 'submit' or e.act eq 'rove')
-            on = true
-    c = shown.canvas
-    s = lory.px[c]
-    evs = lory.events[c]
-    i = 0
-    while i lt len[evs]
-        e = evs[i]
+--- whether the frame pressed somewhere (a press gives the focus to the
+--- control it reaches, or to none: `gui.focused_id`, once the tree is
+--- shown, says where the frame left it)
+fn _pressed_down[c]
+    for e in lory.events[c]
         if e.on eq 'down'
-            on = _part_at[shown, id, e.x / s, e.y / s] ne ''
-        if e.on eq 'key' and e.key eq 'Tab'
-            on = false
-        i = i + 1
-    on
+            return true
+    false
 
 --- the events of the frame of that id
 fn _events_of[shown, id]
@@ -2114,11 +2142,12 @@ fn _code_box_at[shown, id, size, x, y]
 --- ('' none), whether its list is open, the entry the keys stand on (-1
 --- none), whether its field has the focus, the field's turn (`gen`),
 --- whether the reader has typed since the list opened (else every choice
---- is listed), and whether a choice was made this frame (`picked`)
-struct Combo [query, chosen, open, active, focused, gen, typed, picked]
+--- is listed), whether a choice was made this frame (`picked`), and the
+--- first entry its list showed (`first`)
+struct Combo [query, chosen, open, active, focused, gen, typed, picked, first]
 
 fn combo_of[chosen = '']
-    Combo[chosen, chosen, false, -1, false, 0, false, false]
+    Combo[chosen, chosen, false, -1, false, 0, false, false, 0]
 
 --- the choices the list shows: those the words typed are found in, in
 --- the prefix order (every one until the reader types)
@@ -2134,10 +2163,14 @@ fn combo_choices[s, choices, prefix = true]
 --- and Page Up to its first, End and Page Down to its last; Enter or a
 --- press chooses, Escape closes it and puts back the words of the choice
 --- made, Tab chooses the entry the keys stand on and moves on, and a press
---- elsewhere closes it. `combobox_after` answers the reader.
+--- elsewhere closes it. A list of more than `most` shows those round the
+--- entry the keys stand on. `combobox_after` answers the reader.
 fn combobox[id, s, choices, hint = '', wide = 240.0, most = 8, prefix = true]
     field_id = '`id`:field:`s.gen`'
+    --- (the list hangs from the field's row, no stop of Tab, so its entries
+    --- do not stand between the field and what follows it)
     field = gui.row[[gui.sized[gui.field[field_id, s.query, hint = hint], wide]]]
+    field.id = '`id`:stand'
     if not s.open
         return gui.column[[field], gap = 0.0]
     listed = combo_choices[s, choices, prefix = prefix]
@@ -2145,14 +2178,25 @@ fn combobox[id, s, choices, hint = '', wide = 240.0, most = 8, prefix = true]
     q = ''
     if s.typed
         q = s.query
-    for i in range[min[most, len[listed]]]
+    from = _first_listed[s, len[listed], most]
+    for i in range[from, min[from + most, len[listed]]]
         choice = listed[i]
         flags = _one[i eq s.active] + 2.0 * _one[choice eq s.chosen]
         items = push[items, gui.drawn['`id`:opt:`i`', flags, wide - 12.0, 32.0, _option_painted, lo = i + 0.0, words = '`id`\n`q`\n`choice`']]
     if len[items] eq 0
         items = push[items, gui.note['Nothing found']]
-    list = gui.layer['`id`:list', [gui.column[items, gap = 2.0]], at = field_id, side = 'bottom', align = 'start', gap = 4.0, wide = wide, pad = 6.0]
+    list = gui.layer['`id`:list', [gui.column[items, gap = 2.0]], at = '`id`:stand', side = 'bottom', align = 'start', gap = 4.0, wide = wide, pad = 6.0]
     gui.column[[field, list], gap = 0.0]
+
+--- the first entry a list of `n` shows, `most` of them: the first it
+--- showed, or as far from it as brings in the one the keys stand on
+fn _first_listed[s, n, most]
+    from = max[0, min[s.first, n - most]]
+    if s.active gte from + most
+        from = s.active - most + 1
+    if s.active gte 0 and s.active lt from
+        from = s.active
+    from
 
 fn _option_painted[d]
     out = _option_drawing[d]
@@ -2201,13 +2245,20 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
     field = '`id`:field:`s.gen`'
     s.picked = false
     listed = combo_choices[s, choices, prefix = prefix]
+    if s.open
+        s.first = _first_drawn[shown, id, len[listed]]
     was = s.focused
+    s.focused = gui.focused_id[] eq field
+    if s.open and _pressed_down[c] and _on_list[id, shown]
+        --- (a press on the list leaves the field typed in)
+        s.focused = true
+        gui.focus[field, s.query]
     for e in shown.events
         if e.id eq field and e.act eq 'edit'
             s.query = e.words
             s.typed = true
             s.open = true
-            s.focused = true
+            s.first = 0
             listed = combo_choices[s, choices, prefix = prefix]
             s.active = -1
             if len[listed] gt 0
@@ -2215,7 +2266,6 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
             if e.words eq '' and not free
                 s.chosen = ''
         if e.id eq field and e.act eq 'submit'
-            s.focused = true
             if s.open and s.active gte 0 and s.active lt len[listed]
                 s = _combo_picked[s, id, listed[s.active]]
             else if free
@@ -2223,7 +2273,6 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
             else if s.open
                 s = _combo_closed[s, id, free]
         if e.id eq id and e.act eq 'pick'
-            s.focused = true
             s = _combo_picked[s, id, e.words]
         if e.id eq '`id`:list' and e.act eq 'dismiss'
             s = _combo_closed[s, id, free]
@@ -2231,11 +2280,6 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
     i = 0
     while i lt len[evs]
         e = evs[i]
-        if e.on eq 'down'
-            at = _part_at[shown, id, e.x / px, e.y / px]
-            s.focused = at ne ''
-            if at eq '' and s.open
-                s = _combo_closed[s, id, free]
         if e.on eq 'move' and s.open
             at = _part_at[shown, id, e.x / px, e.y / px]
             if starts[at, '`id`:opt:']
@@ -2245,13 +2289,40 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
         if e.on eq 'key' and (s.focused or was)
             s = _combo_keyed[s, id, e.key, e.shift, listed, choices, free]
         i = i + 1
+    --- (the field left: a press elsewhere, or the focus given to another)
+    if s.open and not s.focused
+        s = _combo_closed[s, id, free]
     s
+
+--- the first entry of the list the frame showed (0 where it showed none)
+fn _first_drawn[shown, id, n]
+    i = 0
+    while i lt n
+        if '`id`:opt:`i`' in shown.boxes
+            return i
+        i = i + 1
+    0
+
+--- whether the focus stands on the list's entries, or on nothing after a
+--- press on the list between them
+fn _on_list[id, shown]
+    at = gui.focused_id[]
+    if starts[at, '`id`:opt:']
+        return true
+    if at ne ''
+        return false
+    px = lory.px[shown.canvas]
+    for e in lory.events[shown.canvas]
+        if e.on eq 'down' and _in_part[shown, '`id`:list', e.x / px, e.y / px]
+            return true
+    false
 
 --- the list opened, the keys standing on the choice made (or the first,
 --- or the last going up), every choice listed
 fn _combo_opened[s, choices, up]
     s.open = true
     s.typed = false
+    s.first = 0
     s.active = -1
     for i in range[len[choices]]
         if choices[i] eq s.chosen
@@ -2286,7 +2357,6 @@ fn _combo_keyed[s, id, key, shift, listed, choices, free]
             s = _combo_picked[s, id, listed[s.active]]
         else if s.open
             s = _combo_closed[s, id, free]
-        s.focused = false
     s
 
 --- a choice made: written in the field (its caret at the end, where the
@@ -2298,9 +2368,13 @@ fn _combo_picked[s, id, choice]
     s.active = -1
     s.typed = false
     s.picked = true
+    _combo_given[s, id, choice]
+
+--- the field given words, and the focus again where it had it
+fn _combo_given[s, id, words]
+    s.gen = _turned_from['`id`:field:`s.gen`']
     if s.focused
-        s.gen = _turn[]
-        gui.focus['`id`:field:`s.gen`', choice]
+        gui.focus['`id`:field:`s.gen`', words]
     s
 
 --- the list closed and the words of the choice made put back (or, `free`,
@@ -2316,9 +2390,7 @@ fn _combo_closed[s, id, free]
         return s
     if s.query ne s.chosen
         s.query = s.chosen
-        if s.focused
-            s.gen = _turn[]
-            gui.focus['`id`:field:`s.gen`', s.chosen]
+        s = _combo_given[s, id, s.chosen]
     s
 
 --- ---- a field kept to a mask ----
@@ -3426,6 +3498,102 @@ test a_combobox_closed_by_escape_puts_back_the_choice_and_opens_on_it_by_the_arr
     s.open
     s = _fruit_after[s, _press[880.0, 680.0]]
     not s.open and not s.focused
+
+test choices_are_found_past_a_letter_whose_small_form_is_longer[]
+    match_ranges['İKİZLER', 'r'] eq [[6, 7]]
+    match_ranges['İKİZLER', 'k'] eq [[1, 2]]
+    match_ranges['İKİZLER', 'zle'] eq [[3, 6]]
+    matching[['İKİZLER', 'Kiraz', 'Ada İzmir'], 'i'] eq ['İKİZLER', 'Ada İzmir', 'Kiraz']
+    matching[['İKİZLER', 'Kiraz'], 'r'] eq ['İKİZLER', 'Kiraz']
+    --- (what a pattern would read is found as it is written)
+    match_ranges['C++ (old)', '+ ('] eq [[2, 5]]
+    match_ranges['Οδός', 'σ'] eq [[3, 4]]
+
+--- a combobox and a field after it, one page
+fn _fruit_and_next[s, words]
+    gui.column[[_fruits[s], gui.field['next', words]], gap = 200.0]
+
+fn _fruit_answered[s, items]
+    combobox_after['fruit', s, _fruit_list[], _shown[_fruit_and_next[s, ''], items]]
+
+--- the combobox with `ap` typed in it, its list open
+fn _fruit_typed[]
+    s = combo_of['']
+    first = _first[_fruit_and_next[s, '']]
+    s = _fruit_answered[s, _press_on[first, 'fruit:field:0']]
+    _fruit_answered[s, [_text['a'], _text['p']]]
+
+test tab_from_an_open_combobox_chooses_and_goes_on_to_the_next_control[]
+    s = _fruit_typed[]
+    s.open
+    s = _fruit_answered[s, _one_of[_key['Tab']]]
+    s.chosen eq 'Apple' and not s.open and not s.focused
+    gui.focused_id[] eq 'next'
+    --- (what is typed goes to the next field, and nothing to the first)
+    after = _shown[_fruit_and_next[s, ''], _one_of[_text['z']]]
+    _said[after, 'next'] eq ['edit z 0']
+    s = combobox_after['fruit', s, _fruit_list[], after]
+    s.query eq 'Apple' and not s.open
+    --- (Shift and Tab come back to the words chosen)
+    s = _fruit_answered[s, _one_of['{"type": "key", "key": "Tab", "code": "Tab", "shift": true}']]
+    s.focused
+    _said[_shown[_fruit_and_next[s, 'z'], _one_of[_text['s']]], 'fruit:field:`s.gen`'] eq ['edit Apples 0']
+
+test a_press_on_another_field_while_the_list_is_open_keeps_the_focus_there[]
+    s = _fruit_typed[]
+    seen = _shown[_fruit_and_next[s, ''], []]
+    s = _fruit_answered[s, _press_on[seen, 'next']]
+    not s.open and s.query eq '' and not s.focused
+    gui.focused_id[] eq 'next'
+
+test a_press_on_the_list_keeps_the_field_typed_in[]
+    s = _fruit_typed[]
+    seen = _shown[_fruit_and_next[s, ''], []]
+    --- (put down on an entry and let go of off it: nothing chosen)
+    m = _mid[seen, 'fruit:opt:1']
+    s = _fruit_answered[s, _one_of[_at['down', m[0], m[1]]]]
+    s = _fruit_answered[s, _one_of[_at['up', m[0], m[1] + 300.0]]]
+    s.chosen eq ''
+    s = _fruit_answered[s, _one_of[_text['r']]]
+    s.query eq 'apr'
+
+--- a list longer than the entries it shows
+fn _letters_list[]
+    ['A one', 'A two', 'A three', 'A four', 'A five', 'A six', 'A seven', 'A eight', 'A nine', 'A ten', 'A eleven', 'A twelve']
+
+fn _letters_after[s, items]
+    combobox_after['many', s, _letters_list[], _shown[combobox['many', s, _letters_list[]], items]]
+
+test the_entry_the_keys_stand_on_is_among_those_the_list_shows[]
+    s = combo_of['']
+    first = _first[combobox['many', s, _letters_list[]]]
+    s = _letters_after[s, _press_on[first, 'many:field:0']]
+    s = _letters_after[s, _one_of[_key['ArrowDown']]]
+    s.open and s.active eq 0
+    s = _letters_after[s, [_key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown']]]
+    s.active eq 9
+    seen = _shown[combobox['many', s, _letters_list[]], []]
+    'many:opt:9' in seen.boxes and 'many:opt:2' in seen.boxes
+    not ('many:opt:1' in seen.boxes) and not ('many:opt:10' in seen.boxes)
+    --- (back up, the entries shown stay until the keys leave them)
+    s = _letters_after[s, _one_of[_key['ArrowUp']]]
+    seen = _shown[combobox['many', s, _letters_list[]], []]
+    'many:opt:9' in seen.boxes and 'many:opt:2' in seen.boxes
+    s = _letters_after[s, _one_of[_key['Home']]]
+    seen = _shown[combobox['many', s, _letters_list[]], []]
+    'many:opt:0' in seen.boxes and not ('many:opt:8' in seen.boxes)
+    s = _letters_after[s, _one_of[_key['End']]]
+    s = _letters_after[s, _one_of[_key['Enter']]]
+    s.chosen eq 'A twelve'
+
+test a_combobox_set_aside_opens_nothing[]
+    s = combo_of['']
+    off = gui.disabled[_fruits[s]]
+    first = _first[off]
+    s = combobox_after['fruit', s, _fruit_list[], _shown[off, _press_on[first, 'fruit:field:0']]]
+    not s.focused
+    s = combobox_after['fruit', s, _fruit_list[], _shown[off, _one_of[_key['ArrowDown']]]]
+    not s.open
 
 test a_masked_field_writes_the_masks_characters_as_it_is_typed[]
     s = masked_of['', 'phone']
