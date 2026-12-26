@@ -288,8 +288,6 @@ fn with_width[unit, width]
 
 --- ---- what the page does ----
 
---- a slow oscillator's place `from` seconds after it started at
---- `degrees`, in degrees from 0 to 360
 --- `n` samples of a slow oscillator: a wave of
 --- `hz`, `amplitude` of it, laid from `low` to `high`, `degrees` into its
 --- wave when it started, `from` seconds before the first
@@ -299,49 +297,56 @@ fn _lfo[wave, hz, amplitude, low, high, degrees, from, n, rate]
     xs = source.rendered_after[o, zeros[n] + hz, rate, gone - floor[gone]]
     low + (high - low) * ((xs * amplitude + 1.0) * 0.5)
 
---- samples from `a` to `b` of a delay line read `delays` samples late
---- (one delay a sample, a fraction read between the two nearest as the
---- page's delay reads), nothing before the first
-fn _read_between[xs, delays, a, b]
-    n = len[xs]
-    pad = 2 + int[ceil[max[delays]]]
-    line = concat[concat[zeros[pad], xs], zeros[1]]
-    p = (0.0 + range[a, b]) + pad - slice[delays, a, b]
-    k = clip[floor[p], 0.0, 0.0 + pad + n - 1]
+--- how many zeros a delay line needs before its samples for delays up to
+--- `longest` samples
+fn _room_for[longest]
+    2 + int[ceil[longest]]
+
+--- a delay line: samples with `room` zeros before them and one after
+fn _lined[xs, room]
+    flatten[concat[concat[zeros[room], xs], zeros[1]]]
+
+--- samples from `a` to `b` of a delay line with `room` zeros before it,
+--- read `delays` samples late (one delay a sample, a fraction read
+--- between the two nearest as the page's delay reads), nothing before the
+--- first
+fn _read_between[line, room, delays, a, b]
+    p = (0.0 + range[a, b]) + room - slice[delays, a, b]
+    k = clip[floor[p], 0.0, 0.0 + len[line] - 2]
     f = p - k
-    (1.0 - f) .* line[k] + f .* line[k + 1.0]
+    flatten[(1.0 - f) .* line[k] + f .* line[k + 1.0]]
 
 --- samples read `delays` samples late
 fn _read_at[xs, delays]
     if len[xs] eq 0
         return zeros[0]
-    _read_between[xs, delays, 0, len[xs]]
-
---- samples with `piece` added from `at` on
-fn _added_at[xs, piece, at]
-    n = len[xs]
-    e_at = min[n, at + len[piece]]
-    if e_at lte at
-        return xs
-    concat[concat[slice[xs, 0, at], slice[xs, at, e_at] + slice[piece, 0, e_at - at]], slice[xs, e_at, n]]
+    room = _room_for[max[delays]]
+    _read_between[_lined[xs, room], room, delays, 0, len[xs]]
 
 --- samples through a delay line `delays` samples long (one a sample)
 --- that feeds `feedback` of what it gives back into itself: the page
 --- closes a loop a render quantum (128 samples) late, so each time round
---- takes 128 samples more than the delay
+--- takes 128 samples more than the delay. (The line is written where it
+--- is: a copy of it for each run of samples would take as long as the
+--- square of the sound.)
 fn _looped[xs, delays, feedback]
-    if feedback eq 0.0
-        return _read_at[xs, delays]
     n = len[xs]
+    if feedback eq 0.0 or n eq 0
+        return _read_at[xs, delays]
     block = max[1, int[floor[min[delays]]] + 127]
-    line = xs
-    out = zeros[0]
+    room = _room_for[max[delays]]
+    line = _lined[xs, room]
+    out = zeros[n]
     a = 0
     while a lt n
         b = min[n, a + block]
-        piece = _read_between[line, delays, a, b]
-        out = concat[out, piece]
-        line = _added_at[line, piece * feedback, a + 128]
+        piece = _read_between[line, room, delays, a, b]
+        i = a
+        while i lt b
+            out[i] = piece[i - a]
+            if i + 128 lt n
+                line[room + i + 128] = line[room + i + 128] + piece[i - a] * feedback
+            i = i + 1
         a = b
     out
 
@@ -449,20 +454,29 @@ fn _pitch_shifted[unit, xs, from, rate]
     keep_first = cos[fade * (pi * 0.5)]
     keep_second = sin[fade * (pi * 0.5)]
     after = zeros[n] + unit.delay * rate
-    if unit.feedback eq 0.0
+    if unit.feedback eq 0.0 or n eq 0
         shifted = _read_at[xs, first] .* keep_first + _read_at[xs, second] .* keep_second
         return _read_at[shifted, after]
-    line = xs
-    shifted = zeros[0]
-    out = zeros[0]
+    room = _room_for[max[max[first], max[second]]]
+    line = _lined[xs, room]
+    room_after = _room_for[unit.delay * rate]
+    shifted = _lined[zeros[n], room_after]
+    out = zeros[n]
     a = 0
     while a lt n
         b = min[n, a + 128]
-        piece = _read_between[line, first, a, b] .* slice[keep_first, a, b] + _read_between[line, second, a, b] .* slice[keep_second, a, b]
-        shifted = concat[shifted, piece]
-        heard = _read_between[_grown[shifted, n], after, a, b]
-        out = concat[out, heard]
-        line = _added_at[line, heard * unit.feedback, a + 128]
+        piece = _read_between[line, room, first, a, b] .* slice[keep_first, a, b] + _read_between[line, room, second, a, b] .* slice[keep_second, a, b]
+        i = a
+        while i lt b
+            shifted[room_after + i] = piece[i - a]
+            i = i + 1
+        heard = _read_between[shifted, room_after, after, a, b]
+        i = a
+        while i lt b
+            out[i] = heard[i - a]
+            if i + 128 lt n
+                line[room + i + 128] = line[room + i + 128] + heard[i - a] * unit.feedback
+            i = i + 1
         a = b
     out
 
@@ -608,22 +622,28 @@ fn _ping_ponged[unit, s]
     w = sound.widened[s]
     n = len[w.left]
     delays = zeros[n] + unit.delay * rate
-    line_left = w.left
-    line_right = _read_at[w.right, delays]
+    late = _read_at[w.right, delays]
     if unit.feedback eq 0.0
-        return sound.stereo[rate, _read_at[line_left, delays], _read_at[line_right, delays]]
+        return sound.stereo[rate, _read_at[w.left, delays], _read_at[late, delays]]
     block = max[1, int[floor[unit.delay * rate]] + 127]
-    left = zeros[0]
-    right = zeros[0]
+    room = _room_for[unit.delay * rate]
+    line_left = _lined[w.left, room]
+    line_right = _lined[late, room]
+    left = zeros[n]
+    right = zeros[n]
     a = 0
     while a lt n
         b = min[n, a + block]
-        piece_left = _read_between[line_left, delays, a, b]
-        piece_right = _read_between[line_right, delays, a, b]
-        left = concat[left, piece_left]
-        right = concat[right, piece_right]
-        line_right = _added_at[line_right, piece_left * unit.feedback, a + 128]
-        line_left = _added_at[line_left, piece_right * unit.feedback, a + 128]
+        piece_left = _read_between[line_left, room, delays, a, b]
+        piece_right = _read_between[line_right, room, delays, a, b]
+        i = a
+        while i lt b
+            left[i] = piece_left[i - a]
+            right[i] = piece_right[i - a]
+            if i + 128 lt n
+                line_right[room + i + 128] = line_right[room + i + 128] + piece_left[i - a] * unit.feedback
+                line_left[room + i + 128] = line_left[room + i + 128] + piece_right[i - a] * unit.feedback
+            i = i + 1
         a = b
     sound.stereo[rate, left, right]
 
@@ -792,6 +812,22 @@ test each_echo_comes_a_render_quantum_after_its_delay[]
     _where_loud[slice[p.left, 0, 4000], 0.000001] eq [1000, 3128, 3256]
     _where_loud[slice[p.right, 0, 4000], 0.000001] eq [2000, 2128]
     abs[p.right[2128] - 0.5] lt 0.000001
+
+test an_effect_of_nothing_is_nothing[]
+    s = sound.mono[8000.0, zeros[0]]
+    for name in names[]
+        unit = with_delay[named[name], 0.01, 0.5]
+        len[applied_over[unit, s, 0.0, 0.0].left] eq 0
+
+test an_echo_takes_as_long_as_its_sound_does[]
+    --- (no delay over 400,000 samples: a copy of the sound for each time
+    --- the loop comes round takes half a minute)
+    began = now[]
+    out = _looped[_click[400000, 0], zeros[400000], 0.5]
+    now[] - began lt 10.0
+    out[0] eq 1.0
+    out[128] eq 0.5
+    out[256] eq 0.25
 
 test the_sweeps_start_at_their_phase[]
     s = sound.mono[16000.0, _click[400, 0]]
