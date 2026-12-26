@@ -1076,7 +1076,8 @@ fn _doc_of[id]
 --- by the wheel, or by the arrows and Page Up and Page Down while it has
 --- the focus. Typing reads the words again a tenth of a second after it
 --- stops; Control or Command with Z goes back a step, with Shift (or Y)
---- forward again. `markdown_after` answers the reader.
+--- forward again, the caret after what the step changed.
+--- `markdown_after` answers the reader.
 fn markdown_editor[id, s, wide = 640.0, lines = 14]
     half = (wide - 12.0) / 2.0
     tall = lines * 21.0 + 16.0
@@ -1094,9 +1095,21 @@ fn markdown_viewer[id, doc, scroll = 0.0, wide = 320.0, tall = 240.0]
     _doc_kept[id, doc]
     gui.row[[gui.drawn[id, scroll, wide, tall, _preview_painted, words = id]]]
 
---- a number no field of the editors has had for its turn (gui keeps each
---- id's caret, and `gui.focus` sets none: a new id puts it at the end)
-fn _turn[]
+--- a number no field of the editors has had for its turn: gui keeps the
+--- words and the caret of every field typed in, so a field given other
+--- words while it has the focus takes them under an id it never had (what
+--- gui held of its last one, `old`, let go of)
+fn _turned_from[old]
+    gui_held = recall['lory.gui', gui._fresh[]]
+    if old in gui_held.texts
+        gui_held.texts = del[gui_held.texts, old]
+    if old in gui_held.carets
+        gui_held.carets = del[gui_held.carets, old]
+    if old in gui_held.anchors
+        gui_held.anchors = del[gui_held.anchors, old]
+    if old in gui_held.scrolls
+        gui_held.scrolls = del[gui_held.scrolls, old]
+    remember['lory.gui', gui_held]
     held = recall['lory.editors.turn', Turns[0]]
     held.last = held.last + 1
     remember['lory.editors.turn', held]
@@ -1120,10 +1133,9 @@ fn markdown_after[id, s, shown]
             s.future = _no_words[]
             s.text = e.words
             s.due = t + 100.0
-            s.focused = true
         if e.id eq '`id`:preview' and e.act eq 'change'
             s.scroll = e.num
-    s.focused = _focus_kept[s.focused, '`id`:field:', shown]
+    s.focused = starts[gui.focused_id[], '`id`:field:']
     if s.focused
         for e in lory.events[c]
             if e.on eq 'key' and (e.ctrl or e.meta) and lower[e.key] eq 'z' and not e.shift
@@ -1141,25 +1153,33 @@ fn _stepped_back[s, id, t]
     if n eq 0
         return s
     s.future = push[s.future, s.text]
-    s.text = s.past[n - 1]
+    words = s.past[n - 1]
     s.past = slice[s.past, 0, n - 1]
-    s.kept_at = -100000.0
-    s.due = t
-    s.gen = _turn[]
-    gui.focus['`id`:field:`s.gen`', s.text]
-    s
+    _words_put[s, id, t, words]
 
 fn _stepped_on[s, id, t]
     n = len[s.future]
     if n eq 0
         return s
     s.past = push[s.past, s.text]
-    s.text = s.future[n - 1]
+    words = s.future[n - 1]
     s.future = slice[s.future, 0, n - 1]
+    _words_put[s, id, t, words]
+
+--- the words of a step put in the field, its caret after what of them the
+--- step changed, where typing goes on
+fn _words_put[s, id, t, words]
+    at = _changed_to[s.text, words]
+    s.text = words
     s.kept_at = -100000.0
     s.due = t
-    s.gen = _turn[]
-    gui.focus['`id`:field:`s.gen`', s.text]
+    s.gen = _turned_from['`id`:field:`s.gen`']
+    field = '`id`:field:`s.gen`'
+    gui.focus[field, words]
+    held = recall['lory.gui', gui._fresh[]]
+    held.carets[field] = at
+    held.anchors[field] = at
+    remember['lory.gui', held]
     s
 
 --- whether the focus stays in a part whose id starts so, as far as the
@@ -1185,6 +1205,25 @@ fn _focus_kept[was, prefix, shown]
         if e.on eq 'key' and e.key eq 'Tab'
             on = false
     on
+
+--- how many characters of the words stand before what they end with as
+--- `was` does: the end of what changed
+fn _changed_to[was, words]
+    a = _letters_of[was]
+    b = _letters_of[words]
+    n = min[len[a], len[b]]
+    head = 0
+    while head lt n and a[head] eq b[head]
+        head = head + 1
+    tail = 0
+    while tail lt n - head and a[len[a] - 1 - tail] eq b[len[b] - 1 - tail]
+        tail = tail + 1
+    len[b] - tail
+
+fn _letters_of[words]
+    if words eq ''
+        return _no_words[]
+    split[words, '']
 
 --- ---- the preview, drawn by Lory ----
 
@@ -1906,6 +1945,60 @@ test a_markdown_editor_reads_its_words_again_a_tenth_of_a_second_after_typing_st
     s.text eq '# Hi'
     s = markdown_after['md', s, _shown[_notes[s], _one_of[_key_with['y', 'ctrl']], t = 1600.0]]
     s.text eq '# Hi?'
+
+--- the editor with a field after it, and what it holds after a frame's
+--- input at `t`
+fn _page[s]
+    gui.column[[_notes[s], gui.field['title', '']]]
+
+fn _page_after[s, items, t]
+    markdown_after['md', s, _shown[_page[s], items, t = t]]
+
+--- how many of the editor's fields gui holds the words of
+fn _fields_held[]
+    n = 0
+    for id in keys[recall['lory.gui', gui._fresh[]].texts]
+        if starts[id, 'md:field:']
+            n = n + 1
+    n
+
+test a_step_back_or_forward_leaves_the_caret_where_the_change_was[]
+    s = notes_of['one two']
+    first = _first[_page[s]]
+    s = _page_after[s, _press_on[first, 'md:field:0'], 1000.0]
+    s = _page_after[s, [_key['Home'], _text['a ']], 3000.0]
+    s.text eq 'a one two'
+    held = _fields_held[]
+    s = _page_after[s, _one_of[_key_with['z', 'ctrl']], 4000.0]
+    s.text eq 'one two'
+    s = _page_after[s, _one_of[_text['b ']], 5000.0]
+    s.text eq 'b one two'
+    s = _page_after[s, _one_of[_key_with['z', 'ctrl']], 6000.0]
+    s = _page_after[s, _one_of[_key_with['y', 'ctrl']], 7000.0]
+    s = _page_after[s, _one_of[_text['c ']], 9000.0]
+    s.text eq 'b c one two'
+    --- (and gui is left holding the words of no field it had before)
+    _fields_held[] eq held
+
+test control_with_z_goes_back_wherever_the_focus_came_to_the_words_from[]
+    s = notes_of['one']
+    first = _first[_page[s]]
+    s = _page_after[s, _press_on[first, 'md:field:0'], 1000.0]
+    s = _page_after[s, _one_of[_text['!']], 3000.0]
+    s = _page_after[s, [_key['Tab'], _key['Tab']], 4000.0]
+    gui.focused_id[] eq 'title'
+    s = _page_after[s, _one_of[_key_with['z', 'ctrl']], 5000.0]
+    s.text eq 'one!'
+    back = '{"type": "key", "key": "Tab", "code": "Tab", "shift": true}'
+    s = _page_after[s, [back, back], 6000.0]
+    s = _page_after[s, _one_of[_key_with['z', 'ctrl']], 7000.0]
+    s.text eq 'one'
+    --- (the program gives the focus to another field: its keys are its own)
+    s = _page_after[s, _one_of[_text['?']], 9000.0]
+    s.text eq 'one?'
+    gui.focus['title', '']
+    s = _page_after[s, _one_of[_key_with['z', 'ctrl']], 10000.0]
+    s.text eq 'one?'
 
 test a_markdown_preview_is_drawn_and_scrolled_by_the_wheel_to_its_end[]
     long = []
