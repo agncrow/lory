@@ -196,16 +196,18 @@ fn hits_words[hits]
 
 --- what Kite keeps of a chart between frames: the datasets the legend has
 --- turned from what the program says (hidden where it says shown, and
---- shown where it says hidden), the values a pie's legend has hidden, its
---- marks' motion, the size it was last laid at, whether it has been laid
---- again since its first (a chart is laid again at each update),
---- the marks the pointer was over (their words), the place the arrow keys
---- have reached (-1: none) and how many frames it has been drawn
-struct Kept [turned, points_hidden, motion, width, height, laid_before, over, current, frames]
+--- shown where it says hidden), the values a pie's legend has turned the
+--- same way, its marks' motion, the size it was last laid at, whether it
+--- has been laid again since its first (a chart is laid again at each
+--- update), the marks the pointer was over (their words), the place the
+--- arrow keys have reached (-1: none), how many frames it has been drawn,
+--- and the datasets' labels when the legend was last pressed (`turned`
+--- goes by their places then)
+struct Kept [turned, points_hidden, motion, width, height, laid_before, over, current, frames, names]
 
 fn _fresh[]
     still = charts_marks.no_layers[]
-    Kept[slice[[false], 0, 0], charts_model.no_numbers[], charts_motion.Motion[still, still, 0.0, 0.0, 'linear'], 0.0, 0.0, false, '', -1, 0]
+    Kept[slice[[false], 0, 0], charts_model.no_numbers[], charts_motion.Motion[still, still, 0.0, 0.0, 'linear'], 0.0, 0.0, false, '', -1, 0, slice[[''], 0, 0]]
 
 fn _kept_key[id]
     'kite.charts/`id`/kept'
@@ -229,9 +231,10 @@ fn held_of[ch]
 
 fn _held_applied[ch0, kept]
     ch = ch0
+    turned = _turned_now[ch, kept]
     d = 0
-    while d lt len[ch.sets] and d lt len[kept.turned]
-        if kept.turned[d]
+    while d lt len[turned]
+        if turned[d]
             s = ch.sets[d]
             s.hidden = not s.hidden
             all_sets = ch.sets
@@ -239,39 +242,69 @@ fn _held_applied[ch0, kept]
             ch.sets = all_sets
         d = d + 1
     for v in kept.points_hidden
-        if not charts_model.point_hidden[ch, int[v]]
-            ch.hidden_points = push[ch.hidden_points, v]
+        ch.hidden_points = _place_turned[ch.hidden_points, int[v]]
     ch.laid_before = ch.laid_before or kept.laid_before
     ch
 
+--- which of the chart's datasets the legend has turned: each is followed
+--- by its label where datasets have come or gone since, and by its place
+--- where as many stand there under other labels
+fn _turned_now[ch, kept]
+    out = slice[[false], 0, 0]
+    for s in ch.sets
+        out = push[out, false]
+    d = 0
+    while d lt len[kept.turned]
+        if kept.turned[d]
+            at = _place_named[ch, kept.names[d], d]
+            if at lt 0 and len[ch.sets] eq len[kept.names]
+                at = d
+            if at gte 0
+                out[at] = true
+        d = d + 1
+    out
+
+--- the place of the dataset of that label, the one at `d` before any
+--- other (-1: none has it)
+fn _place_named[ch, label, d]
+    at = -1
+    i = 0
+    while i lt len[ch.sets]
+        if ch.sets[i].label eq label and (at lt 0 or i eq d)
+            at = i
+        i = i + 1
+    at
+
 --- what is kept once a legend item is pressed: its dataset turned, or
---- (where the chart's arcs are its values) its value hidden or shown
+--- (where the chart's arcs are its values) its value
 fn _toggled_kept[kept0, ch, it]
     kept = kept0
     kept.laid_before = true
     if charts_model.arcs_kind[ch.form]
-        if _has_place[kept.points_hidden, it.index]
-            left = charts_model.no_numbers[]
-            for v in kept.points_hidden
-                if int[v] ne it.index
-                    left = push[left, v]
-            kept.points_hidden = left
-        else
-            kept.points_hidden = push[kept.points_hidden, 0.0 + it.index]
+        kept.points_hidden = _place_turned[kept.points_hidden, it.index]
         return kept
-    turned = kept.turned
-    while len[turned] lt len[ch.sets]
-        turned = push[turned, false]
+    turned = _turned_now[ch, kept]
     if it.set gte 0 and it.set lt len[turned]
         turned[it.set] = not turned[it.set]
     kept.turned = turned
+    kept.names = slice[[''], 0, 0]
+    for s in ch.sets
+        kept.names = push[kept.names, s.label]
     kept
 
-fn _has_place[vs, i]
-    for v in vs
+--- the places without the `i`th where it is among them, with it where it
+--- is not
+fn _place_turned[places, i]
+    out = charts_model.no_numbers[]
+    met = false
+    for v in places
         if int[v] eq i
-            return true
-    false
+            met = true
+        else
+            out = push[out, v]
+    if not met
+        out = push[out, 0.0 + i]
+    out
 
 --- ---- drawing it ----
 
@@ -460,12 +493,12 @@ fn _keyed_to[from, keyed, labels, layers]
     n = labels
     for layer in layers
         n = max[n, len[layer.marks]]
-    at = from
+    at = min[from, n - 1]
     i = 0
     while i lt len[keyed]
         k = keyed[i]
         if k eq 'ArrowRight' or k eq 'ArrowDown'
-            at = min[at + 1, n - 1]
+            at = at + 1
         else if k eq 'ArrowLeft' or k eq 'ArrowUp'
             at = max[at - 1, 0]
         else if k eq 'Home'
@@ -474,6 +507,7 @@ fn _keyed_to[from, keyed, labels, layers]
             at = n - 1
         else if k eq 'Escape'
             at = -1
+        at = min[at, n - 1]
         i = i + 1
     at
 
@@ -642,6 +676,26 @@ test the_legend_turns_a_dataset_and_a_pie_hides_a_value[]
     slice_item = laid[pie, 300.0, 300.0].legend.items[2]
     hidden = _toggled_kept[_fresh[], pie, slice_item]
     charts_model.point_hidden[_held_applied[pie, hidden], 2]
+    pie.hidden_points = [2.0]
+    not charts_model.point_hidden[_held_applied[pie, hidden], 2]
+
+test the_legend_s_choice_goes_with_its_dataset[]
+    ch = chart_of['t', 'line', ['a', 'b']]
+    one = dataset['', 'one', [1.0, 2.0]]
+    two = dataset['', 'two', [2.0, 1.0]]
+    three = dataset['', 'three', [3.0, 1.0]]
+    whole = with_set[with_set[with_set[ch, one], two], three]
+    kept = _toggled_kept[_fresh[], whole, laid[whole, 400.0, 300.0].legend.items[1]]
+    fewer = with_set[with_set[ch, two], three]
+    _held_applied[fewer, kept].sets[0].hidden
+    not _held_applied[fewer, kept].sets[1].hidden
+    gone = with_set[with_set[ch, one], three]
+    not _held_applied[gone, kept].sets[1].hidden
+    _held_applied[whole, kept].sets[1].hidden
+    two.label = 'two, a day on'
+    _held_applied[with_set[with_set[with_set[ch, one], two], three], kept].sets[1].hidden
+    shown = _toggled_kept[kept, fewer, laid[fewer, 400.0, 300.0].legend.items[0]]
+    not _held_applied[fewer, shown].sets[0].hidden
 
 test an_arc_of_no_value_keeps_its_turn_in_a_polar_area[]
     pie = with_set[chart_of['p', 'pie', ['a', 'b', 'c']], dataset['', 'x', [1.0, nan, 1.0]]]
@@ -661,6 +715,9 @@ test the_arrow_keys_move_along_the_places[]
     _keyed_to[2, ['End'], 5, layers] eq 4
     _keyed_to[4, ['ArrowRight', 'ArrowRight'], 5, layers] eq 4
     _keyed_to[3, ['Escape'], 5, layers] eq -1
+    _keyed_to[9, ['ArrowLeft'], 3, layers] eq 1
+    _keyed_to[9, slice[[''], 0, 0], 3, layers] eq 2
+    _keyed_to[-1, ['Home', 'ArrowRight'], 0, layers] eq -1
 
 test marks_alike_are_alike_and_a_moved_one_is_not[]
     ch = with_set[chart_of['m', 'bar', ['a', 'b']], dataset['', 'x', [1.0, 2.0]]]
