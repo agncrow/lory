@@ -4739,6 +4739,8 @@ fn faults_with[pg, flows, sources, inputs, kit_parts, every]
                     found = push[found, 'flow `fl.id`: `s.element` reads the row picked in `s.reads`, and only a stat or a text shows it, in the trial']
                 else if s.column not in pq.columns and s.column not in src.keys
                     found = push[found, 'flow `fl.id`: the `el.type` `s.element` reads the column `s.column` of the row picked in `s.reads`, which the question `pq.id` does not ask for']
+                else if toned_by[s] ne '' and answers_no_more[pq] and toned_by[s] not in concat[pq.columns, src.keys]
+                    found = push[found, 'flow `fl.id`: the `el.type` `s.element` is toned by the column `toned_by[s]` of the row picked in `s.reads`, which the question `pq.id` does not ask for']
             else
                 if a.id eq '' and g.id eq ''
                     found = push[found, 'flow `fl.id`: `s.element` reads `s.reads`, which nothing gives']
@@ -4759,6 +4761,8 @@ fn faults_with[pg, flows, sources, inputs, kit_parts, every]
                         found = push[found, 'flow `fl.id`: the `el.type` `s.element` reads `s.reads`, which is not one row: not in the trial yet']
                     else if s.column not in g.columns
                         found = push[found, 'flow `fl.id`: the `el.type` `s.element` reads the column `s.column`, which `s.reads` does not list']
+                    else if toned_by[s] ne '' and answers_no_more[a] and toned_by[s] not in concat[a.columns, source_named[sources, a.source].keys]
+                        found = push[found, 'flow `fl.id`: the `el.type` `s.element` is toned by the column `toned_by[s]`, which the question `a.id` does not ask for']
                 else if el.type eq 'select' or el.type eq 'tabs' or el.type eq 'radio' or el.type eq 'pagination'
                     --- (a select's choices, a strip of tabs', a radio's or a
                     --- pagination's pages: a column of an output of rows)
@@ -7640,6 +7644,18 @@ fn formats_arg[s]
         return ''
     return ', formats = map[`commas[pairs]`]'
 
+--- whether a question's rows hold the columns it asks for and no other: a
+--- query's do, and custom code's answer may hold one its flow does not say
+--- (the tone beside a stat's words), nor does a combine list what it reads
+fn answers_no_more[a]
+    return a.id ne '' and len[a.columns] gt 0 and not by_code[a] and not combined[a]
+
+--- the column of its row that names a stat's tone, '' where none does
+fn toned_by[s]
+    if starts[s.tone, 'column:']
+        return slice[s.tone, 7, len[s.tone]]
+    return ''
+
 --- the faults of a flow's formats: one Crow does not know, or a format on
 --- what shows no number or moment
 fn format_faults[fl, pg]
@@ -7654,7 +7670,8 @@ fn format_faults[fl, pg]
                 found = push[found, 'flow `fl.id`: `s.element` is a `el.type`, and a tone is a stat\'s (a table\'s columns are toned by their own tone:)']
             else if s.column eq ''
                 found = push[found, 'flow `fl.id`: `s.element` is toned, and names no column its value is']
-            else if s.tone ne 'by-sign' and not starts[s.tone, 'column:'] and not starts[s.tone, 'above:']
+            --- (said as a text, `tone: 'above:5'`, it may lack its pieces)
+            else if s.tone ne 'by-sign' and toned_by[s] eq '' and not (starts[s.tone, 'above:'] and len[pieces] eq 3)
                 found = push[found, 'flow `fl.id`: `s.element` is toned as `s.tone`, which is no tone: by-sign, { column: COLUMN } or { above: NUMBER, is: TONE }']
             else if starts[s.tone, 'above:'] and not is_number_text[pieces[1]]
                 found = push[found, 'flow `fl.id`: `s.element` is toned above `pieces[1]`, which is no number']
@@ -15644,3 +15661,29 @@ test what_stands_alone_where_a_list_is_wanted_is_a_list_of_one[]
     assert[texts_of[held, 'two'] eq ['a', 'b'] and n_of[held, 'one'] eq 1, 'a list, and a map alone']
     drawn = act_flow['flow:\n  id: d\n  page: k\n  shows:\n    - { element: k-chart, reads: all, chart: { kind: line, time: day, values: pnl } }\n']
     assert[drawn.shows[0].charted.amounts eq ['pnl'], commas[drawn.shows[0].charted.amounts]]
+
+test a_stats_tone_says_its_number_and_shade_or_a_column_of_what_it_reads[]
+    pg = act_page[]
+    short = format_faults[looks_flow['    - { element: t-picked, reads: t-list, column: count, tone: \'above:5\' }\n'], pg]
+    assert[any_says[short, 't-picked is toned as above:5, which is no tone'], faults_said[short]]
+    unnamed = format_faults[looks_flow['    - { element: t-picked, reads: t-list, column: count, tone: \'column:\' }\n'], pg]
+    assert[any_says[unnamed, 't-picked is toned as column:, which is no tone'], faults_said[unnamed]]
+    --- (the column that names it: one of the row picked, or of the output)
+    rows_shown = '    - { element: t-list, reads: all, columns: [{ column: name }, { column: count }] }\n'
+    good = faults_of[pg, [looks_flow['`rows_shown`    - { element: t-picked, reads: t-list, column: count, tone: { column: name } }\n']], act_sources[], json['{}'], test_kit[]]
+    assert[not any_says[good, 'toned'], faults_said[good]]
+    gone = faults_of[pg, [looks_flow['`rows_shown`    - { element: t-picked, reads: t-list, column: count, tone: { column: shade } }\n']], act_sources[], json['{}'], test_kit[]]
+    assert[any_says[gone, 'the stat t-picked is toned by the column shade of the row picked in t-list, which the question all does not ask for'], faults_said[gone]]
+    kp = kd_page[]
+    kp.elements[4].type = 'stat'
+    toned = 'flow:\n  id: kinds\n  page: k\n  asks:\n    - { id: newest, query: { table: things, rows: latest, columns: [name, count], limit: 1 } }\n  gives:\n    - { id: newest, shape: row, reach: flow, columns: [name, count] }\n  shows:\n    - { element: k-hint, reads: newest, column: name, tone: { column: shade } }\n'
+    asked = act_flow[toned]
+    of_row = faults_with[kp, [asked], kd_sources[], json['{}'], test_kit[], [asked]]
+    assert[any_says[of_row, 'the stat k-hint is toned by the column shade, which the question newest does not ask for'], faults_said[of_row]]
+    --- (custom code may answer the shade beside the columns its flow says)
+    coded = act_flow[replace[toned, 'query: { table: things, rows: latest, columns: [name, count], limit: 1 }', 'custom: kinds.newest, with: [], columns: [name, count]']]
+    by_hand = faults_with[kp, [coded], kd_sources[], json['{}'], test_kit[], [coded]]
+    assert[not any_says[by_hand, 'toned'], faults_said[by_hand]]
+    given = kd_flow[kd_takes[], '', kd_does[], '    - { element: k-hint, reads: found, column: name, tone: { column: shade } }\n']
+    by_action = faults_with[kp, [given], kd_sources[], json['{}'], test_kit[], [given]]
+    assert[not any_says[by_action, 'toned'], faults_said[by_action]]
