@@ -102,9 +102,10 @@ struct Told [act, what, lat, lng, zoom]
 --- the reader's hands, its options and tiles, its popup, the feature the
 --- pointer is over, the device's place, what the reader did in the last
 --- frame drawn, whether it has the keyboard, the time of the frame it was
---- last shown in, and what the pointer is over (`feature`, `cluster`,
---- `control`, `disabled`, `popup` or '')
-struct Map [id, made, lat, lng, zoom, limits, box, motion, hand, options, tiles, popup, hover, located, told, focused, shown_at, over]
+--- last shown in, what the pointer is over (`feature`, `cluster`,
+--- `control`, `disabled`, `popup` or ''), and the place of the feature
+--- there (of a feature of many points, the one the pointer is on)
+struct Map [id, made, lat, lng, zoom, limits, box, motion, hand, options, tiles, popup, hover, located, told, focused, shown_at, over, hover_lat, hover_lng]
 
 --- the layers of a map, kept apart from it: each layer's name and how it
 --- is drawn (`shapes`, `cluster`, `heat`) with its radius, in the order
@@ -112,9 +113,9 @@ struct Map [id, made, lat, lng, zoom, limits, box, motion, hand, options, tiles,
 --- here); and whether each layer is hidden
 struct Layers [names, modes, radii, features, hidden]
 
---- what is under a point of a map: a `feature` (its id), a `cluster`
---- (where pressing it zooms to: its place and the zoom it comes apart
---- at), or nothing ('')
+--- what is under a point of a map: a `feature` (its id and its place: the
+--- point's, or a shape's middle), a `cluster` (where pressing it zooms to:
+--- its place and the zoom it comes apart at), or nothing ('')
 struct Target [what, id, lat, lng, zoom]
 
 --- ---- making and keeping ----
@@ -135,7 +136,7 @@ fn _still[]
 --- to its tiles' highest snapped to whole ones, the buttons, the scale
 --- bar and the credit shown, every hand moving it, no tiles, no layers
 fn fresh[id]
-    Map[id, false, 0.0, 0.0, 0.0, Limits[0.0, -1.0, 1.0, 1.0, false, 0.0, 0.0, 0.0, 0.0, 0.0], Box[0.0, 0.0, 0.0, 0.0, 1.0], _still[], _hand[], Options[true, true, true, true, true, 'Lory', true, true, true, true, true, true, true], grid.layer['', ''], Popup[false, 0.0, 0.0, '', 0.0, 0.0, '', false], '', Located[false, 0.0, 0.0, 0.0], _no_told[], false, 0.0, '']
+    Map[id, false, 0.0, 0.0, 0.0, Limits[0.0, -1.0, 1.0, 1.0, false, 0.0, 0.0, 0.0, 0.0, 0.0], Box[0.0, 0.0, 0.0, 0.0, 1.0], _still[], _hand[], Options[true, true, true, true, true, 'Lory', true, true, true, true, true, true, true], grid.layer['', ''], Popup[false, 0.0, 0.0, '', 0.0, 0.0, '', false], '', Located[false, 0.0, 0.0, 0.0], _no_told[], false, 0.0, '', 0.0, 0.0]
 
 --- the map kept under `id`, or a new one (`made` false) where none is
 fn of[id]
@@ -754,15 +755,12 @@ fn _tooltip_anchor[f]
         return geo.Point[16.0, -28.0]
     geo.Point[f.style.icon_w - f.style.icon_x, f.style.icon_h / 2.0 - f.style.icon_y]
 
---- a feature's popup opened: at a point's place, or where a shape was
---- pressed
+--- a feature's popup opened at a place: a point's own, or where a shape
+--- was pressed
 fn _open_popup_of[m, f, lat, lng]
     a = _popup_anchor[f]
-    p = geo.Place[lat, lng]
-    if _is_point[f]
-        p = features.middle_of[f]
-    m.popup = Popup[true, p.lat, p.lng, f.popup, a.x, a.y, f.id, true]
-    _tell[m, 'popup', f.id, p.lat, p.lng]
+    m.popup = Popup[true, lat, lng, f.popup, a.x, a.y, f.id, true]
+    _tell[m, 'popup', f.id, lat, lng]
 
 --- the popup's words in lines at most 301 CSS pixels wide
 fn _popup_lines[c, m, s]
@@ -937,7 +935,8 @@ fn _near_box[f, wx, wy, per]
     pad = features.reach_of[f, 1.0 / per] * per
     wx gte a.x - pad and wx lte b.x + pad and wy gte a.y - pad and wy lte b.y + pad
 
---- the points of a layer, with which feature each is
+--- the points of a layer, with which feature each is (a feature's points
+--- may be many: each counts as one)
 fn _points_of[l, name]
     lats = []
     lngs = []
@@ -945,13 +944,14 @@ fn _points_of[l, name]
     ys = []
     which = slice[[0], 0, 0]
     for i in range[len[l.features]]
-        if l.features[i].layer eq name and _is_point[l.features[i]]
-            p = l.features[i].pieces[0]
-            lats = push[lats, p.lats[0]]
-            lngs = push[lngs, p.lngs[0]]
-            xs = push[xs, p.xs[0]]
-            ys = push[ys, p.ys[0]]
-            which = push[which, i]
+        if l.features[i].layer eq name
+            for p in l.features[i].pieces
+                if p.form eq 'point'
+                    lats = push[lats, p.lats[0]]
+                    lngs = push[lngs, p.lngs[0]]
+                    xs = push[xs, p.xs[0]]
+                    ys = push[ys, p.ys[0]]
+                    which = push[which, i]
     points.Points[lats, lngs, xs, ys, which]
 
 --- the clusters of the `i`th layer, made once and kept until its layers
@@ -966,15 +966,26 @@ fn _tree_of[m, l, i]
         remember[key, t]
     t
 
---- the ids of the points of clustered layers shown alone at the zoom
-fn _alone[m, l, zoom]
-    out = map['' = true]
-    for i in range[len[l.names]]
-        if l.modes[i] eq 'cluster'
-            pts = _points_of[l, l.names[i]]
-            for g in points.groups_at[_tree_of[m, l, i], zoom]
-                if g.index gte 0
-                    out[l.features[pts.which[g.index]].id] = true
+--- a feature with one of a layer's points alone, its `n`th: a cluster may
+--- hold the others of a feature of many
+fn _with_one[f, pts, n]
+    lat = pts.lats[n]
+    lng = pts.lngs[n]
+    one = features.Piece['point', [lat], [lng], [pts.xs[n]], [pts.ys[n]], [0], slice[[0], 0, 0]]
+    features.Feature[f.id, f.layer, [one], lat, lng, lat, lng, f.words, f.numbers, f.style, f.popup, f.tooltip, f.metres]
+
+--- the points of a clustered layer that stand alone among its groups and
+--- are drawn in any part of a box of the world's picture (zoom 0, from
+--- (x0, y0) to (x1, y1), `k` CSS pixels a unit), each as its feature with
+--- that point only
+fn _alone[l, pts, groups, k, x0, y0, x1, y1]
+    out = features.no_features[]
+    for g in groups
+        if g.index gte 0
+            i = pts.which[g.index]
+            pad = features.reach_of[l.features[i], k] / k
+            if g.x gt x0 - pad and g.x lt x1 + pad and g.y gt y0 - pad and g.y lt y1 + pad
+                out = push[out, _with_one[l.features[i], pts, g.index]]
     out
 
 --- what is under a point of the box (CSS pixels) as the map stands, the
@@ -987,7 +998,6 @@ fn _target_at[m, l, x, y]
     wx = (v.ox + x) / k
     wy = (v.oy + y) / k
     per = 1.0 / k
-    alone = _alone[m, l, m.zoom]
     n = len[l.features]
     j = len[l.names] - 1
     while j gte 0
@@ -995,17 +1005,24 @@ fn _target_at[m, l, x, y]
         mode = l.modes[j]
         if l.hidden[j]
             mode = 'hidden'
-        if mode ne 'heat' and mode ne 'hidden'
+        if mode eq 'shapes'
             i = n - 1
             while i gte 0
                 f = l.features[i]
                 if f.layer eq name and _is_point[f]
-                    if mode eq 'shapes' or f.id in alone
-                        if _near_box[f, wx, wy, per] and features.hits[f, wx, wy, per]
-                            return Target['feature', f.id, 0.0, 0.0, 0.0]
+                    if _near_box[f, wx, wy, per] and features.hits[f, wx, wy, per]
+                        at_point = features.point_under[f, wx, wy, per]
+                        return Target['feature', f.id, at_point.lat, at_point.lng, 0.0]
                 i = i - 1
         if mode eq 'cluster'
+            pts = _points_of[l, name]
             groups = points.groups_at[_tree_of[m, l, j], m.zoom]
+            alone = _alone[l, pts, groups, k, wx, wy, wx, wy]
+            i = len[alone] - 1
+            while i gte 0
+                if features.hits[alone[i], wx, wy, per]
+                    return Target['feature', alone[i].id, alone[i].south, alone[i].west, 0.0]
+                i = i - 1
             g = points.cluster_under[groups, k, v.ox, v.oy, x, y]
             if g gte 0
                 return Target['cluster', '', groups[g].lat, groups[g].lng, groups[g].splits]
@@ -1018,7 +1035,8 @@ fn _target_at[m, l, x, y]
                 f = l.features[i]
                 if f.layer eq l.names[j] and len[f.pieces] gt 0 and not _is_point[f]
                     if _near_box[f, wx, wy, per] and features.hits[f, wx, wy, per]
-                        return Target['feature', f.id, 0.0, 0.0, 0.0]
+                        middle = features.point_under[f, wx, wy, per]
+                        return Target['feature', f.id, middle.lat, middle.lng, 0.0]
                 i = i - 1
         j = j - 1
     Target['', '', 0.0, 0.0, 0.0]
@@ -1055,7 +1073,7 @@ fn _clicked[m, l, x, y, popup_box, shift, when]
         found = _feature_of[l, t.id]
     toggled = false
     if len[found] gt 0
-        toggled = m.popup.shown and m.popup.owner eq found[0].id and _is_point[found[0]]
+        toggled = m.popup.shown and m.popup.owner eq found[0].id and _is_point[found[0]] and m.popup.lat eq t.lat and m.popup.lng eq t.lng
     if m.popup.shown and not toggled
         m = _closed[m]
     if t.what eq 'cluster'
@@ -1066,6 +1084,8 @@ fn _clicked[m, l, x, y, popup_box, shift, when]
             return _closed[m]
         if len[found] gt 0
             if found[0].popup ne ''
+                if _is_point[found[0]]
+                    return _open_popup_of[m, found[0], t.lat, t.lng]
                 return _open_popup_of[m, found[0], p.lat, p.lng]
         return m
     _tell[m, 'click', '', p.lat, p.lng]
@@ -1448,6 +1468,8 @@ fn _hover_at[c, m, l]
     hit = ''
     if t.what eq 'feature'
         hit = t.id
+        m.hover_lat = t.lat
+        m.hover_lng = t.lng
     if hit ne '' and hit ne m.hover
         m = _tell[m, 'hover', hit, 0.0, 0.0]
     m.hover = hit
@@ -1636,14 +1658,10 @@ fn _draw_layers[c, m, l, zoom, k, ox, oy, marks]
         if mode eq 'heat' and not marks
             c = points.draw_heat[c, _points_of[l, name], k, ox, oy, m.box.x, m.box.y, w, h, s, l.radii[i]]
         if mode eq 'cluster' and marks
-            pts = _points_of[l, name]
             groups = points.groups_at[_tree_of[m, l, i], zoom]
             c = points.draw_clusters[c, groups, k, ox, oy, m.box.x, m.box.y, s]
-            for g in groups
-                if g.index gte 0
-                    f = l.features[pts.which[g.index]]
-                    if features.shows[f, k, ox, oy, w, h]
-                        c = features.draw_feature[c, f, k, zoom, ox, oy, m.box.x, m.box.y, s, f.id eq m.hover, true]
+            for f in _alone[l, _points_of[l, name], groups, k, ox / k, oy / k, (ox + w) / k, (oy + h) / k]
+                c = features.draw_feature[c, f, k, zoom, ox, oy, m.box.x, m.box.y, s, f.id eq m.hover, true]
     c
 
 --- the device's place: a circle of how sure it is, and a blue dot ringed
@@ -1701,9 +1719,8 @@ fn _draw_tooltip[c, m, l, zoom, ox, oy]
     if f.tooltip eq ''
         return c
     s = m.box.s
-    p = features.middle_of[f]
     an = _tooltip_anchor[f]
-    q = geo.project[p.lat, p.lng, zoom]
+    q = geo.project[m.hover_lat, m.hover_lng, zoom]
     px = m.box.x + (q.x - ox) * s
     py = m.box.y + (q.y - oy) * s
     size = 12.0 * s
@@ -2518,6 +2535,37 @@ test points_close_together_are_one_cluster_and_pressing_it_zooms_in[]
     m = _shown_in['crowd', 16.0, _click[450.0, 350.0], '[]']
     m.zoom gt 5.0
     m.zoom eq groups[0].splits
+
+test each_of_a_feature_s_many_points_is_a_point_of_its_layer[]
+    forget_map['stops']
+    stops = '{"type": "Feature", "id": "stops", "geometry": {"type": "MultiPoint", "coordinates": [[0, 0], [0.1, 0], [30, 0]]}}'
+    m = add_geojson[at[of['stops'], 0.0, 0.0, 3.0], 'stops', stops, circles[style[], 8.0]]
+    m = keep[cluster[bind_popup[m, 'stops', 'A stop'], 'stops']]
+    m = _shown_in['stops', 0.0, '[]', '[]']
+    groups = points.groups_at[_tree_of[m, layers_of['stops'], 0], 3.0]
+    len[groups] eq 2
+    groups[0].count eq 2
+    --- (the one alone opens its popup where it stands, and the two together
+    --- are zoomed into)
+    far = point_on[m, 0.0, 30.0]
+    m = _shown_in['stops', 16.0, _click[far.x, far.y], '[]']
+    m.popup.shown
+    m.popup.lng eq 30.0
+    near = point_on[m, 0.0, 0.05]
+    m = _shown_in['stops', 32.0, _click[near.x, near.y], '[]']
+    m.zoom eq groups[0].splits
+    --- (drawn as itself again, each is pressed where it stands, and pressed
+    --- again closes the popup that points at it)
+    m = keep[shapes[at[m, 0.0, 0.0, 10.0], 'stops']]
+    m = _shown_in['stops', 1000.0, '[]', '[]']
+    second = point_on[m, 0.0, 0.1]
+    m = _shown_in['stops', 1016.0, _click[second.x, second.y], '[]']
+    m.popup.lng eq 0.1
+    m = _shown_in['stops', 1032.0, _click[450.0, 350.0], '[]']
+    m.popup.shown
+    m.popup.lng eq 0.0
+    m = _shown_in['stops', 1048.0, _click[450.0, 350.0], '[]']
+    not m.popup.shown
 
 test the_map_in_a_tree_tells_its_presses_as_the_tree_s_events[]
     forget_map['tree']

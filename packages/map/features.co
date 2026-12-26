@@ -488,44 +488,59 @@ fn _edge_distance[p, x, y, closed]
             best = min[best, dx * dx + dy * dy]
     sqrt[best]
 
+--- whether one piece `p` of a feature is under the point (x, y) of the
+--- world's picture at zoom 0, `per` of its units a CSS pixel there
+fn _on_piece[f, p, x, y, per]
+    s = f.style
+    reach = 0.0
+    if s.stroke
+        reach = s.weight / 2.0
+    if p.form eq 'circle'
+        dx = (x - p.xs[0]) / per
+        dy = (y - p.ys[0]) / per
+        z = geo.zoom_of[256.0 / per]
+        r = geo.circle_radius[p.lats[0], p.lngs[0], f.metres, z]
+        if r.x gt 0.0 and r.y gt 0.0
+            q = (dx / (r.x + reach)) * (dx / (r.x + reach)) + (dy / (r.y + reach)) * (dy / (r.y + reach))
+            return q lte 1.0 and (s.fill or q gte ((r.x - reach) / (r.x + reach)) * ((r.x - reach) / (r.x + reach)))
+    if p.form eq 'polygon'
+        if s.fill and _inside[p, x, y]
+            return true
+        return s.stroke and _edge_distance[p, x, y, true] lte reach * per
+    if p.form eq 'line'
+        return _edge_distance[p, x, y, false] lte max[reach, 1.0] * per
+    if p.form eq 'point'
+        dx = (x - p.xs[0]) / per
+        dy = (y - p.ys[0]) / per
+        if s.circles
+            return dx * dx + dy * dy lte (s.radius + reach) * (s.radius + reach)
+        return dx gte 0.0 - s.icon_x and dx lte s.icon_w - s.icon_x and dy gte 0.0 - s.icon_y and dy lte s.icon_h - s.icon_y
+    false
+
 --- whether a feature is under the point (x, y) of the world's picture at
 --- zoom 0, `per` of its units a CSS pixel there: inside a filled polygon,
 --- within its stroke's half width of an edge or a line, inside a circle,
 --- or on a marker: in its picture's or its icon's box, or on Lory's pin
 --- (25 by 41 pixels above its place)
 fn hits[f, x, y, per]
-    s = f.style
-    reach = 0.0
-    if s.stroke
-        reach = s.weight / 2.0
     for p in f.pieces
-        if p.form eq 'circle'
-            dx = (x - p.xs[0]) / per
-            dy = (y - p.ys[0]) / per
-            z = geo.zoom_of[256.0 / per]
-            r = geo.circle_radius[p.lats[0], p.lngs[0], f.metres, z]
-            if r.x gt 0.0 and r.y gt 0.0
-                q = (dx / (r.x + reach)) * (dx / (r.x + reach)) + (dy / (r.y + reach)) * (dy / (r.y + reach))
-                if q lte 1.0 and (s.fill or q gte ((r.x - reach) / (r.x + reach)) * ((r.x - reach) / (r.x + reach)))
-                    return true
-        if p.form eq 'polygon'
-            if s.fill and _inside[p, x, y]
-                return true
-            if s.stroke and _edge_distance[p, x, y, true] lte reach * per
-                return true
-        if p.form eq 'line'
-            if _edge_distance[p, x, y, false] lte max[reach, 1.0] * per
-                return true
-        if p.form eq 'point'
-            dx = (x - p.xs[0]) / per
-            dy = (y - p.ys[0]) / per
-            if s.circles
-                if dx * dx + dy * dy lte (s.radius + reach) * (s.radius + reach)
-                    return true
-            else
-                if dx gte 0.0 - s.icon_x and dx lte s.icon_w - s.icon_x and dy gte 0.0 - s.icon_y and dy lte s.icon_h - s.icon_y
-                    return true
+        if _on_piece[f, p, x, y, per]
+            return true
     false
+
+--- where a feature under the point (x, y), as `hits` finds it, is pointed
+--- at there: the place of the point it is on, the last drawn of a
+--- feature's many (each is a marker of its own), or the feature's middle
+--- where it is on none
+fn point_under[f, x, y, per]
+    k = len[f.pieces] - 1
+    while k gte 0
+        p = f.pieces[k]
+        if p.form eq 'point'
+            if _on_piece[f, p, x, y, per]
+                return geo.Place[p.lats[0], p.lngs[0]]
+        k = k - 1
+    middle_of[f]
 
 --- ---- drawing ----
 
@@ -852,6 +867,16 @@ test a_point_inside_a_hole_is_not_on_the_polygon[]
     hits[f, inside.x, inside.y, 0.0001]
     not hits[f, hole.x, hole.y, 0.0001]
     not hits[f, away.x, away.y, 0.0001]
+
+test the_point_of_many_that_is_pressed_is_the_one_pointed_at[]
+    f = read_geojson['stops', '{"type": "MultiPoint", "coordinates": [[0, 0], [30, 10], [30.001, 10]]}', circles[style[], 6.0]][0]
+    p = geo.project[10.0, 30.0, 0.0]
+    hits[f, p.x, p.y, 0.05]
+    point_under[f, p.x, p.y, 0.05].lng eq 30.001
+    point_under[f, p.x, p.y, 0.00001].lng eq 30.0
+    --- (on none of them, the first)
+    not hits[f, p.x + 40.0, p.y, 0.05]
+    point_under[f, p.x + 40.0, p.y, 0.05].lng eq 0.0
 
 test a_choropleth_colours_by_steps_of_a_number[]
     words = '{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"density": 5}, "geometry": {"type": "Point", "coordinates": [0, 0]}}, {"type": "Feature", "properties": {"density": 60}, "geometry": {"type": "Point", "coordinates": [1, 1]}}]}'
