@@ -1563,8 +1563,8 @@
     if (by.some(([, x]) => x.state)) {
       const now = by.filter(([, x]) => x.state === 'playing' || x.state === 'waiting').length;
       const no = by.filter(([, x]) => x.state === 'no').map(([w]) => w), done = by.filter(([, x]) => x.state === 'ok' || x.state === 'no').length;
-      const words = now ? '… playing' : no.length ? '✗ ' + no.join(', ') : done === 4 ? '✓ played on all 4' : '✓ played on ' + done;
-      marks.push(el('span', { class: 'fv-out ' + (now ? 'wait' : no.length ? 'no' : 'ok'), text: words, title: by.map(([w, x]) => w + ': ' + (x.state === 'no' ? x.words : x.state || 'not played')).join('\n') }));
+      const words = now ? '… playing' : no.length ? '✗ ' + no.join(', ') : !done ? '– not played' : done === 4 ? '✓ played on all 4' : '✓ played on ' + done;
+      marks.push(el('span', { class: 'fv-out ' + (now || !done ? 'wait' : no.length ? 'no' : 'ok'), text: words, title: by.map(([w, x]) => w + ': ' + (x.state === 'no' ? x.words : x.state === 'left' ? 'not played: ' + x.words : x.state || 'not played')).join('\n') }));
     }
     return marks.length ? el('span', { class: 'fv-outs' }, ...marks) : null;
   }
@@ -2369,7 +2369,7 @@
       steps.append(el('span', { class: 'fv-chip ' + (!tests.length ? 'wait' : tests_ok === tests.length ? 'ok' : 'no'), text: !tests.length ? '· its tests' : (tests_ok === tests.length ? '✓' : '✗') + ' its tests: ' + tests_ok + ' of ' + tests.length, title: tests.map((x) => (x.ok ? '✓ ' : '✗ ') + x.name + (x.says ? ': ' + x.says : '')).join('\n') || 'the page\'s unit tests: not run yet' }));
       for (const [sf, w] of SURFACES) {
         const pl = played_on(A, o.id, sf);
-        steps.append(el('span', { class: 'fv-chip ' + (pl.state === 'ok' ? 'ok' : pl.state === 'no' ? 'no' : 'wait'), text: (pl.state === 'playing' ? '… ' : pl.state === 'waiting' ? '· ' : pl.state ? MARK[pl.state] + ' ' : '· ') + w, title: pl.state === 'no' ? pl.words : pl.state === 'ok' ? 'played: every step held on ' + w : pl.state ? 'being played' : 'not played yet: Run the flow' }));
+        steps.append(el('span', { class: 'fv-chip ' + (pl.state === 'ok' ? 'ok' : pl.state === 'no' ? 'no' : 'wait'), text: (pl.state === 'playing' ? '… ' : pl.state === 'waiting' ? '· ' : pl.state ? MARK[pl.state] + ' ' : '· ') + w, title: pl.state === 'no' ? pl.words : pl.state === 'left' ? 'not played: ' + pl.words : pl.state === 'ok' ? 'played: every step held on ' + w : pl.state ? 'being played' : 'not played yet: Run the flow' }));
       }
       box.append(steps);
     }
@@ -5433,16 +5433,20 @@
       const r = await (await helper('/flow/play', { at: A.at, flows: flows || [], surfaces: sf })).json();
       const now = Date.now();
       for (const x of r.results || []) { const p = A.played[x.flow] || (A.played[x.flow] = { by: {} }); p.at = now; p.by[x.surface] = x; }
-      const res = r.results || [], bad = res.filter((x) => !x.ok);
-      say(app, 'play', (res.length ? 'played ' + (all.length === 1 ? human(all[0]) : all.length + ' flows') + ' on ' + on + ' in ' + r.seconds + ' s: ' + (bad.length ? bad.length + ' of ' + res.length + ' failed' : 'every step held') : 'not played: ' + (r.says || 'the player answered nothing')));
+      // (a journey that failed is named here: no flow's line and no display's frame shows it)
+      const res = (r.results || []).filter((x) => !left_out(x)), left = (r.results || []).filter(left_out), bad = res.filter((x) => !x.ok);
+      say(app, 'play', (res.length ? 'played ' + (all.length === 1 ? human(all[0]) : all.length + ' flows') + ' on ' + on + ' in ' + r.seconds + ' s: ' + (bad.length ? bad.length + ' of ' + res.length + ' failed' + bad.filter((x) => x.kind === 'journey').map((x) => '; ' + x.failure).join('') : 'every step held') + (left.length ? '; ' + left.length + ' left out' : '') : 'not played: ' + (left.length ? left[0].failure : r.says || 'the player answered nothing')));
     } catch (e) { say(app, 'play', 'not played: ' + e.message); }
     finally { clearInterval(poll); A.playing = null; F.busy = ''; draw(); }
   }
-  // what is known of a flow on a display: {state: 'ok'|'no'|'playing'|'waiting'|'', words, step}
+  // (one the player leaves out: on a display the flow's `on:` does not name, or one it plays nowhere,
+  // as one with no steps or one whose steps write the app's own rows. It did not fail)
+  const left_out = (x) => !!(x.off || x.not_played);
+  // what is known of a flow on a display: {state: 'ok'|'no'|'left'|'playing'|'waiting'|'', words, step}
   function played_on(A, id, surface) {
     if (A.playing && A.playing.flows.includes(id)) {
       const d = A.playing.done.find((x) => x.flow === id && x.surface === surface);
-      if (d) return { state: d.ok ? 'ok' : 'no', words: d.ok ? '' : d.line.replace(/^\S+ on \S+: /, '').replace(/ \(\d+(\.\d+)? s\)$/, ''), step: step_of_line(d.line) };
+      if (d) return { state: left_out(d) ? 'left' : d.ok ? 'ok' : 'no', words: d.ok ? '' : d.line.replace(/^\S+ on [^:]*: /, '').replace(/ \(\d+(\.\d+)? s\)$/, ''), step: step_of_line(d.line) };
       const order = [];
       for (const f of A.playing.flows) for (const [sf] of SURFACES) if ((A.playing.surfaces || [sf]).includes(sf)) order.push(f + '|' + sf);
       const next = order.find((k) => !A.playing.done.some((x) => x.flow + '|' + x.surface === k));
@@ -5451,10 +5455,10 @@
     const r = A.played[id] && A.played[id].by[surface];
     if (!r) return { state: '', words: '' };
     const bad = (r.steps || []).find((x) => x.ok === false);
-    return { state: r.ok ? 'ok' : 'no', words: r.ok ? '' : String(r.failure || '').replace(/^\S+ on \S+: /, ''), step: bad ? bad.n - 1 : -1, s: r.s };
+    return { state: left_out(r) ? 'left' : r.ok ? 'ok' : 'no', words: r.ok ? '' : String(r.failure || '').replace(/^\S+ on \S+: /, ''), step: bad ? bad.n - 1 : -1, s: r.s };
   }
   const step_of_line = (line) => { const m = / step (\d+) /.exec(line || ''); return m ? Number(m[1]) - 1 : -1; };
-  const MARK = { ok: '✓', no: '✗', playing: '…', waiting: '·', '': '' };
+  const MARK = { ok: '✓', no: '✗', left: '–', playing: '…', waiting: '·', '': '' };
 
   // the app as it runs, on the device types it is made for (page.js draws the frames)
   function run_view(fl, main, devs) {
@@ -5483,9 +5487,9 @@
       const p = played_on(A, fl.o.id, f.dataset.surface), m = f.querySelector('.fv-devmark'), say_ = f.querySelector('.fv-devsay');
       f.classList.toggle('ok', p.state === 'ok'); f.classList.toggle('no', p.state === 'no');
       m.className = 'fv-devmark ' + p.state;
-      m.textContent = p.state === 'playing' ? '… playing' : p.state === 'waiting' ? '· waiting' : MARK[p.state];
-      m.title = p.state === 'ok' ? 'every step held on this display' + (p.s ? ' (' + p.s + ' s)' : '') : p.state === 'no' ? 'a step did not hold' : p.state ? 'the player is at it' : 'not played yet';
-      say_.textContent = p.state === 'no' ? p.words : p.state === 'playing' ? 'the player is playing ' + human(fl.o.id) + ' here (about 3 to 4 s)' : '';
+      m.textContent = p.state === 'playing' ? '… playing' : p.state === 'waiting' ? '· waiting' : p.state === 'left' ? '– not played' : MARK[p.state];
+      m.title = p.state === 'left' ? 'the player left it out here' : p.state === 'ok' ? 'every step held on this display' + (p.s ? ' (' + p.s + ' s)' : '') : p.state === 'no' ? 'a step did not hold' : p.state ? 'the player is at it' : 'not played yet';
+      say_.textContent = p.state === 'no' || p.state === 'left' ? p.words : p.state === 'playing' ? 'the player is playing ' + human(fl.o.id) + ' here (about 3 to 4 s)' : '';
       say_.className = 'fv-devsay' + (p.state === 'no' ? ' bad' : '');
     }
   }
