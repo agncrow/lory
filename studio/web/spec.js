@@ -59,78 +59,116 @@
     throw e;
   }
 
+  // What is read here is what the design package's own reader reads (lory/packages/design/yaml.co),
+  // so a file means the same to the page and to Build.
+
+  // a line without its comment: a `#` at its start or after a space, outside quotes. A quote opens
+  // only where a value may start (after a space, [, { or a comma): the apostrophe of
+  // `Reader's choice # as asked` is a letter of its word. In "…" a \ takes the character after it along
   function uncommented(s) {
-    let q = '';
+    let q = '', prev = ' ';
     for (let i = 0; i < s.length; i++) {
       const c = s[i];
-      if (q) { if (c === q) q = ''; }
-      else if (c === '"' || c === "'") q = c;
-      else if (c === '#' && (i === 0 || s[i - 1] === ' ')) return s.slice(0, i);
+      if (q) {
+        if (q === '"' && c === '\\') i++;
+        else if (c === q) { if (q === "'" && s[i + 1] === "'") i++; else q = ''; }
+      } else if ((c === '"' || c === "'") && ' \t[{,'.includes(prev)) q = c;
+      else if (c === '#' && (prev === ' ' || prev === '\t')) return s.slice(0, i);
+      prev = c;
     }
     return s;
   }
 
-  function scalar(s, n) {
+  // the words a plain value is read as nothing, yes or no, or a number by (YAML 1.2's core schema)
+  const NOTHING = /^(null|Null|NULL|~)?$/;
+  const YES = /^(true|True|TRUE)$/;
+  const NO = /^(false|False|FALSE)$/;
+  const NUMBER = /^[-+]?(\.\d+|\d+(\.\d*)?)([eE][-+]?\d+)?$/;
+  const ESCAPED = { n: '\n', t: '\t', r: '\r' };
+  // (a map's own key, whatever its name: `constructor` is a word like another, and `__proto__` a key it holds)
+  const has = (m, k) => Object.prototype.hasOwnProperty.call(m, k);
+  const give = (m, k, v) => { if (k === '__proto__') Object.defineProperty(m, k, { value: v, enumerable: true, configurable: true, writable: true }); else m[k] = v; };
+
+  // (`kept`, where given, is told how each map and list on one line is written: `flow`)
+  function scalar(s, n, kept) {
     s = s.trim();
-    if (s === '' || s === '~' || s === 'null') return null;
+    if (NOTHING.test(s)) return null;
     if (s[0] === '"' || s[0] === "'") {
       if (s.length < 2 || s[s.length - 1] !== s[0]) fail(n, 'a quoted word is not closed: ' + s);
       const body = s.slice(1, -1);
-      return s[0] === '"' ? body.replace(/\\(["\\n])/g, (m, c) => (c === 'n' ? '\n' : c)) : body.replace(/''/g, "'");
+      return s[0] === '"' ? body.replace(/\\(["\\/ntr])/g, (m, c) => ESCAPED[c] || c) : body.replace(/''/g, "'");
     }
     if (s[0] === '[') {
       if (s[s.length - 1] !== ']') fail(n, 'a list on one line is not closed: ' + s);
-      return flow(s, n);
+      return flow(s, n, kept);
     }
-    if (s[0] === '{') return flow(s, n);
+    if (s[0] === '{') return flow(s, n, kept);
     if (s[0] === '&' || s[0] === '*' || s[0] === '|' || s[0] === '>' || s[0] === '!') fail(n, 'this part of YAML is not read here: ' + s);
-    if (s === 'true') return true;
-    if (s === 'false') return false;
-    if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+    if (YES.test(s)) return true;
+    if (NO.test(s)) return false;
+    if (NUMBER.test(s)) return Number(s);
     return s;
   }
 
-  // a flow value on one line: `{ a: b, c: [d, { e: f }] }`, quoted words kept whole
-  function flow(text, n) {
+  // a flow value on one line: `{ a: b, c: [d, { e: f }] }`, quoted words kept whole. `kept`, where
+  // given, is a Map told how each map and list here is written: {tight: no space inside its
+  // brackets, keys: Map of a key to its `key: value`, or items: each one's words}
+  function flow(text, n, kept) {
     let i = 0;
-    const blank = () => { while (i < text.length && text[i] === ' ') i++; };
+    const blank = () => { while (text[i] === ' ' || text[i] === '\t') i++; };
+    // (a quoted word, to the quote that closes it: '' is a quote inside '…', a \ takes the
+    // character after it along inside "…")
+    function quoted() {
+      const c = text[i];
+      let j = i + 1;
+      while (j < text.length) {
+        if (c === '"' && text[j] === '\\') j += 2;
+        else if (text[j] !== c) j++;
+        else if (c === "'" && text[j + 1] === "'") j += 2;
+        else break;
+      }
+      if (j >= text.length) fail(n, 'a quoted word is not closed: ' + text);
+      const got = scalar(text.slice(i, j + 1), n);
+      i = j + 1;
+      return got;
+    }
     function value(stops) {
       blank();
       const c = text[i];
       if (c === '{') {
-        i++; const out = {};
+        i++; const out = {}, keys = new Map(), tight = text[i] !== ' ';
         for (;;) {
           blank();
-          if (text[i] === '}') { i++; return out; }
-          const m = /^([A-Za-z_][\w-]*):(\s|(?=[,}\]]))/.exec(text.slice(i));
-          if (!m) fail(n, 'a `key: value` was expected in { }: ' + text);
-          i += m[0].length;
-          if (m[1] in out) fail(n, '`' + m[1] + '` is given twice');
-          out[m[1]] = value(',}');
+          if (text[i] === '}') { i++; if (kept) kept.set(out, { tight, keys }); return out; }
+          const from = i, m = /^[\w-]+/.exec(text.slice(i));
+          let k = '';
+          if (text[i] === '"' || text[i] === "'") k = String(quoted());
+          else if (m) { k = m[0]; i += k.length; }
+          blank();
+          if ((!m && i === from) || text[i] !== ':') fail(n, 'a `key: value` was expected in { }: ' + text);
+          i++;
+          if (has(out, k)) fail(n, '`' + k + '` is given twice');
+          give(out, k, value(',}'));
+          keys.set(k, text.slice(from, i).trim());
           blank();
           if (text[i] === ',') i++;
           else if (text[i] !== '}') fail(n, 'a map on one line is not closed: ' + text);
         }
       }
       if (c === '[') {
-        i++; const out = [];
+        i++; const out = [], items = [], tight = text[i] !== ' ';
         for (;;) {
           blank();
-          if (text[i] === ']') { i++; return out; }
+          if (text[i] === ']') { i++; if (kept) kept.set(out, { tight, items }); return out; }
+          const from = i;
           out.push(value(',]'));
+          items.push(text.slice(from, i).trim());
           blank();
           if (text[i] === ',') i++;
           else if (text[i] !== ']') fail(n, 'a list on one line is not closed: ' + text);
         }
       }
-      if (c === '"' || c === "'") {
-        let j = i + 1;
-        while (j < text.length && !(text[j] === c && !(c === "'" && text[j + 1] === "'") && !(c === '"' && text[j - 1] === '\\'))) j += text[j] === "'" && c === "'" ? 2 : 1;
-        if (j >= text.length) fail(n, 'a quoted word is not closed: ' + text);
-        const got = scalar(text.slice(i, j + 1), n);
-        i = j + 1;
-        return got;
-      }
+      if (c === '"' || c === "'") return quoted();
       let j = i;
       while (j < text.length && !stops.includes(text[j])) j++;
       const got = scalar(text.slice(i, j), n);
@@ -143,20 +181,21 @@
     return got;
   }
 
-  const KEY = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/;
+  const KEY = /^([\w-]+):(?:\s+([^]*))?$/;
 
   // (`keep`, where given, is told where each entry and item stands: keep.lines, the lines read,
-  // and keep.spans, for each map and list read, {at: its indent, first, keys or items: [from, to)})
+  // keep.spans, for each map and list read in lines, {at: its indent, first, keys: Map, or items:
+  // [from, to)}, and keep.flows, for each one on one line, how it is written: `flow`)
   function parse(text, keep) {
     const lines = [];
-    String(text).split(/\r?\n/).forEach((raw, i) => {
+    String(text).replace(/\r/g, '').split('\n').forEach((raw, i) => {
       if (/\t/.test(raw.match(/^\s*/)[0])) fail(i + 1, 'a tab indents this line: use spaces');
       const s = uncommented(raw).replace(/\s+$/, '');
       if (s.trim() === '' || s.trim() === '---') return;
       lines.push({ n: i + 1, indent: s.length - s.trimStart().length, s: s.trimStart() });
     });
     let at = 0;
-    const spans = keep ? keep.spans : null;
+    const spans = keep ? keep.spans : null, flows = keep ? keep.flows : null;
     if (keep) keep.lines = lines;
     function block(indent) {
       const first = lines[at];
@@ -171,14 +210,14 @@
       return null;
     }
     function map(indent, into) {
-      const out = into || {}, where = { at: indent, first: at, keys: {} };
+      const out = into || {}, where = { at: indent, first: at, keys: new Map() };
       while (at < lines.length && lines[at].indent === indent && !(lines[at].s.startsWith('- ') || lines[at].s === '-')) {
         const l = lines[at], m = KEY.exec(l.s), from = at;
         if (!m) fail(l.n, 'a `key: value` was expected, not: ' + l.s);
-        if (m[1] in out) fail(l.n, '`' + m[1] + '` is given twice');
+        if (has(out, m[1])) fail(l.n, '`' + m[1] + '` is given twice');
         at++;
-        out[m[1]] = m[2] === undefined || m[2].trim() === '' ? nested(indent, l.n) : scalar(m[2], l.n);
-        where.keys[m[1]] = [from, at];
+        give(out, m[1], m[2] === undefined || m[2].trim() === '' ? nested(indent, l.n) : scalar(m[2], l.n, flows));
+        where.keys.set(m[1], [from, at]);
       }
       if (spans) spans.set(out, where);
       if (at < lines.length && lines[at].indent > indent) fail(lines[at].n, 'this line is indented further than what it follows');
@@ -200,7 +239,7 @@
           out.push(item);
         } else {
           at++;
-          out.push(scalar(rest, l.n));
+          out.push(scalar(rest, l.n, flows));
         }
         where.items.push([from, at]);
       }
@@ -215,19 +254,25 @@
 
   // ---- writing ----
 
+  // a word plain where it is read back as itself, else in quotes: one a reader would take for
+  // something else (nothing, yes or no, a number, a comment, a map's key: `Status:`), or that does
+  // not stand on one line
+  const quote = (s) => '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
   function word(v) {
     if (v === null || v === undefined) return '';
     if (v === true || v === false || typeof v === 'number') return String(v);
     const s = String(v);
-    if (s === '' || /^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(s) || /:\s|\s#|\s$/.test(s) || /^(true|false|null|~|-?\d+(\.\d+)?)$/.test(s)) return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"';
+    if (/^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(s) || /:\s|:$|\s#|\s$|[\n\r]/.test(s) || NOTHING.test(s) || YES.test(s) || NO.test(s) || NUMBER.test(s)) return quote(s);
     return s;
   }
   const plain = (v) => v === null || typeof v !== 'object';
   const short = (v) => Array.isArray(v) && v.every(plain);
+  const keys_of = (m) => Object.keys(m).filter((k) => m[k] !== undefined);
   // (a value on one line, as a file writes a small map or list: `{ pick: exp-runs, rows: [1, 2] }`;
-  // a word that holds , [ ] { } is quoted there)
-  const flat_word = (x) => { const w = word(x); return typeof x === 'string' && w === x && /[,\[\]{}]/.test(x) ? '"' + x.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"' : w; };
-  const flat = (v) => (Array.isArray(v) ? '[' + v.map(flat).join(', ') + ']' : v !== null && typeof v === 'object' ? (Object.keys(v).some((k) => v[k] !== undefined) ? '{ ' + Object.keys(v).filter((k) => v[k] !== undefined).map((k) => k + ': ' + flat(v[k])).join(', ') + ' }' : '{}') : flat_word(v));
+  // a word that holds , [ ] { }, or a quote where a value may start, is quoted there)
+  const flat_word = (x) => { const w = word(x); return x === null || x === undefined ? 'null' : typeof x === 'string' && w === x && /[,\[\]{}]|\s["']/.test(x) ? quote(x) : w; };
+  const flat_key = (k) => (/^[\w-]+$/.test(k) ? k : quote(k));
+  const flat = (v) => (Array.isArray(v) ? '[' + v.map(flat).join(', ') + ']' : v !== null && typeof v === 'object' ? (keys_of(v).length ? '{ ' + keys_of(v).map((k) => flat_key(k) + ': ' + flat(v[k])).join(', ') + ' }' : '{}') : flat_word(v));
 
   // (a value's lines, pushed onto `out`: `put` a map or a list at `pad`, `entry` one key of a map)
   // (`custom`, where given, writes an entry's lines itself: (key, value, pad, lead) => lines)
@@ -236,22 +281,19 @@
       if (custom) { out.push(...custom(k, v, pad, lead)); return; }
       const head = (lead === undefined ? pad : lead) + k + ':';
       if (plain(v)) out.push(head + (v === null || v === undefined ? '' : ' ' + word(v)));
-      else if (short(v)) out.push(head + ' [' + v.map(word).join(', ') + ']');
+      else if (short(v) || !keys_of(v).length) out.push(head + ' ' + flat(v));
       else { out.push(head); put(v, pad + '  '); }
     }
     function put(v, pad) {
       if (Array.isArray(v)) {
         for (const item of v) {
           if (plain(item)) out.push(pad + '- ' + word(item));
+          else if (!keys_of(item).length) out.push(pad + '- ' + flat(item));
           else if (Array.isArray(item)) { out.push(pad + '-'); put(item, pad + '  '); }
-          else {
-            const keys = Object.keys(item).filter((k) => item[k] !== undefined);
-            if (!keys.length) { out.push(pad + '- {}'); continue; }
-            keys.forEach((k, i) => entry(k, item[k], pad + '  ', i ? undefined : pad + '- '));
-          }
+          else keys_of(item).forEach((k, i) => entry(k, item[k], pad + '  ', i ? undefined : pad + '- '));
         }
       } else {
-        for (const k of Object.keys(v)) if (v[k] !== undefined) entry(k, v[k], pad);
+        for (const k of keys_of(v)) entry(k, v[k], pad);
       }
     }
     return { entry, put };
@@ -266,52 +308,146 @@
   // A file written again over the text it was read from: an entry or an item whose value is
   // unchanged keeps its own lines (its comments, its quotes, a map or a list on one line), a map
   // or a list that changed inside is written again entry by entry (a list's maps found again by
-  // their `id`), and only what changed is written as `emit` writes it, in the order `value` has.
-  // A file read and given back unchanged is the same text, byte for byte.
+  // their `id`, else by where they stood), and only what changed is written as `emit` writes it, in
+  // the order `value` has. One that stood on one line stands on one line again, what did not change
+  // in it as it was written. The comments and blank lines above an entry stand with it: they go
+  // where it goes, and a comment right above one taken out goes with it; the comment at the end of
+  // a line that changed stays there. The line ends are the file's own.
+  // A file read and given back unchanged is the same text, byte for byte. A text that cannot be
+  // read is not written over (it throws, as `parse`; null where the lines are written by `custom`).
   const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const noted = (l) => /^\s*#/.test(l);
   function rewrite(text, value, custom) {
-    const keep = { spans: new Map(), lines: [] };
+    const keep = { spans: new Map(), flows: new Map(), lines: [] };
     let old;
-    try { old = parse(text, keep); } catch (e) { return custom ? null : emit(value); }
-    const L = keep.lines, sp = keep.spans, raw = String(text).split('\n');
-    if (!old || typeof old !== 'object' || !sp.has(old)) return custom ? null : emit(value);
-    const ends = raw[raw.length - 1] === '';
+    try { old = parse(text, keep); } catch (e) { if (custom) return null; throw e; }
+    const L = keep.lines, sp = keep.spans, flows = keep.flows;
+    // (a file whose every line ends in \r\n is written so, a new line of it too)
+    const end = /\r\n/.test(text) && !/(^|[^\r])\n/.test(text) ? '\r\n' : '\n';
+    const raw = String(text).split(end), ends = raw[raw.length - 1] === '';
     if (ends) raw.pop();
     const out = [], w = writer(out, custom), pad = (n) => ' '.repeat(n);
     const line = (i) => (i < L.length ? L[i].n - 1 : raw.length);
-    const cut = (span) => out.push(...raw.slice(line(span[0]), line(span[1])));
-    const block = (v) => v !== null && typeof v === 'object' && !short(v);
+    // (the lines above one that is read, up to the one read before it: blank ones and comments)
+    const above = (i) => raw.slice(i ? L[i - 1].n : 0, line(i));
+    const own = (span) => raw.slice(line(span[0]), L[span[1] - 1].n);
+    const holds = (v) => v !== null && typeof v === 'object' && keys_of(v).length > 0;
+    const alike = (x, y) => holds(x) && holds(y) && Array.isArray(x) === Array.isArray(y);
+    // (the lines above each entry or item that stays; what stood further above one taken out, a
+    // heading of the ones after it, goes to the next that stays, or to `left`, under the last)
+    function tops(spans, stays) {
+      const by = [];
+      let left = [];
+      spans.forEach((span, n) => {
+        // (the first one's stand under what holds it, and are written with that)
+        const up = n ? above(span[0]) : [];
+        if (stays(n)) { by[n] = left.length && !left[left.length - 1].trim() && up.length && !up[0].trim() ? left.concat(up.slice(1)) : left.concat(up); left = []; return; }
+        const at = raw[line(span[0])].search(/\S/);
+        let j = up.length;
+        while (j && noted(up[j - 1]) && up[j - 1].search(/\S/) <= at) j--;
+        if (up.slice(0, j).some(noted)) left = left.concat(up.slice(0, j));
+      });
+      return { by, left };
+    }
+    // (a value that changed on line `i`: `head` what its line starts with, up to the value, `made` its
+    // lines as the writer writes them, the value after `skip` characters. The comment at the end of
+    // the line stays; a word with a quote left open, which would take it in, is quoted)
+    function changed(i, o, v, head, made, skip) {
+      const l = raw[line(i)], rest = l.slice(uncommented(l).trimEnd().length), tail = rest.includes('#') ? rest : /\r$/.test(rest) ? '\r' : '';
+      const lead = head.replace(/[:-]$/, '$& ');
+      let first = made[0];
+      if (alike(o, v) && flows.has(o)) { first = lead + over(o, v); made = [first]; }
+      else if (made.length === 1) first = (lead + first.slice(skip).trim()).trimEnd();
+      if (tail && typeof v === 'string' && uncommented(first + tail).trimEnd() !== first) first = lead + quote(v);
+      out.push(first + tail, ...made.slice(1));
+    }
+    // (a map or a list on one line written over the one it was)
+    function over(o, v) {
+      const t = flows.get(o);
+      if (!t || !alike(o, v)) return flat(v);
+      const from = t.items ? found(o, v) : null;
+      const each = from ? v.map((x, i) => (from[i] < 0 ? flat(x) : same(o[from[i]], x) ? t.items[from[i]] : over(o[from[i]], x)))
+        : keys_of(v).map((k) => (has(o, k) && same(o[k], v[k]) ? t.keys.get(k) : flat_key(k) + ': ' + (has(o, k) ? over(o[k], v[k]) : flat(v[k]))));
+      const [open, shut] = from ? ['[', ']'] : ['{', '}'], in_by = t.tight ? '' : ' ';
+      return open + in_by + each.join(', ') + in_by + shut;
+    }
+    // (which of a list's items each one now was, -1 a new one: those alike at both ends of the list as
+    // they stand, then one of the same value, else of the same id, else the one that stood between the
+    // same neighbours, where most of it is as it was or no item was added or taken out, else one of
+    // which most is as it was, wherever it stood)
+    function found(o, v) {
+      const from = v.map(() => -1), used = new Set(), was = o.map((x) => JSON.stringify(x)), now = v.map((x) => JSON.stringify(x));
+      const take = (i, j) => { if (j >= 0 && j < o.length && !used.has(j)) { used.add(j); from[i] = j; } };
+      const map = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+      const most = Math.min(o.length, v.length);
+      let a = 0, b = 0;
+      while (a < most && was[a] === now[a]) { take(a, a); a++; }
+      while (b < most - a && was[o.length - 1 - b] === now[v.length - 1 - b]) { take(v.length - 1 - b, o.length - 1 - b); b++; }
+      const left = new Map();
+      was.forEach((t, n) => { if (!used.has(n)) left.set(t, (left.get(t) || []).concat(n)); });
+      v.forEach((x, i) => { if (from[i] < 0 && (left.get(now[i]) || []).length) take(i, left.get(now[i]).shift()); });
+      v.forEach((x, i) => { if (from[i] < 0 && map(x) && x.id !== undefined) take(i, o.findIndex((y, n) => !used.has(n) && map(y) && y.id === x.id)); });
+      const most_of = (x, y) => map(x) && map(y) && Object.keys(x).filter((k) => same(x[k], y[k])).length * 2 >= Object.keys(x).length;
+      const near = (x, y) => (map(x) && map(y) ? most_of(x, y) || (flows.has(x) && x.id === undefined) || (o.length === v.length && same(Object.keys(x), Object.keys(y))) : plain(x) ? plain(y) : Array.isArray(x) && Array.isArray(y));
+      const by = (i, j) => { if (from[i] < 0 && j >= 0 && j < o.length && !used.has(j) && near(o[j], v[i])) take(i, j); };
+      v.forEach((x, i) => by(i, i ? from[i - 1] + (from[i - 1] < 0 ? -1 : 1) : 0));
+      for (let i = v.length - 1; i >= 0; i--) by(i, i < v.length - 1 ? from[i + 1] - 1 : o.length - 1);
+      v.forEach((x, i) => { if (from[i] < 0) take(i, o.findIndex((y, n) => !used.has(n) && most_of(y, x))); });
+      return from;
+    }
+    // (a map or a list that changed, under `lead`, the dash of the item it is, where it is one)
     function again(o, v, lead) {
       const at = sp.get(o);
       if (Array.isArray(v)) return again_list(o, v, at);
-      const was = Object.keys(at.keys), keys = Object.keys(v).filter((k) => v[k] !== undefined);
-      keys.forEach((k, i) => {
-        const span = at.keys[k], first = lead !== undefined && i === 0;
-        // (a key's own lines are kept only where it stands first in a list's item as it did)
-        const fits = span && (lead === undefined || first === (was[0] === k));
-        const inner = fits && block(o[k]) && block(v[k]) && Array.isArray(o[k]) === Array.isArray(v[k]) ? sp.get(o[k]) : null;
-        if (fits && same(o[k], v[k])) cut(span);
-        else if (inner) { out.push(...raw.slice(line(span[0]), line(inner.first))); again(o[k], v[k]); }
-        // (a map or a list the file wrote on one line, changed: on one line again, as the file had it)
-        else if (fits && v[k] !== null && typeof v[k] === 'object' && new RegExp('^\\s*(- )?' + k.replace(/[-]/g, '\\-') + ':\\s*[\\[{].*[\\]}]\\s*(#.*)?$').test(raw[line(span[0])] || '')) out.push((first ? lead : pad(at.at)) + k + ': ' + flat(v[k]));
-        else w.entry(k, v[k], pad(at.at), first ? lead : undefined);
+      const was = [...at.keys.keys()], up = tops([...at.keys.values()], (n) => has(v, was[n]) && v[was[n]] !== undefined);
+      keys_of(v).forEach((k, i) => {
+        const span = at.keys.get(k), first = lead !== undefined && i === 0;
+        if (!span) return w.entry(k, v[k], pad(at.at), first ? lead : undefined);
+        out.push(...up.by[was.indexOf(k)]);
+        // (its line, and the one its dash stands on where it is the item's first)
+        const dashed = lead !== undefined && span[0] === at.first;
+        const start = (l) => (first === dashed ? l.slice(0, at.at) : first ? lead : pad(at.at)) + l.slice(at.at);
+        const inner = alike(o[k], v[k]) ? sp.get(o[k]) : undefined;
+        if (same(o[k], v[k])) { const ls = own(span); out.push(start(ls[0]), ...ls.slice(1)); }
+        else if (inner) { out.push(start(raw[line(span[0])]), ...above(inner.first)); again(o[k], v[k]); }
+        else {
+          const made = [], l = raw[line(span[0])];
+          writer(made, custom).entry(k, v[k], pad(at.at), first ? lead : undefined);
+          changed(span[0], o[k], v[k], start(l.slice(0, at.at + /^[\w-]+:\s*/.exec(uncommented(l).trimEnd().slice(at.at))[0].length)), made, at.at + k.length + 1);
+        }
       });
+      out.push(...up.left);
     }
     function again_list(o, v, at) {
-      const used = new Set();
-      for (const item of v) {
-        let j = o.findIndex((x, n) => !used.has(n) && same(x, item));
-        if (j >= 0) { used.add(j); cut(at.items[j]); continue; }
-        const id = item && typeof item === 'object' && !Array.isArray(item) ? item.id : undefined;
-        j = id === undefined ? -1 : o.findIndex((x, n) => !used.has(n) && x && typeof x === 'object' && !Array.isArray(x) && x.id === id);
-        const inner = j >= 0 ? sp.get(o[j]) : null;
-        if (inner && inner.dash !== undefined) { used.add(j); again(o[j], item, pad(inner.dash) + '-' + pad(inner.at - inner.dash - 1)); }
-        else w.put([item], pad(at.at));
-      }
+      const from = found(o, v), stay = new Set(from), up = tops(at.items, (n) => stay.has(n));
+      // (the blank lines between two items stay between the two that stand there now)
+      const top = from[0] > 0 && stay.has(0) ? up.by[from[0]] : [];
+      let blank = 0;
+      while (blank < top.length && !top[blank].trim()) blank++;
+      if (blank) { up.by[0] = top.slice(0, blank).concat(up.by[0]); up.by[from[0]] = top.slice(blank); }
+      v.forEach((item, i) => {
+        const j = from[i];
+        if (j < 0) return w.put([item], pad(at.at));
+        const span = at.items[j], inner = alike(o[j], item) ? sp.get(o[j]) : undefined;
+        out.push(...up.by[j]);
+        if (same(o[j], item)) out.push(...own(span));
+        else if (inner && inner.dash !== undefined) again(o[j], item, raw[line(span[0])].slice(0, inner.at));
+        else if (inner) { out.push(raw[line(span[0])], ...above(inner.first)); again(o[j], item); }
+        else {
+          const made = [], l = raw[line(span[0])];
+          writer(made, custom).put([item], pad(at.at));
+          changed(span[0], o[j], item, l.slice(0, at.at + /^-\s*/.exec(uncommented(l).trimEnd().slice(at.at))[0].length), made, at.at + 2);
+        }
+      });
+      out.push(...up.left);
     }
-    out.push(...raw.slice(0, line(0)));
-    again(old, value);
-    return out.join('\n') + (ends || !raw.length ? '\n' : '');
+    // (a file that holds nothing yet but comments, or whose whole value is of another sort: what
+    // stands above it stays)
+    const whole = !alike(old, value) || Array.isArray(old) !== Array.isArray(value);
+    out.push(...above(0));
+    if (whole) { if (holds(value)) w.put(value, ''); }
+    else { again(old, value); out.push(...raw.slice(L[L.length - 1].n)); }
+    return out.join(end) + (ends || !raw.length || whole ? end : '');
   }
 
   // ---- the kit: its components, each read from its manifest ----

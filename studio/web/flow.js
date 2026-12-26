@@ -79,17 +79,19 @@
 
   // ---- the YAML the definition's files are written in ----
 
-  // a scalar as the trial's files write it: plain where it can be, quoted where it must
+  // a scalar as the trial's files write it: plain where it can be, quoted where it must (and one of
+  // several lines on one line, in "…", its line ends as \n)
   function q(v, inflow) {
     if (v === true || v === false) return String(v);
     if (typeof v === 'number') return String(v);
     const s = v === null || v === undefined ? '' : String(v);
+    if (/[\n\r]/.test(s)) return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r') + '"';
     const must = s === ''
       || /^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(s)
       || /:\s|\s#|:$|\s$|&/.test(s)
       || /^\d{1,2}:\d{2}/.test(s)
       || /^\d{4}-\d{2}-\d{2}/.test(s)
-      || /^(true|false|null|yes|no|on|off|~|[-+]?\d+(\.\d+)?([eE][-+]?\d+)?|0x[0-9a-fA-F]+)$/i.test(s)
+      || /^(true|false|null|yes|no|on|off|~|[-+]?(\.\d+|\d+(\.\d*)?)([eE][-+]?\d+)?|0x[0-9a-fA-F]+)$/i.test(s)
       || (inflow && /[,\[\]{}]/.test(s));
     return must ? "'" + s.replace(/'/g, "''") + "'" : s;
   }
@@ -111,7 +113,7 @@
       keys_of(m).forEach((k, i) => {
         const v = m[k], head = (i === 0 && first !== undefined ? first : pad) + k + ':';
         // (the question a button asks first is words, quoted as the definition's files write it)
-        if (k === 'ask-first' && typeof v === 'string') out.push(head + " '" + v.replace(/'/g, "''") + "'");
+        if (k === 'ask-first' && typeof v === 'string' && !/[\n\r]/.test(v)) out.push(head + " '" + v.replace(/'/g, "''") + "'");
         else if (scal(v)) out.push(head + ' ' + q(v, false));
         else if (Array.isArray(v)) {
           if (!v.length) out.push(head + ' []');
