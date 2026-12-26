@@ -2,59 +2,101 @@
 --- copied from another database can hold a number as text; a generated
 --- page reads each column as the design's data file declares it.
 
---- a whole number, 0 where the cell holds none
+--- a cell's number: a number as it is, words read past the spaces around
+--- them (a column of fixed width is copied with them); a failure where it
+--- holds none
+fn held[c]
+    n = float[c]
+    if n.ok
+        return n
+    return float[trim['`c`']]
+
+--- whether a number has an end: not so an infinite one (a ratio over
+--- zero), nor the float that is no number. Rounding an infinite number, or
+--- making it a whole one, stops the program
+fn ends_somewhere[n]
+    return n - n eq 0.0
+
+--- a whole number, 0 where the cell holds none. Words that hold a number
+--- with decimals ('12.0', as a column of floats is copied) are cut to the
+--- whole one, as a float is
 fn whole[c]
-    n = int[c]
-    if not n.ok
+    x = held[c]
+    if not x.ok
         return 0
-    return n
+    if not ends_somewhere[x]
+        return 0
+    n = int[c]
+    if n.ok
+        return n
+    return int[x]
 
 --- money: a number kept to two decimals, 0.0 where the cell holds none
 fn money[c]
-    n = float[c]
+    n = held[c]
     if not n.ok
         return 0.0
-    r = round[n * 100.0]
-    if not r.ok
-        return n
-    return float[r] / 100.0
+    if ends_somewhere[n * 100.0]
+        return float[round[n * 100.0]] / 100.0
+    if n ne n
+        return 0.0
+    return n
 
 --- a number as it stands, 0.0 where the cell holds none
 fn number[c]
-    n = float[c]
+    n = held[c]
     if not n.ok
         return 0.0
     return n
+
+--- a number's words with two decimals, a half rounded away from zero as a
+--- ledger rounds it and as Crow's table does (`fmt` alone rounds a half to
+--- the even digit, 0.125 to 0.12), and no minus on one that rounds to zero
+fn two_decimals[n, grouped]
+    if ends_somewhere[n * 100.0]
+        return fmt[float[round[n * 100.0]] / 100.0, decimals = 2, commas = grouped]
+    return fmt[n, decimals = 2, commas = grouped]
+
+--- the moment a cell holds: a moment as it is, a number as milliseconds
+--- since 1970 (as Crow's table reads one), words as ISO text; a failure
+--- where it holds none (a number past the moments a moment holds, 100
+--- million days either side of 1970, would stop the program)
+fn moment_held[c]
+    if type[c] eq 'int' or type[c] eq 'float'
+        ms = float[c]
+        if abs[ms] lte 8640000000000000.0
+            return moment[ms / 1000.0]
+        return error['`c` milliseconds are no moment']
+    return moment['`c`']
 
 --- a cell's words in a format, as a table's `formats` shows them (Crow's
 --- table, spec: `formats`): money two decimals with the thousands grouped,
 --- whole grouped with none, percent the number as it is with two decimals
---- and %, and of a moment written as ISO text its date, its time or both;
---- a cell the format cannot read shows as it is
+--- and %, and of a moment (a moment, milliseconds since 1970 or ISO text)
+--- its date, its time or both; a cell the format cannot read, and a number
+--- that is none or has no end, show as they are
 fn formatted[c, how]
     if how eq 'money' or how eq 'whole' or how eq 'percent'
-        n = float[c]
+        n = held[c]
         if not n.ok
             return '`c`'
+        if not ends_somewhere[n]
+            return '`c`'
         if how eq 'money'
-            return fmt[n, decimals = 2, commas = true]
+            return two_decimals[n, true]
         if how eq 'whole'
-            w = round[n]
-            return fmt[w, commas = true]
-        return '`fmt[n, decimals = 2]`%'
-    t = '`c`'
-    if how eq 'date' and len[t] gte 10
-        return slice[t, 0, 10]
-    if how eq 'time' and len[t] gte 19
-        return slice[t, 11, 19]
-    if how eq 'datetime' and len[t] gte 19
-        return replace[slice[t, 0, 19], 'T', ' ']
-    return t
+            return fmt[round[n], commas = true]
+        return '`two_decimals[n, false]`%'
+    if how eq 'date' or how eq 'time' or how eq 'datetime'
+        at = moment_held[c]
+        if at.ok
+            return fmt[at, style = how]
+    return '`c`'
 
 --- a stat's tone from its value: up above 0, down below, plain at 0 or
 --- where it holds no number
 fn sign_tone[c]
-    n = float[c]
+    n = held[c]
     if not n.ok
         return 'plain'
     if n gt 0.0
@@ -65,7 +107,7 @@ fn sign_tone[c]
 
 --- a stat's tone while its value is above a number (`tone`), plain else
 fn above_tone[c, least, tone]
-    n = float[c]
+    n = held[c]
     if not n.ok
         return 'plain'
     if n gt 0.0 + least
@@ -104,3 +146,32 @@ test a_stat_is_toned_by_its_value_or_a_column[]
     above_tone[0, 0, 'down'] eq 'plain'
     tone_named['accent'] eq 'accent'
     tone_named['loud'] eq 'plain'
+
+--- a table copied from another database holds a number as text in more
+--- shapes than one: with decimals, with the spaces of a fixed width
+test a_number_kept_as_words_is_read_whatever_its_shape[]
+    whole['1500.0'] eq 1500
+    whole[' 12 '] eq 12
+    whole['-7.9'] eq -7
+    whole[-7.9] eq -7
+    whole['12345678901234567'] eq 12345678901234567
+    money[' 12.505 '] eq 12.51
+    number[' 3 '] eq 3.0
+    sign_tone[' -0.5 '] eq 'down'
+    above_tone[' 2 ', 0, 'down'] eq 'down'
+    whole['1,500'] eq 0
+
+--- a ratio over zero (a gain with no loss) is infinite: it is shown as it
+--- is, and stops nothing
+test a_number_with_no_end_stops_nothing[]
+    no_end = float['inf']
+    whole[no_end] eq 0
+    money['inf'] eq no_end
+    number[no_end] eq no_end
+    formatted[no_end, 'whole'] eq 'inf'
+    formatted['inf', 'money'] eq 'inf'
+    formatted[no_end, 'percent'] eq 'inf'
+    formatted['nan', 'whole'] eq 'nan'
+    formatted['nan', 'money'] eq 'nan'
+    money['nan'] eq 0.0
+    whole['nan'] eq 0
