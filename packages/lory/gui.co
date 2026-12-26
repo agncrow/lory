@@ -668,16 +668,27 @@ fn _table_row_h[p]
 fn _words_w[p, words, size, face = '']
     lory.measure[p.c, words, size * p.s, face = face] / p.s
 
+--- a table's columns as they were last measured, and what from: its
+--- header, its rows and the letters they are drawn with
+struct Cols [items, rows, letters, widths]
+
+--- a table's columns: each as wide as its widest cell (measured again
+--- where its words or the letters change: a few hundred rows measured cell
+--- by cell, twice a frame, had taken more of it than all the drawing)
 fn _cols[p, n]
-    --- (a table's columns: each as wide as its widest cell)
-    k = len[n.items]
-    ws = []
-    for i in range[k]
+    key = 'lory.gui/cols/`n.id`'
+    letters = lory.lettering[p.c]
+    had = recall[key, Cols[slice[[''], 0, 0], slice[[['']], 0, 0], '', slice[[0.0], 0, 0]]]
+    if had.letters eq letters and had.items eq n.items and had.rows eq n.rows
+        return had.widths
+    ws = slice[[0.0], 0, 0]
+    for i in range[len[n.items]]
         w = _words_w[p, upper[n.items[i]], 13.0] + 24.0
         for r in n.rows
             if i lt len[r]
                 w = max[w, _words_w[p, r[i], 14.0] + 24.0]
         ws = push[ws, w]
+    remember[key, Cols[n.items, n.rows, letters, ws]]
     ws
 
 --- how big the control is, in CSS pixels, with `room` across (a part
@@ -700,7 +711,7 @@ fn _measured[p, n, room]
         face = _opt[n, 'face', '']
         w = _words_w[p, n.words, size, face = face]
         lines = 1.0
-        if (w gt room and room gt 0.0) or '\n' in n.words
+        if (room gt 0.0 and not _fits[w, room]) or '\n' in n.words
             broke = _wrap[p, n.words, size, room, face = face]
             lines = len[broke] + 0.0
             w = 0.0
@@ -730,11 +741,11 @@ fn _measured[p, n, room]
             return Size[w, lines * _line_of[] + 16.0]
         return Size[w, max[_control_h[], p.least]]
     if t eq 'select'
-        w = 60.0
-        for o in n.items
-            w = max[w, _words_w[p, o, 15.0] + 48.0]
-        if n.wide gt 0.0
-            w = n.wide
+        w = n.wide
+        if w lte 0.0
+            w = 60.0
+            for o in n.items
+                w = max[w, _words_w[p, o, 15.0] + 48.0]
         return Size[w, max[_control_h[], p.least]]
     if t eq 'slider' or t eq 'progress'
         w = 200.0
@@ -1039,56 +1050,76 @@ fn _grid_size[p, n, room]
 --- the room alone, where the room ends (a path, a long number)
 fn _wrap[p, words, size, room, face = '']
     lines = slice[[''], 0, 0]
+    space = _words_w[p, ' ', size, face = face]
     for para in split[words, '\n']
         --- (a mono line that fits is kept as it is: code's indent stands)
-        if face eq 'mono' and (room lte 0.0 or _words_w[p, para, size, face = face] lte room)
+        if face eq 'mono' and (room lte 0.0 or _fits[_words_w[p, para, size, face = face], room])
             lines = push[lines, para]
         else
+            --- (each word is measured once and the line's width added up:
+            --- a line measured again for every word tried on it was most of
+            --- what a page of words cost)
             typed = ''
+            wide = 0.0
             for word in split[para, ' ']
+                w = _words_w[p, word, size, face = face]
                 tried = word
                 if typed ne ''
                     tried = '`typed` `word`'
-                if typed ne '' and room gt 0.0 and _words_w[p, tried, size, face = face] gt room
-                    lines = push[lines, typed]
-                    typed = word
-                else
-                    typed = tried
-                if room gt 0.0 and _words_w[p, typed, size, face = face] gt room
+                    if room gt 0.0 and not _fits[wide + space + w, room]
+                        lines = push[lines, typed]
+                        tried = word
+                    else
+                        w = wide + space + w
+                typed = tried
+                wide = w
+                if room gt 0.0 and not _fits[wide, room]
                     parts = _broken[p, typed, size, room, face = face]
                     k = 0
                     while k lt len[parts] - 1
                         lines = push[lines, parts[k]]
                         k = k + 1
                     typed = parts[len[parts] - 1]
+                    wide = _words_w[p, typed, size, face = face]
             lines = push[lines, typed]
     lines
 
+--- whether words that wide fit the room. A card in a row is as wide as
+--- its words were measured, and the room left in it, its edges taken off
+--- again, comes out a rounding less: the last word of one label in six had
+--- gone to a line of its own, over what stood under it
+fn _fits[wide, room]
+    wide lte room + 0.01
+
 --- words cut to fit `room` (CSS pixels), an ellipsis where they were cut
 fn _fitted[p, words, size, room]
-    if room lte 0.0 or _words_w[p, words, size] lte room
+    if room lte 0.0 or _fits[_words_w[p, words, size], room]
         return words
-    letters = split[words, '']
-    k = len[letters]
-    cut = '`words`…'
-    while k gt 0 and _words_w[p, cut, size] gt room
-        k = k - 1
-        kept = join[slice[letters, 0, k], '']
-        cut = '`kept`…'
-    cut
+    left = room - _words_w[p, '…', size]
+    kept = ''
+    wide = 0.0
+    for ch in split[words, '']
+        wide = wide + _words_w[p, ch, size]
+        if wide gt left
+            return '`kept`…'
+        kept = '`kept``ch`'
+    '`kept`…'
 
 --- a word too wide for the room in pieces each as wide as the room holds
 --- (a piece at least a letter)
 fn _broken[p, word, size, room, face = '']
     out = slice[[''], 0, 0]
     piece = ''
+    wide = 0.0
     for ch in split[word, '']
-        tried = '`piece``ch`'
-        if piece ne '' and _words_w[p, tried, size, face = face] gt room
+        w = _words_w[p, ch, size, face = face]
+        if piece ne '' and not _fits[wide + w, room]
             out = push[out, piece]
             piece = ch
+            wide = w
         else
-            piece = tried
+            piece = '`piece``ch`'
+            wide = wide + w
     push[out, piece]
 
 --- ---- input ----
@@ -4645,3 +4676,79 @@ test words_in_the_monospace_face_are_its_own[]
     early.boxes['b'][0] eq 24.0 + 20.0 + _gap[]
     _mono_laid[early.canvas] eq 0
     early.canvas.held.mono
+
+--- a frame `ratio` pixels a CSS pixel, whose atlas has the small letters,
+--- each as wide as no other near it
+fn _narrow_frame[ratio]
+    glyphs = '{"char": " ", "x": 0, "y": 0, "width": 14, "height": 62, "advance": 13.35}'
+    x = 14
+    for l in split['abcdefghijklmnopqrstuvwxyz…', '']
+        wide = 14.0 + (x * 7 % 23) / 3.0
+        glyphs = '`glyphs`, {"char": "`l`", "x": `x`, "y": 0, "width": 20, "height": 62, "advance": `wide`}'
+        x = x + 20
+    w = int[393 * ratio]
+    h = int[2000 * ratio]
+    lory.begin[json['{"t": 0, "width": `w`, "height": `h`, "ratio": `ratio`, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [{"what": "atlas", "id": 7, "width": 640, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 7, "spread": 6, "glyphs": [`glyphs`]}]}']]
+
+--- the words a frame audited drew, a text each
+fn _words_drawn[c]
+    out = slice[[''], 0, 0]
+    for one in _drawn_parts[c]
+        if starts[one, 't:']
+            out = push[out, slice[one, 2, len[one]]]
+    out
+
+--- words are broken where their room ends: each line holds as many as fit
+--- on it, a word wider than a line goes on in the next, and none is lost
+test words_fill_their_lines_and_none_is_lost[]
+    words = 'a page of words some short and some considerably longer and onethatisfartoolongforanyline of them'
+    for wide in [60.0, 90.5, 133.0, 200.0, 2000.0]
+        shown = show[lory.audited[_narrow_frame[1.0], true], row[[sized[column[[_worded[words, 15.0, 'ink']]], wide]]]]
+        c = shown.canvas
+        lines = _words_drawn[c]
+        for i in range[len[lines]]
+            lory.measure[c, lines[i], 15.0] lte wide + 0.02
+            if i gt 0
+                first = split[lines[i], ' '][0]
+                lory.measure[c, '`lines[i - 1]` `first`', 15.0] gt wide
+        replace[join[lines, ''], ' ', ''] eq replace[words, ' ', '']
+    lory.audited[_narrow_frame[1.0], false]
+
+--- a hint is cut at the last letter that fits before its three dots
+test a_hint_is_cut_at_the_last_letter_that_fits[]
+    hint = 'what is looked for by its name or by its day or by its kind'
+    for wide in [60.0, 100.0, 161.0]
+        shown = show[lory.audited[_narrow_frame[1.0], true], row[[sized[field['cut', '', hint = hint], wide]]]]
+        c = shown.canvas
+        cut = _words_drawn[c][0]
+        ends[cut, '…']
+        lory.measure[c, cut, 15.0] lte wide - 20.0 + 0.01
+        more = slice[hint, 0, len[cut]]
+        starts[more, slice[cut, 0, len[cut] - 1]]
+        lory.measure[c, '`more`…', 15.0] gt wide - 20.0
+    lory.audited[_narrow_frame[1.0], false]
+
+--- a table's columns are as wide as their widest cells, whatever its rows
+--- were the frame before
+test a_tables_columns_follow_its_words[]
+    short = table['follows', ['a', 'b'], [['x', 'y'], ['z']], 0.0]
+    long = table['follows', ['a', 'b'], [['x', 'y'], ['a much longer cell', 'y']], 0.0]
+    thin = show[_still[], row[[short]]].boxes['follows'][2]
+    show[_still[], row[[long]]].boxes['follows'][2] gt thin + 100.0
+    show[_still[], row[[short]]].boxes['follows'][2] eq thin
+
+--- words a card in a row is as wide as are laid in one line, as they were
+--- measured, whatever the screen's scale
+test words_measured_as_one_line_are_laid_as_one[]
+    names = ['ada lovelace', 'grace hopper', 'alan turing', 'katherine johnson', 'edsger dijkstra', 'barbara liskov', 'donald knuth', 'radia perlman', 'tony hoare', 'john backus', 'frances allen', 'ken thompson', 'dennis ritchie', 'niklaus wirth', 'margaret hamilton', 'adele goldberg', 'alan kay', 'leslie lamport', 'shafi goldwasser', 'vint cerf']
+    rows = slice[_none[], 0, 0]
+    for name in names
+        rows = push[rows, row[[panel[[label[name]]]]]]
+    for ratio in [1.0, 2.0, 1.1]
+        shown = show[lory.audited[_narrow_frame[ratio], true], column[rows]]
+        laid = 0
+        for a in lory.audits[shown.canvas]
+            if starts[a, '["t"']
+                laid = laid + 1
+        laid eq len[names]
+    lory.audited[_narrow_frame[1.0], false]
