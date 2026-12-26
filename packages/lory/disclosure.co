@@ -418,6 +418,64 @@ fn ticked_after[lines, ticks, r, on]
         parent = lines[parent].parent
     ticks
 
+--- the tree with its twigs laid flat anew. Where they have changed, a
+--- folder is ticked, unticked or mixed as those under it now are, and the
+--- keys, where their twig is gone, are on the row that stands where it
+--- stood: the one after the nearest row before it still shown
+fn _regrown[grove, lines]
+    if grove.lines eq lines and grove.at ne ''
+        return grove
+    before = grove.lines
+    was = _shown_rows[grove]
+    k = _place_of[was, _row_of[grove, grove.at]] - 1
+    grove.lines = lines
+    grove.ticks = _ticked_again[lines, grove.ticks]
+    shown = _shown_rows[grove]
+    if _place_of[shown, _row_of[grove, grove.at]] gte 0
+        return grove
+    from = -1
+    while k gte 0 and from lt 0
+        from = _place_of[shown, _row_of[grove, before[was[k]].id]]
+        k = k - 1
+    to = _next_live[grove, shown, from, 1]
+    if to lt 0
+        to = 0
+    grove.at = ''
+    grove.at = _shown_id[grove, shown, to]
+    grove
+
+--- the ticks of twigs that have changed: each folder's, from the last to
+--- the first, by those under it (one with none under it that is not set
+--- aside keeps its own)
+fn _ticked_again[lines, ticks]
+    --- (how many right under each are not set aside, are ticked, are not)
+    live = slice[[0], 0, 0]
+    for l in lines
+        live = push[live, 0]
+    full = live
+    none = live
+    i = len[lines] - 1
+    while i gte 0
+        l = lines[i]
+        if live[i] gt 0
+            value = 'indeterminate'
+            if full[i] eq live[i]
+                value = 'on'
+            if none[i] eq live[i]
+                value = 'off'
+            ticks[l.id] = value
+        if l.parent gte 0 and not l.off
+            state = 'off'
+            if l.id in ticks
+                state = ticks[l.id]
+            live[l.parent] = live[l.parent] + 1
+            if state eq 'on'
+                full[l.parent] = full[l.parent] + 1
+            if state eq 'off'
+                none[l.parent] = none[l.parent] + 1
+        i = i - 1
+    ticks
+
 --- the rows shown: each whose folders over it are all open
 fn _shown_rows[grove]
     out = slice[[0], 0, 0]
@@ -452,16 +510,15 @@ fn tree_indent[]
 --- With the focus: the arrows up and down move along the rows shown;
 --- right opens a closed folder, or goes to an open one's first twig;
 --- left closes an open folder, or goes to the twig's folder; Home and End
---- to the ends; letters typed go to the next twig whose words start so; *
+--- to the ends; letters typed go to the next twig whose words start so (a
+--- space among them is one of them); *
 --- opens every folder beside the twig; Enter chooses a leaf, or opens or
---- closes a folder; space ticks it (where `checks`). Its events (the
+--- closes a folder; space ticks it (where `checks`). None of them does
+--- anything to a twig set aside. Its events (the
 --- tree's id): `toggle` (a folder's id; 1 opened), `choose` (a leaf's
 --- id), `check` (the twig's id; 1 ticked) and `fold`
 fn tree[c, id, twigs, checks = false]
-    grove = _grove[id]
-    grove.lines = flat[twigs]
-    if grove.at eq '' and len[grove.lines] gt 0
-        grove.at = grove.lines[0].id
+    grove = _regrown[_grove[id], flat[twigs]]
     _grove_kept[id, grove]
     count = len[_shown_rows[grove]]
     gui.drawn[id, _one[checks], 0.0, count * tree_row[] + 4.0, _tree_drawn]
@@ -563,7 +620,8 @@ fn _tree_key[grove, key, checks, clock]
     if at lt 0 or k lt 0
         return Keyed[grove, told]
     l = grove.lines[at]
-    parent_like = l.folder or l.under gt 0
+    parent_like = (l.folder or l.under gt 0) and not l.off
+    typing = grove.search ne '' and clock - grove.searched lt menus.typeahead_time[]
     if key eq 'ArrowDown'
         grove.at = _shown_id[grove, shown, _next_live[grove, shown, k, 1]]
     if key eq 'ArrowUp'
@@ -577,23 +635,27 @@ fn _tree_key[grove, key, checks, clock]
             grove.open[l.id] = true
             told = push[told, gui.Event['', 'toggle', l.id, 1.0]]
         else
-            if l.under gt 0
-                grove.at = grove.lines[at + 1].id
+            to = _next_live[grove, shown, k, 1]
+            if shown[to] lte at + l.under
+                grove.at = _shown_id[grove, shown, to]
     if key eq 'ArrowLeft'
         if parent_like and _is_open[grove, l.id]
             grove.open[l.id] = false
             told = push[told, gui.Event['', 'toggle', l.id, 0.0]]
         else
-            if l.parent gte 0
-                grove.at = grove.lines[l.parent].id
-    if key eq 'Enter'
+            over = l.parent
+            while over gte 0 and grove.lines[max[over, 0]].off
+                over = grove.lines[over].parent
+            if over gte 0
+                grove.at = grove.lines[over].id
+    if key eq 'Enter' and not l.off
         if parent_like
             grove = _flipped[grove, l.id]
             told = push[told, gui.Event['', 'toggle', l.id, _one[_is_open[grove, l.id]]]]
         else
             grove.chosen = l.id
             told = push[told, gui.Event['', 'choose', l.id, 0.0]]
-    if key eq ' ' and checks
+    if key eq ' ' and checks and not typing and not l.off
         on = _tick_of[grove, l.id] ne 'on'
         grove.ticks = ticked_after[grove.lines, grove.ticks, at, on]
         told = push[told, gui.Event['', 'check', l.id, _one[on]]]
@@ -602,25 +664,40 @@ fn _tree_key[grove, key, checks, clock]
         j = 0
         while j lt len[grove.lines]
             m = grove.lines[j]
-            if m.parent eq l.parent and (m.folder or m.under gt 0) and not _is_open[grove, m.id]
+            if m.parent eq l.parent and (m.folder or m.under gt 0) and not m.off and not _is_open[grove, m.id]
                 grove.open[m.id] = true
                 told = push[told, gui.Event['', 'toggle', m.id, 1.0]]
             j = j + 1
-    if len[key] eq 1 and key ne ' ' and key ne '*'
+    if len[split[key, '']] eq 1 and key ne '*' and (key ne ' ' or typing)
         search = key
-        if clock - grove.searched lt menus.typeahead_time[]
+        if typing
             search = '`grove.search``key`'
         grove.search = search
         grove.searched = clock
-        names = slice[[''], 0, 0]
-        for r in shown
-            names = push[names, grove.lines[r].words]
-        found = menus.next_match[names, search, l.words]
-        if found ne ''
-            for r in shown
-                if grove.lines[r].words eq found and grove.at eq l.id
-                    grove.at = grove.lines[r].id
+        grove.at = _shown_id[grove, shown, _typed_to[grove, shown, k, search]]
     Keyed[grove, told]
+
+--- the row shown that the letters typed ahead reach: from the one at `k`,
+--- and round past the end, the first not set aside whose words start with
+--- them, their case aside. One letter, or one typed again and again,
+--- passes over the row at `k`, and so goes through the twigs that start
+--- with it, those of the same words too (`k` where there is none)
+fn _typed_to[grove, shown, k, search]
+    letters = split[lower[search], '']
+    wanted = letters[0]
+    for one in letters
+        if one ne letters[0]
+            wanted = lower[search]
+    j = 0
+    if wanted eq letters[0]
+        j = 1
+    while j lt len[shown]
+        to = (k + j) % len[shown]
+        l = grove.lines[shown[to]]
+        if not l.off and starts[lower[trim[l.words]], wanted]
+            return to
+        j = j + 1
+    k
 
 fn _row_of[grove, id]
     i = 0
@@ -1039,6 +1116,103 @@ test typing_ahead_goes_to_the_next_twig_whose_words_start_so[]
     _tree_page[4500.0, _typed_key['i'], false]
     _grove['files'].at eq 'lib'
     menus.typeahead_time[] eq 1000.0
+
+--- a tree of the program's own twigs
+fn _grown_page[t, given, twigs]
+    c = _frame_at[t, given]
+    gui.show[c, gui.column[[tree[c, 'files', twigs, checks = true], gui.button['after', 'After']]]]
+
+--- the twig the keys are on taken away: they are on the row that stands
+--- where it stood (the one before where it was the last, one of another id
+--- put in its place), and go on from there
+test the_keys_of_a_tree_go_on_when_their_twig_is_taken_away[]
+    _begun[]
+    a = leaf['a', 'Ant']
+    b = leaf['b', 'Bee']
+    d = leaf['d', 'Dog']
+    first = _grown_page[0.0, '[]', [a, b, d]]
+    _grown_page[16.0, _row_press[first, 1, 80.0], [a, b, d]]
+    _grown_page[32.0, '[]', [a, d]]
+    _grove['files'].at eq 'd'
+    _told_words[_grown_page[48.0, _typed_key['Enter'], [a, d]]] eq 'files/choose/d/0'
+    _grown_page[64.0, '[]', [a]]
+    _grove['files'].at eq 'a'
+    _grown_page[80.0, '[]', [leaf['new', 'New'], leaf['a2', 'Ant']]]
+    _grove['files'].at eq 'new'
+    _grown_page[96.0, _typed_key['ArrowDown'], [leaf['new', 'New'], leaf['a2', 'Ant']]]
+    _grown_page[112.0, '[]', [leaf['new', 'New'], leaf['a3', 'Ant'], d]]
+    _grove['files'].at eq 'a3'
+    _grown_page[128.0, _typed_key['End'], []]
+    _grown_page[144.0, '[]', [branch['src', 'src', [a]], d]]
+    _grove['files'].at eq 'src'
+
+--- the keys do to a twig set aside what a press does: nothing. Typing and
+--- the arrows into and out of a folder pass over it
+test the_keys_of_a_tree_do_nothing_to_a_twig_set_aside[]
+    _begun[]
+    off = branch['off', 'Offices', [leaf['desk', 'Desk']], off = true]
+    twigs = [off, branch['old', 'Older', [leaf['x', 'Xylophone', off = true], leaf['y', 'Yak']]], leaf['z', 'Zebra']]
+    first = _grown_page[0.0, '[]', twigs]
+    _grove['files'].at eq 'old'
+    _grown_page[16.0, _row_press[first, 2, 80.0], twigs]
+    _grown_page[32.0, _typed_key['o'], twigs]
+    _grove['files'].at eq 'old'
+    _grown_page[48.0, _typed_key['ArrowRight'], twigs]
+    _grown_page[64.0, _typed_key['ArrowRight'], twigs]
+    _grove['files'].at eq 'y'
+    --- (the one the keys are on set aside)
+    twigs = [branch['old', 'Older', [leaf['y', 'Yak', off = true]]], off]
+    for key in ['Enter', ' ', '*']
+        _told_words[_grown_page[80.0, _typed_key[key], twigs]] eq ''
+    _grown_page[96.0, _typed_key['ArrowLeft'], twigs]
+    _grove['files'].at eq 'old'
+    _told_words[_grown_page[112.0, _typed_key['*'], twigs]] eq ''
+    not ('off' in tree_open['files'])
+
+--- typing goes through the twigs that start with a letter though two of
+--- them have the same words, and a space typed within a word is a letter
+--- of it: it ticks nothing
+test typing_reaches_twigs_of_the_same_words_and_words_with_a_space[]
+    _begun[]
+    twigs = [branch['one', 'One', [leaf['one/read', 'Read me']]], branch['two', 'Two', [leaf['two/read', 'Read me'], leaf['two/rest', 'Rest']]]]
+    first = _grown_page[0.0, '[]', twigs]
+    _grown_page[16.0, _row_press[first, 1, 80.0], twigs]
+    _grown_page[32.0, _typed_key['*'], twigs]
+    seen = slice[[''], 0, 0]
+    for t in [48.0, 64.0, 80.0, 96.0]
+        _grown_page[t, _typed_key['r'], twigs]
+        seen = push[seen, _grove['files'].at]
+    seen eq ['two/read', 'two/rest', 'one/read', 'two/read']
+    t = 2000.0
+    for ch in split['read me', '']
+        len[_grown_page[t, _typed_key[ch], twigs].events] eq 0
+        t = t + 16.0
+    _grove['files'].at eq 'one/read'
+    _told_words[_grown_page[4000.0, _typed_key[' '], twigs]] eq 'files/check/one/read/1'
+
+--- a folder is ticked, unticked or mixed as the twigs under it are, when
+--- the program adds one or takes one away as when the reader ticks one
+test a_folders_tick_follows_the_twigs_put_in_and_taken_out[]
+    _begun[]
+    a = leaf['a', 'Ant']
+    b = leaf['b', 'Bee']
+    first = _grown_page[0.0, '[]', [branch['all', 'All', [branch['in', 'In', [a]]]]]]
+    _grown_page[16.0, _row_press[first, 0, 30.0], [branch['all', 'All', [branch['in', 'In', [a]]]]]]
+    tick_of['files', 'all'] eq 'on'
+    _grown_page[32.0, '[]', [branch['all', 'All', [branch['in', 'In', [a, b]]]]]]
+    tick_of['files', 'in'] eq 'indeterminate'
+    tick_of['files', 'all'] eq 'indeterminate'
+    tree_ticked['files'] eq ['a']
+    _grown_page[48.0, '[]', [branch['all', 'All', [branch['in', 'In', [b]]]]]]
+    tick_of['files', 'in'] eq 'off'
+    tick_of['files', 'all'] eq 'off'
+    _grown_page[64.0, '[]', [branch['all', 'All', [branch['in', 'In', [a]]]]]]
+    tick_of['files', 'all'] eq 'on'
+    --- (one set aside doesn't count, and a folder with no others keeps its own)
+    _grown_page[80.0, '[]', [branch['all', 'All', [branch['in', 'In', [a, leaf['c', 'Cat', off = true]]]]]]]
+    tick_of['files', 'all'] eq 'on'
+    _grown_page[96.0, '[]', [branch['all', 'All', [branch['in', 'In', []]]]]]
+    tick_of['files', 'all'] eq 'on'
 
 --- ticks in a tree: a folder ticked ticks every twig under it
 --- not set aside; a folder is ticked where every twig under it is,
