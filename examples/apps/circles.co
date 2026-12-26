@@ -1,9 +1,10 @@
 --- Circle Drawer: a press on the canvas draws a circle there (radius 50),
 --- or selects the circle pressed (the last drawn of those under it); a
---- right press on a circle (in a headset, the grip) opens a dialog whose
---- slider sets its radius, and the next press on the canvas closes it.
---- Each circle drawn and each dialog closed is a step Undo takes back and
---- Redo gives again; a step taken after an undo forgets the steps undone.
+--- right press on a circle (in a headset, the grip; a finger held on it
+--- 700 ms) opens a dialog whose slider sets its radius, and the next
+--- press on the canvas, Undo or Redo closes it. Each circle drawn and
+--- each radius set is a step Undo takes back and Redo gives again; a step
+--- taken after an undo forgets the steps undone.
 use memory
 use lory
 use lory.gui
@@ -13,26 +14,30 @@ use common
 --- as its slider writes it: words)
 struct Circle [cx, cy, r]
 
---- the circle selected: its place among the circles (-1 for none), and
---- the circle itself, which an undo leaves behind: still the dialog's,
---- no longer one of those drawn (`kept` false)
-struct Chosen [at, circle, kept]
+--- a finger held on the canvas: since when (-1: none), where in the
+--- canvas's CSS pixels, and whether it has opened a circle's dialog
+struct Held [since, x, y, opened]
 
 --- the circles, the steps (each the circles as they then stood) and the
---- step they stand at, the circle selected, and whether its dialog is open
-struct Circles [circles, history, index, chosen, adjusting]
+--- step they stand at, the place of the circle selected (-1 for none),
+--- whether its dialog is open, and the finger held
+struct Circles [circles, history, index, chosen, adjusting, held]
 
 fn _none[]
     slice[[Circle[0.0, 0.0, '']], 0, 0]
 
-fn _unchosen[]
-    Chosen[-1, Circle[0.0, 0.0, '50'], false]
+fn _not_held[]
+    Held[-1.0, 0.0, 0.0, false]
 
 fn fresh[]
-    Circles[_none[], [_none[]], 0, _unchosen[], false]
+    Circles[_none[], [_none[]], 0, -1, false, _not_held[]]
 
 fn ticked[s, c]
     s
+
+--- what the canvas says under its circles, in lines a phone holds
+fn _hint[]
+    ['A press here draws a circle;', 'a press on a circle selects it.', 'A right press on one (a long touch,', 'the grip in a headset) sets its radius.']
 
 --- what the canvas's painter draws: the circles and the one selected
 struct Plan [circles, at]
@@ -45,11 +50,12 @@ fn _canvas_painter[d]
     s = d.s
     c = lory.clip[d.c, d.x, d.y, d.w, d.h]
     c = lory.rect[c, d.x, d.y, d.w, d.h, lory.hex['#eeeeee']]
-    tip = lory.hex['#bbbbbb']
+    tip = lory.hex['#6b6b6b']
     mid = d.x + d.w / 2.0
-    top = d.y + d.h * 0.4
-    c = lory.text_centered[c, mid, top + 10.0 * s, 'A press on the canvas draws a circle; a press on a circle selects it.', 15.0 * s, tip]
-    c = lory.text_centered[c, mid, top + 32.0 * s, 'A right press on a circle (the grip, in a headset) sets its radius.', 15.0 * s, tip]
+    y = d.y + d.h * 0.4 + 10.0 * s
+    for line in _hint[]
+        c = lory.text_centered[c, mid, y, line, 15.0 * s, tip]
+        y = y + 22.0 * s
     i = 0
     while i lt len[plan.circles]
         one = plan.circles[i]
@@ -73,10 +79,7 @@ fn _canvas_painter[d]
     d
 
 fn controls[s, c, room]
-    at = -1
-    if s.chosen.kept
-        at = s.chosen.at
-    remember['apps.circle-drawer.plan', Plan[s.circles, at]]
+    remember['apps.circle-drawer.plan', Plan[s.circles, s.chosen]]
     undo = gui.button['circle-drawer:undo', 'Undo']
     if s.index lte 0
         undo = gui.disabled[undo]
@@ -85,9 +88,7 @@ fn controls[s, c, room]
         redo = gui.disabled[redo]
     kids = [gui.row[[undo, redo], gap = 6.0, justify = 'center'], gui.drawn['circle-drawer:canvas', 0.0, 0.0, 440.0, _canvas_painter]]
     if s.adjusting
-        one = s.chosen.circle
-        if s.chosen.kept
-            one = s.circles[s.chosen.at]
+        one = s.circles[s.chosen]
         words = common.with_id[gui.text['Adjust radius of circle at (`common.number_text[one.cx]`, `common.number_text[one.cy]`)'], 'circle-drawer:dialog:words']
         slider = gui.slider['circle-drawer:radius', _radius[one], 1.0, 300.0, step = 1.0]
         kids = push[kids, gui.layer['circle-drawer:dialog', [words, gui.row[[slider], justify = 'center']], place = 'center', dismiss = false, wide = 350.0, pad = 12.0]]
@@ -120,72 +121,100 @@ fn _under[s, x, y]
         i = i + 1
     found
 
+--- the dialog closed, if it is open, and no circle selected: the radius
+--- it set, where it is another than the step's, is a step of its own
+fn _closed[s]
+    resized = s.adjusting and s.circles[s.chosen].r ne s.history[s.index][s.chosen].r
+    s.adjusting = false
+    s.chosen = -1
+    if resized
+        return _pushed[s]
+    s
+
 --- a press on the canvas at a place
 fn clicked[s, x, y]
     if s.adjusting
-        s.adjusting = false
-        s.chosen = _unchosen[]
-        return _pushed[s]
+        return _closed[s]
     at = _under[s, x, y]
     if at gte 0
-        s.chosen = Chosen[at, s.circles[at], true]
+        s.chosen = at
         return s
-    s.chosen = _unchosen[]
+    s.chosen = -1
     s.circles = push[s.circles, Circle[x, y, '50']]
     _pushed[s]
 
---- a right press (or the grip) at a place: the circle under it, if any,
---- selected and its dialog opened
+--- a right press (the grip, a finger held) at a place: the circle under
+--- it, if any, selected and its dialog opened
 fn adjusted[s, x, y]
     at = _under[s, x, y]
     if at lt 0
         return s
-    s.chosen = Chosen[at, s.circles[at], true]
+    s = _closed[s]
+    s.chosen = at
     s.adjusting = true
     s
 
---- the circle selected left behind (an undo or a redo draws copies of a
---- step's circles: the one selected is none of them)
-fn _left_behind[s]
-    if s.chosen.kept
-        s.chosen = Chosen[-1, s.circles[s.chosen.at], false]
+--- the circles of the step `by` on from the one they stand at, where
+--- there is one
+fn _stepped[s, by]
+    s = _closed[s]
+    if s.index + by gte 0 and s.index + by lt len[s.history]
+        s.index = s.index + by
+        s.circles = _cloned[s.history[s.index]]
     s
+
+--- how long a finger is held on a circle to open its dialog (ms), as
+--- Lory's context menus wait
+fn _long_press[]
+    700.0
 
 fn handled[s, shown, c]
     box = common.box_of[shown, 'circle-drawer:canvas']
+    --- (the dialog stands over the canvas: a press on it is on no circle)
+    over = common.box_of[shown, 'circle-drawer:dialog']
     --- (a right press is not a press on the canvas: it is its own, as a
-    --- grip is in a headset, where the ray points)
+    --- grip is in a headset, where the ray points, and as the letting go
+    --- of a finger that was held is)
     right = false
     for ev in lory.events[c]
-        inside = len[box] eq 4 and ev.x gte box[0] and ev.y gte box[1] and ev.x lt box[0] + box[2] and ev.y lt box[1] + box[3]
+        x = 0.0
+        y = 0.0
+        inside = common.in_box[c, ev, box] and not (s.adjusting and common.in_box[c, ev, over])
+        if inside
+            x = common.rounded[ev.x / lory.px[c] - box[0]]
+            y = common.rounded[ev.y / lory.px[c] - box[1]]
         if (ev.on eq 'down' or ev.on eq 'up') and ev.button eq 2
             right = true
         if inside and ((ev.on eq 'down' and ev.button eq 2) or ev.on eq 'squeeze')
             right = true
-            s = adjusted[s, common.rounded[(ev.x - box[0]) / lory.px[c]], common.rounded[(ev.y - box[1]) / lory.px[c]]]
+            s = adjusted[s, x, y]
+        if ev.device eq 'touch' or ev.device eq 'pen'
+            if ev.on eq 'down' and inside and ev.button ne 2
+                s.held = Held[lory.time[c], x, y, false]
+            --- (a finger is never quite still: it moved past 10 px)
+            if ev.on eq 'move' and not s.held.opened and abs[x - s.held.x] + abs[y - s.held.y] gt 10.0
+                s.held = _not_held[]
+            if ev.on eq 'up'
+                right = right or s.held.opened
+                s.held = _not_held[]
+    if s.held.since gte 0.0 and not s.held.opened and lory.time[c] - s.held.since gte _long_press[]
+        if _under[s, s.held.x, s.held.y] gte 0
+            s = adjusted[s, s.held.x, s.held.y]
+            s.held.opened = true
     for ev in shown.events
         if ev.id eq 'circle-drawer:canvas' and ev.act eq 'click' and not right
             at = split[ev.words, ' ']
             s = clicked[s, common.number_read[at[0]], common.number_read[at[1]]]
-        if ev.id eq 'circle-drawer:undo' and ev.act eq 'press' and s.index gt 0
-            s = _left_behind[s]
-            s.index = s.index - 1
-            s.circles = _cloned[s.history[s.index]]
-        if ev.id eq 'circle-drawer:redo' and ev.act eq 'press' and s.index lt len[s.history] - 1
-            s = _left_behind[s]
-            s.index = s.index + 1
-            s.circles = _cloned[s.history[s.index]]
+        if ev.id eq 'circle-drawer:undo' and ev.act eq 'press'
+            s = _stepped[s, -1]
+        if ev.id eq 'circle-drawer:redo' and ev.act eq 'press'
+            s = _stepped[s, 1]
         if ev.id eq 'circle-drawer:radius' and ev.act eq 'change' and s.adjusting
-            r = common.number_text[ev.num]
-            one = s.chosen.circle
-            one.r = r
-            s.chosen.circle = one
-            if s.chosen.kept
-                circles = s.circles
-                held = circles[s.chosen.at]
-                held.r = r
-                circles[s.chosen.at] = held
-                s.circles = circles
+            circles = s.circles
+            one = circles[s.chosen]
+            one.r = common.number_text[ev.num]
+            circles[s.chosen] = one
+            s.circles = circles
     s
 
 fn seen[s, tree]
@@ -195,7 +224,7 @@ fn seen[s, tree]
     while i lt len[s.circles]
         one = s.circles[i]
         fill = '#fff'
-        if s.chosen.kept and s.chosen.at eq i
+        if s.chosen eq i
             fill = '#ccc'
         lines = push[lines, '`common.number_text[one.cx]` `common.number_text[one.cy]` `one.r` `fill`']
         i = i + 1
@@ -211,6 +240,72 @@ fn seen[s, tree]
     if common.holds[tree, 'circle-drawer:radius']
         out['radius'] = common.number_text[common.node_by[tree, 'circle-drawer:radius'].num]
     out
+
+--- ---- tests ----
+
+--- the state after a frame of two drawing pixels to a CSS pixel at `ms`,
+--- with the input given; the canvas stands 42 px down the page
+fn _after[s, ms, given]
+    c = lory.begin[json['{"t": `ms`, "width": 1200, "height": 1000, "ratio": 2, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 1000, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+    shown = gui.show_at[c, controls[s, c, common.Room[600.0, 500.0]], 0.0, 0.0, 600.0, gui.light[]]
+    handled[s, shown, shown.canvas]
+
+fn _one[on, device, button, x, y]
+    '[{"type": "`on`", "device": "`device`", "id": 1, "x": `x`, "y": `y`, "button": `button`}]'
+
+--- the state after an event of the page's controls
+fn _told[s, id, act, num]
+    c = lory.begin[json['{"t": 0, "width": 1200, "height": 1000, "ratio": 2, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 1000, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+    handled[s, gui.Shown[c, [gui.Event['circle-drawer:`id`', act, '', num]], map['' = [0.0]]], c]
+
+test a_right_press_finds_its_circle_on_a_dense_screen[]
+    s = clicked[fresh[], 300.0, 200.0]
+    not _after[s, 0.0, _one['down', 'mouse', 2, 300, 200]].adjusting
+    s = _after[s, 0.0, _one['down', 'mouse', 2, 600, 484]]
+    s.adjusting
+    s.chosen eq 0
+
+test undo_takes_back_a_radius_and_redo_gives_it_again[]
+    s = adjusted[clicked[fresh[], 300.0, 200.0], 300.0, 200.0]
+    s = _told[s, 'radius', 'change', 120.0]
+    s.circles[0].r eq '120'
+    --- (undone with the dialog open: the radius is a step, and closes it)
+    s = _told[s, 'undo', 'press', 0.0]
+    not s.adjusting
+    s.circles[0].r eq '50'
+    s = _told[s, 'redo', 'press', 0.0]
+    s.circles[0].r eq '120'
+    --- (a dialog closed with no radius set is no step, and the steps undone
+    --- are there still)
+    s = adjusted[_told[s, 'undo', 'press', 0.0], 300.0, 200.0]
+    s = clicked[s, 10.0, 10.0]
+    not s.adjusting
+    len[s.circles] eq 1
+    _told[s, 'redo', 'press', 0.0].circles[0].r eq '120'
+    --- (undone to the start and past it)
+    s = _told[_told[_told[s, 'undo', 'press', 0.0], 'undo', 'press', 0.0], 'undo', 'press', 0.0]
+    len[s.circles] eq 0
+    s.index eq 0
+
+test a_finger_held_on_a_circle_opens_its_dialog[]
+    s = clicked[fresh[], 300.0, 200.0]
+    s = _after[s, 1000.0, _one['down', 'touch', 0, 600, 484]]
+    not _after[s, 1690.0, '[]'].adjusting
+    s = _after[s, 1690.0, _one['move', 'touch', -1, 604, 488]]
+    s = _after[s, 1700.0, '[]']
+    s.adjusting
+    --- (letting go is no press on the canvas)
+    s = _after[s, 1900.0, _one['up', 'touch', 0, 604, 488]]
+    s.adjusting
+    len[s.circles] eq 1
+    --- (a finger held on the dialog's slider, or a right press on it, is on
+    --- the dialog, not on the circle under it)
+    s = adjusted[clicked[clicked[s, 10.0, 10.0], 60.0, 60.0], 60.0, 60.0]
+    s = _after[s, 3000.0, _one['down', 'touch', 0, 600, 524]]
+    s = _after[s, 3800.0, '[]']
+    s.chosen eq 1
+    s = _after[s, 3900.0, _one['up', 'touch', 0, 600, 524]]
+    _after[s, 4000.0, _one['down', 'mouse', 2, 600, 524]].chosen eq 1
 
 --- (a tree shown here, though nothing calls this, lets Crow type the
 --- painters this module hands to gui: a function held in a node is typed
