@@ -1715,9 +1715,17 @@ fn _step_drawing[d]
 fn _can_step[s, lo, hi, step, up]
     if s.empty
         return true
-    now_at = _stepper_number[s.text]
+    now_at = _stepped_from[s]
     next = _stepped_by[now_at, step, up]
     _clamped[next, lo, hi] ne now_at
+
+--- the number a step is from: the one the words stand for, or the last
+--- they stood for where they are none yet (a sign or a point alone)
+fn _stepped_from[s]
+    v = _stepper_number[s.text]
+    if v eq v
+        return v
+    s.value
 
 fn _stepped_by[x, step, up]
     if up
@@ -1764,7 +1772,7 @@ fn _stepper_stepped[s, lo, hi, step, places, up]
         return s
     if s.empty
         return _stepper_set[s, number_text[_clamped[0.0, lo, hi], places = _places_now[s, places]], lo, hi]
-    now_at = _stepper_number[s.text]
+    now_at = _stepped_from[s]
     stepped = _stepped_by[now_at, step, up]
     next = _clamped[stepped, lo, hi]
     words = number_text[next, places = _places_now[s, places]]
@@ -1782,9 +1790,26 @@ fn _places_now[s, places]
 --- the words given to the field while it has the focus: a new turn of the
 --- field, so its caret stands at their end
 fn _given[s, id, words]
-    s.gen = _turn[]
+    s.gen = _turned_from['`id`:field:`s.gen`']
     gui.focus['`id`:field:`s.gen`', words]
     s
+
+--- the field of that id with the focus and the words given, its caret
+--- `at` characters in
+fn _focus_at[id, words, at]
+    gui.focus[id, words]
+    held = recall['lory.gui', gui._fresh[]]
+    held.carets[id] = at
+    held.anchors[id] = at
+    remember['lory.gui', held]
+    id
+
+--- how many characters of the field's words its caret stands after
+fn _caret_of[id, words]
+    held = recall['lory.gui', gui._fresh[]]
+    if id in held.carets
+        return max[0, min[held.carets[id], len[words]]]
+    len[words]
 
 --- the stepper once the reader's frame is answered: words typed, the
 --- arrows, a button pressed or held, the field left (the number held
@@ -1796,7 +1821,8 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
     t = lory.time[c]
     field = '`id`:field:`s.gen`'
     was = s.focused
-    focus = was
+    at = gui.focused_id[]
+    focus = at eq field
     stepped = false
     edited = false
     typed = ''
@@ -1804,10 +1830,7 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
         if e.id eq field and e.act eq 'edit'
             typed = e.words
             edited = true
-            focus = true
             s = _stepper_set[s, number_kept[e.words, places = places], lo, hi]
-        if e.id eq field and e.act eq 'submit'
-            focus = true
         if (e.id eq '`id`:up' or e.id eq '`id`:down') and e.act eq 'press'
             s = _stepper_stepped[s, lo, hi, step, places, e.id eq '`id`:up']
             stepped = true
@@ -1816,23 +1839,21 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
     i = 0
     while i lt len[evs]
         e = evs[i]
-        if e.on eq 'down'
-            at = _part_at[shown, id, e.x / px, e.y / px]
-            focus = at ne ''
-            if at eq '`id`:up' or at eq '`id`:down'
-                pressed_button = true
-                s.hold = 'up'
-                if at eq '`id`:down'
-                    s.hold = 'down'
-                s.since = t
-                s.ticks = 0
-                s.focused = focus
-                s = _stepper_stepped[s, lo, hi, step, places, s.hold eq 'up']
-                stepped = true
+        --- (a press on a button: it took the focus, so nothing over the
+        --- button did, nor is it set aside)
+        if e.on eq 'down' and (at eq '`id`:up' or at eq '`id`:down') and _in_part[shown, at, e.x / px, e.y / px]
+            pressed_button = true
+            focus = true
+            s.hold = 'up'
+            if at eq '`id`:down'
+                s.hold = 'down'
+            s.since = t
+            s.ticks = 0
+            s.focused = true
+            s = _stepper_stepped[s, lo, hi, step, places, s.hold eq 'up']
+            stepped = true
         if e.on eq 'up'
             s.hold = ''
-        if e.on eq 'key' and e.key eq 'Tab'
-            focus = false
         if focus and was and e.on eq 'key' and (e.key eq 'ArrowUp' or e.key eq 'ArrowDown')
             s.focused = true
             s = _stepper_stepped[s, lo, hi, step, places, e.key eq 'ArrowUp']
@@ -1857,7 +1878,7 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
         else
             s.text = ''
             s.empty = true
-    if focus and not was
+    if focus and not was and not edited
         --- (come back to: as few decimals as it needs)
         if s.empty
             s.text = ''
@@ -1871,7 +1892,9 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
     if focus and (stepped or pressed_button or (not was and s.text ne before))
         s = _given[s, id, s.text]
     else if focus and edited and s.text ne typed
-        gui.focus[field, s.text]
+        chars = split[typed, '']
+        kept = number_kept[join[slice[chars, 0, _caret_of[field, typed]], ''], places = places]
+        _focus_at[field, s.text, min[len[kept], len[s.text]]]
     s
 
 --- ---- a password field with its reveal ----
@@ -3508,6 +3531,58 @@ test choices_are_found_past_a_letter_whose_small_form_is_longer[]
     --- (what a pattern would read is found as it is written)
     match_ranges['C++ (old)', '+ ('] eq [[2, 5]]
     match_ranges['Οδός', 'σ'] eq [[3, 4]]
+
+fn _signed_after[s, shown]
+    stepper_after['signed', s, shown, lo = -10.0, hi = 10.0]
+
+fn _signed[s]
+    stepper['signed', s, lo = -10.0, hi = 10.0]
+
+test a_stepper_reached_by_tab_keeps_a_sign_typed_first_and_steps_at_once[]
+    s = stepper_of[5.0]
+    _first[_signed[s]]
+    --- (Tab to its button, then to its field)
+    s = _signed_after[s, _shown[_signed[s], _one_of[_key['Tab']]]]
+    s = _signed_after[s, _shown[_signed[s], _one_of[_key['Tab']]]]
+    s.focused
+    s = _signed_after[s, _shown[_signed[s], _one_of[_key['ArrowDown']]]]
+    s.value eq 4.0
+    s = _signed_after[s, _shown[_signed[s], _one_of[_key['Backspace']]]]
+    s = _signed_after[s, _shown[_signed[s], _one_of[_text['-']]]]
+    s.text eq '-'
+    s = _signed_after[s, _shown[_signed[s], _one_of[_text['7']]]]
+    s.text eq '-7' and s.value eq -7.0
+
+test a_step_from_a_sign_alone_is_from_the_last_number[]
+    s = stepper_of[5.0]
+    first = _first[_signed[s]]
+    s = _signed_after[s, _shown[_signed[s], _press_on[first, 'signed:field:0']]]
+    s = _signed_after[s, _shown[_signed[s], [_key['Backspace'], _text['-']]]]
+    s.text eq '-'
+    s = _signed_after[s, _shown[_signed[s], _one_of[_key['ArrowUp']]]]
+    s.text eq '6' and s.value eq 6.0
+
+test a_character_a_stepper_refuses_leaves_the_caret_where_it_was[]
+    s = stepper_of[5.0]
+    first = _first[_signed[s]]
+    s = _signed_after[s, _shown[_signed[s], _press_on[first, 'signed:field:0']]]
+    s = _signed_after[s, _shown[_signed[s], [_text['7'], _key['ArrowLeft']]]]
+    s = _signed_after[s, _shown[_signed[s], _one_of[_text['x']]]]
+    s.text eq '57'
+    s = _signed_after[s, _shown[_signed[s], _one_of[_text['9']]]]
+    s.text eq '597'
+
+test a_stepper_set_aside_or_under_a_layer_is_not_stepped[]
+    s = stepper_of[5.0]
+    off = gui.disabled[_signed[s]]
+    first = _first[off]
+    s = _signed_after[s, _shown[off, _press_on[first, 'signed:up']]]
+    s.value eq 5.0 and not s.focused
+    under = gui.column[[_signed[s], gui.layer['sure', [gui.button['yes', 'Yes']], place = 'center', modal = true]]]
+    shown = _shown[under, []]
+    s = _signed_after[s, _shown[under, _press_on[shown, 'signed:up']]]
+    s.value eq 5.0 and not s.focused
+    gui.unfocus[]
 
 --- a combobox and a field after it, one page
 fn _fruit_and_next[s, words]
