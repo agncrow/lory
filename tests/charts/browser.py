@@ -436,6 +436,9 @@ def drag(tab, x, y0, y1, steps=8):
 
 def opened(tab, server, wide, tall, phone=False):
     """The gallery's page opened at that size, and its charts settled."""
+    # (an Escape no page takes opens Chrome's own page about itself, headless
+    # too, and a page behind another is given no frames and no touches)
+    tab.ask('Page.bringToFront')
     tab.ask('Emulation.setDeviceMetricsOverride', {'width': wide, 'height': tall, 'deviceScaleFactor': 1, 'mobile': phone})
     tab.ask('Emulation.setTouchEmulationEnabled', {'enabled': phone})
     tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/index.html' % server.server_address[1]})
@@ -472,8 +475,12 @@ def scrolled(tab, server, failed):
     time.sleep(1.8)
     end = Picture(tab.picture())
     last = palette_pixels(end, (x, tall - MARGIN - INSET - h, x + w, tall - MARGIN - INSET), ground)
-    print('the End key brings the last card onto the page: %s (%d pixels of its marks)' % ('yes' if last > 100 else 'NO', last))
-    if last <= 100:
+    # (nothing but the page stands under the last card, as wide as it is)
+    page = end.at(3, tall / 2)
+    under = all(end.at(at, tall - MARGIN / 2) == page for at in range(int(x), int(x + w), 5))
+    reached = last > 100 and under and page != ground
+    print('the End key brings the last card onto the page: %s (%d pixels of its marks, the page\'s foot under it: %s)' % ('yes' if reached else 'NO', last, under))
+    if not reached:
         failed.append('the last card was not reached on a small page')
 
 
