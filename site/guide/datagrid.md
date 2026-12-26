@@ -3,7 +3,7 @@
 `lory.datagrid` puts cells to work on top of a [data table](tables.md):
 cells chosen, merged, edited, checked, pasted and worked out. A grid is drawn
 as one control, its header, rows and summary row painted together, with an
-edit bar over the cell being edited.
+edit bar above it for the cell being edited.
 
 Press a cell to focus it, drag or Shift-press to choose a rectangle, and
 Ctrl-press (Cmd on a Mac) to add or take away cells. A finger drawn along
