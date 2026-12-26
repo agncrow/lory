@@ -2059,7 +2059,8 @@ crow run -i runs.co <design folder> <app folder> [N]
     the last N runs (20 where none is said) Myna's scheduler kept of the
     app's schedules, newest first, as one JSON answer: {"columns": {"flow",
     "at", "took_ms", "said", "fault"}}, a run at each place of the lists
-    ({"columns": {}} where none ran yet). The designer's "Its last runs"
+    ({"columns": {}} where none ran yet; {"columns": {}, "fault"} and 1
+    where they could not be read). The designer's "Its last runs"
 
 crow run -i try.co <design folder> <flow> <question> <data folder> [input=value ...]
     one question of a flow as a program of its own, printed; run from the

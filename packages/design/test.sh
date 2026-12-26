@@ -11,7 +11,8 @@
 #   3. Build over tests/trial/design writes exactly tests/trial/expected/sim_trial.co
 #      and the manifest a page per dashboard;
 #   4. seed.co puts a table's sample rows back (its folder emptied first)
-#      and refuses a table whose rows are the app's own;
+#      and refuses a table whose rows are the app's own; runs.co answers
+#      the last runs of an app's schedules, or why it could not, as JSON;
 #   5. a definition that does not hold together is refused, nothing written,
 #      and so is a Build over a myna.json that is not JSON; one that cannot
 #      write a file or make a link ends there and says which;
@@ -230,6 +231,34 @@ if [ "$said" = 3 ] && grep -q "refused: things is not filled by samples" "$work/
   echo "   a table of the app's own rows is refused by name (3), nothing written"
 else
   echo "   NOT refused as the app's own ($said):"; cat "$work/own.txt"; status=1
+fi
+
+echo "== the last runs of an app's schedules (runs.co), one JSON answer"
+mkdir -p "$work/ran/design" "$work/ran/the day's/_schedule_runs"
+printf "application:\n  id: ran\n  data: the day's\n" > "$work/ran/design/app.yaml"
+printf "name = 'ran'\n" > "$work/ran/crowfile"
+# (the app's Magpie is not linked yet, so its runs cannot be read)
+CROW="$CROW" "$CROW" run -i runs.co "$work/ran/design" "$work/ran" > "$work/ran.txt" 2>&1
+said=$?
+if [ "$said" = 1 ] && python3 -I -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["fault"].startswith("the runs could not be read: "))' "$work/ran.txt" 2> /dev/null; then
+  echo "   runs that cannot be read are said, and why"
+else
+  echo "   NOT said ($said):"; cat "$work/ran.txt"; status=1
+fi
+mkdir -p "$work/ran/crow_modules"
+ln -sfn "$MAGPIE" "$work/ran/crow_modules/magpie"
+cat > "$work/ran/keep.co" <<'KEEP'
+use frame, magpie
+rows = frame.new[flow = ['sum-up', 'sum-up'], at = ['2026-11-05T16:05', '2026-11-06T16:05'], took_ms = [12, 9], said = ['3 rows of totals written', ''], fault = ['', 'the "day" is not there']]
+w = magpie.batch['the day\'s/_schedule_runs', rows]
+KEEP
+(cd "$work/ran" && "$CROW" run -i keep.co) > "$work/keep.txt" 2>&1
+if CROW="$CROW" "$CROW" run -i runs.co "$work/ran/design" "$work/ran" 1 > "$work/ran.txt" 2>&1 \
+  && python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])) != {"columns": {"flow": ["sum-up"], "at": ["2026-11-06T16:05"], "took_ms": [9], "said": [""], "fault": ["the \"day\" is not there"]}})' "$work/ran.txt" 2> /dev/null \
+  && [ ! -e "$work/ran/.runs" ]; then
+  echo "   and those that can, the newest first"
+else
+  echo "   NOT the newest run:"; cat "$work/keep.txt" "$work/ran.txt"; status=1
 fi
 
 echo "== a definition that does not hold together is refused"
