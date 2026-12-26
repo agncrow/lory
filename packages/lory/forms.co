@@ -1991,7 +1991,9 @@ fn otp[id, s, size = 6, masked = false]
         flags = _one[s.focused and s.at eq i] + 2.0 * _one[masked]
         face = gui.drawn['', flags, 44.0, 48.0, _code_cell_painted, words = ch]
         box = gui.faded[gui.sized[gui.field['`id`:`i`', ch], 44.0], 0.0]
-        cells = push[cells, gui.overlay[face, box, anchor = 'center']]
+        --- (its face is taller than its field: a press on the rim is told)
+        rim = gui.area['`id`:rim:`i`', 44.0, 48.0]
+        cells = push[cells, gui.overlay[gui.overlay[face, rim, anchor = 'center'], box, anchor = 'center']]
     gui.roving[id, cells, along = 'row', loop = false, gap = 8.0]
 
 fn _code_cell_painted[d]
@@ -2048,10 +2050,13 @@ fn code_kept[words, kind = 'numeric']
 
 --- the code once a character (or a paste of more) is typed at the box
 --- `at` (a paste replaces the code; a character the box holds
---- already moves on; one refused is passed over)
+--- already moves on; one refused, or a paste of none but refused ones,
+--- is passed over)
 fn code_typed[s, words, size, kind = 'numeric']
     clean = code_kept[words, kind = kind]
     if len[words] gt 1
+        if clean eq ''
+            return s
         chars = _letters_of[clean]
         if len[chars] gt size
             chars = slice[chars, 0, size]
@@ -2104,36 +2109,42 @@ fn code_keyed[s, key, ctrl, size]
 --- last box is filled)
 fn otp_after[id, s, shown, size = 6, kind = 'numeric', auto = false]
     c = shown.canvas
-    px = lory.px[c]
     before = code_text[s]
     s.done = false
-    arrows_seen = false
-    if not s.focused
-        for e in shown.events
-            if _ours[e.id, id] and (e.act eq 'edit' or e.act eq 'submit')
-                s.focused = true
-                s.at = _code_box_of[e.id, id]
-            if e.id eq id and e.act eq 'rove'
-                s.focused = true
-                s.at = int[e.num]
-                arrows_seen = true
+    --- (the box the focus stands on once the tree is shown, or whose rim
+    --- was pressed: -1 where it is on none of them)
+    box = _code_box_in[gui.focused_id[], id, size]
+    for e in shown.events
+        if e.act eq 'press' and starts[e.id, '`id`:rim:']
+            box = _code_box_in['`id`:`slice[e.id, len[id] + 5, len[e.id]]`', id, size]
+    --- (what was typed before a press or Tab moved the focus was typed
+    --- where it stood)
+    on = box gte 0
     evs = lory.events[c]
+    for e in evs
+        if e.on eq 'down' or (e.on eq 'key' and e.key eq 'Tab')
+            on = s.focused
+    --- (come to otherwise than by a press or Tab, the arrows that moved
+    --- among the boxes are in `box` already)
+    moved = false
+    if box gte 0 and not s.focused
+        s.at = min[box, _last_open[s.chars, size]]
+        for e in shown.events
+            if e.id eq id and e.act eq 'rove'
+                moved = true
     i = 0
     while i lt len[evs]
         e = evs[i]
-        if e.on eq 'down'
-            hit = _code_box_at[shown, id, size, e.x / px, e.y / px]
-            s.focused = hit gte 0
-            if hit gte 0
-                s.at = min[hit, _last_open[s.chars, size]]
-        if s.focused and e.on eq 'text'
+        if e.on eq 'down' or (e.on eq 'key' and e.key eq 'Tab')
+            on = box gte 0
+            if on
+                s.at = min[box, _last_open[s.chars, size]]
+        else if on and e.on eq 'text'
             s = code_typed[s, e.words, size, kind = kind]
-        if s.focused and e.on eq 'key'
-            if e.key eq 'Tab'
-                s.focused = false
-            else if not (arrows_seen and (e.key eq 'ArrowLeft' or e.key eq 'ArrowRight' or e.key eq 'Home' or e.key eq 'End'))
-                s = code_keyed[s, e.key, e.ctrl or e.meta, size]
+        else if on and e.on eq 'key' and not (moved and e.key in ['ArrowLeft', 'ArrowRight', 'Home', 'End'])
+            s = code_keyed[s, e.key, e.ctrl or e.meta, size]
         i = i + 1
+    s.focused = box gte 0
     s.at = min[s.at, _last_open[s.chars, size]]
     if auto and code_text[s] ne before and len[s.chars] eq size
         s.done = true
@@ -2141,23 +2152,12 @@ fn otp_after[id, s, shown, size = 6, kind = 'numeric', auto = false]
         gui.focus['`id`:`s.at`', _part[s.chars, s.at]]
     s
 
---- the box a part's id names (`id:3`: 3)
-fn _code_box_of[part, id]
-    n = int[slice[part, len[id] + 1, len[part]]]
-    if not n.ok
-        return 0
-    n
-
---- the box under the point, its face as tall as 48 (its field 34), or -1
-fn _code_box_at[shown, id, size, x, y]
-    hit = -1
+--- the box of the code `id` names (`code:3`: 3), or -1
+fn _code_box_in[part, id, size]
     for i in range[size]
-        k = '`id`:`i`'
-        if k in shown.boxes
-            b = shown.boxes[k]
-            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] - 7.0 and y lt b[1] + b[3] + 7.0
-                hit = i
-    hit
+        if part eq '`id`:`i`'
+            return i
+    -1
 
 --- ---- a combobox (an autocomplete that may take free words) ----
 
@@ -3467,6 +3467,54 @@ test a_code_takes_a_character_a_box_and_backspace_and_delete[]
     whole.done
     code_kept['a1 b2', kind = 'alpha'] eq 'ab'
     code_kept['a1 b2', kind = 'alphanumeric'] eq 'a1b2'
+
+fn _code_after[s, tree, items]
+    otp_after['code', s, _shown[tree, items], size = 4]
+
+test a_code_set_aside_or_under_a_layer_takes_nothing[]
+    s = code_of['12']
+    off = gui.column[[gui.disabled[_code_view[s]], gui.field['other', '']]]
+    first = _first[off]
+    s = _code_after[s, off, _press_on[first, 'code:1']]
+    not s.focused
+    s = _code_after[s, off, _press_on[first, 'other']]
+    s = _code_after[s, off, _one_of[_text['3']]]
+    code_text[s] eq '12'
+    gui.focused_id[] eq 'other'
+    under = gui.column[[_code_view[s], gui.layer['sure', [gui.field['name', '']], place = 'center', modal = true]]]
+    seen = _shown[under, []]
+    s = _code_after[s, under, _press_on[seen, 'code:1']]
+    not s.focused
+    s = _code_after[s, under, _press_on[seen, 'name']]
+    s = _code_after[s, under, _one_of[_text['4']]]
+    code_text[s] eq '12'
+    gui.focused_id[] eq 'name'
+    gui.unfocus[]
+
+--- the code with a field after it
+fn _code_page[s]
+    gui.column[[_code_view[s], gui.field['name', '']]]
+
+test a_code_is_reached_by_tab_and_by_a_press_on_a_boxs_rim[]
+    s = code_of['12']
+    first = _first[_code_page[s]]
+    s = _code_after[s, _code_page[s], _one_of[_key['Tab']]]
+    s.focused and s.at eq 0
+    s = _code_after[s, _code_page[s], _one_of[_key['ArrowRight']]]
+    s.at eq 1
+    s = _code_after[s, _code_page[s], _one_of[_text['7']]]
+    code_text[s] eq '17' and s.at eq 2
+    s = _code_after[s, _code_page[s], _one_of[_key['Tab']]]
+    not s.focused and gui.focused_id[] eq 'name'
+    b = first.boxes['code:1']
+    s = _code_after[s, _code_page[s], _press[b[0] + 20.0, b[1] - 4.0]]
+    s.focused and s.at eq 1
+
+test a_paste_of_characters_a_code_refuses_leaves_it_as_it_was[]
+    s = code_of['12']
+    s.at = 1
+    code_text[code_typed[s, 'abc', 4]] eq '12'
+    code_text[code_typed[s, 'a7b', 4]] eq '7'
 
 fn _fruit_list[]
     ['Apple', 'Banana', 'Apricot', 'Grape']
