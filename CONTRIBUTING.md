@@ -16,5 +16,6 @@ What is welcome, in Issues:
 - **What you built with it.**
 
 Working from a checkout: `./test.sh` runs the whole suite, which is every
-package's tests in both modes, every example built for the web and driven
-in headless Chrome, and walks in a made-up headset when Chrome is there.
+package's and every example's tests, what each part computes held to one
+answer in both modes, every example built for the web, and, when Chrome is
+there, a dozen of them driven in it and walks in a made-up headset.

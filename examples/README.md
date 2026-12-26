@@ -70,3 +70,7 @@ the examples offer to enter VR or AR.
 Each example is a folder with a `main.co`. Build it for the web with
 `crow build --target web main.co` in its folder, then serve `main_web/` over
 HTTP.
+
+Two folders hold a program that stands in other pages and shows nothing
+opened by itself: `drawn/` draws a served Crow app's pages in a headset, and
+`page-charts/` draws the component kit's charts.

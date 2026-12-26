@@ -1,17 +1,19 @@
 # Reactive state
 
 A gallery of small examples about state that changes and what follows from
-it: a count moved by a timer, a list kept between visits, a form checked as
-it is typed, a clock redrawn every frame, a lookup that loads and may fail,
-pages chosen by an address. A menu of them runs down the side, the one
-chosen beside it, and a switch under the menu turns the page light or dark.
+it: a count moved by a timer, a list kept while the page is open, a form
+checked as each field is left, a clock redrawn every frame, a lookup that
+loads and may fail, pages chosen by an address. A menu of them runs down
+the side, the one chosen beside it (or under it, on a phone), and a switch
+under the menu turns the page light or dark.
 
 Each example is a module that knows only Lory: its state made `fresh`,
 moved on `before` a frame is drawn (timers, waits, animations, answers that
 come due), drawn as a `tree` of `lory.gui` controls, and moved by what the
 reader did `after`. Nothing runs between frames: a timer is the frame's
 time read against when the example opened, so it goes with the state.
-Everything answers the mouse, the keyboard and touch.
+Every control answers the mouse, the keyboard and touch; the sketch pad is
+painted by a pointer.
 
 ## Examples
 
@@ -22,7 +24,7 @@ Everything answers the mouse, the keyboard and touch.
 | Form Validation | A sign-up form checked as each field is left and when it is sent, one check waiting on a made-up server |
 | Animations | Blocks that come and go three ways, a switch that waits for the old word to leave, and a list whose numbers come, go and glide to their places |
 | Context | A theme provided from above, read below and changed from below |
-| Clock | An analogue clock redrawn every frame |
+| Clock | An analogue clock redrawn every frame, at UTC (a program knows no time zone of the reader's) |
 | Sketch Pad | A grid painted where the pointer goes, each cell fading back; the grid's size typed in |
 | Scoreboard | Players sorted by score, each row gliding to its new place |
 | Async Data | A person looked up as the id is typed: loading, then the person, or an error for an id no one has; only the latest answer is shown |
@@ -66,8 +68,8 @@ sys.frames[draw]
 ## In a headset
 
 The page is a panel: its controls are pressed by the ray, the sketch pad is
-painted by the ray moving over it with its trigger held, and a field is
-typed into on the keyboard drawn under it.
+painted wherever the ray passes over it, and a field is typed into on the
+keyboard drawn under it.
 
 ## Try it
 

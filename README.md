@@ -77,10 +77,12 @@ The site runs them live.
 
 ## Testing
 
-`./test.sh` runs every package's tests, in both of Crow's modes
-(interpreted and compiled), builds every example for the web, drives the
-examples in headless Chrome, and walks the 3D and headset examples in a
-made-up headset.
+`./test.sh` runs every package's and every example's tests, holds what each
+part computes to one answer in both of Crow's modes (interpreted and
+compiled), builds every example for the web, drives a dozen of them in
+headless Chrome, and walks the 3D and headset examples in a made-up
+headset. What cannot run where it is run, such as the browser's checks
+without Chrome, is left out and named at the end.
 
 ## License
 

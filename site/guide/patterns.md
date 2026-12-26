@@ -11,8 +11,8 @@ A component here is a function of its state that answers a `lory.gui`
 tree, and a function that answers its state after each event. What a page
 would keep by itself, such as words typed into a field nothing is bound to,
 is kept in the state too. The examples are grouped in a menu down the side;
-the one chosen is drawn beside it and answers the mouse, the keyboard and
-touch.
+the one chosen is drawn beside it (or under it, on a phone) and answers the
+mouse, the keyboard and touch.
 
 ## Examples
 
@@ -102,7 +102,8 @@ sys.frames[draw]
 ## In a headset
 
 The gallery is a panel: an example's controls are pressed by the
-controller's ray, and the thumbstick scrolls the menu the ray rests on.
+controller's ray, and the thumbstick scrolls the menu or the example the
+ray rests on.
 
 ## Try it
 
