@@ -72,9 +72,10 @@ struct Motion [how, since, lat0, lng0, zoom0, lat1, lng1, zoom1, seconds, power,
 --- pressed (`button`), the wheel turned and not yet zoomed (its pixels,
 --- since when, where), the fingers on the map (their ids and places), a
 --- pinch (how far apart the fingers began, the zoom then, the place
---- between them), and how far a drag may go before it is held (where the
---- map is bounded)
-struct Hand [down, moved, x0, y0, cx0, cy0, xs, ys, times, boxing, bx, by, button, wheel, wheel_since, wheel_x, wheel_y, ids, txs, tys, apart0, pinch_zoom0, pinch_lat, pinch_lng, pinching, limited, low_x, high_x, low_y, high_y]
+--- between them), how far a drag may go before it is held (where the map
+--- is bounded), and whether the press is a headset's ray's, and where on
+--- the page it last pointed
+struct Hand [down, moved, x0, y0, cx0, cy0, xs, ys, times, boxing, bx, by, button, wheel, wheel_since, wheel_x, wheel_y, ids, txs, tys, apart0, pinch_zoom0, pinch_lat, pinch_lng, pinching, limited, low_x, high_x, low_y, high_y, by_ray, ray_x, ray_y]
 
 --- what a map shows besides its layers and how it may be moved: zoom
 --- buttons, a scale bar (in metres, in feet and miles), the credit line
@@ -122,7 +123,7 @@ fn _no_told[]
     slice[[Told['', '', 0.0, 0.0, 0.0]], 0, 0]
 
 fn _hand[]
-    Hand[false, false, 0.0, 0.0, 0.0, 0.0, [], [], [], false, 0.0, 0.0, '', 0.0, -1.0, 0.0, 0.0, slice[[''], 0, 0], [], [], 0.0, 0.0, 0.0, 0.0, false, false, 0.0, 0.0, 0.0, 0.0]
+    Hand[false, false, 0.0, 0.0, 0.0, 0.0, [], [], [], false, 0.0, 0.0, '', 0.0, -1.0, 0.0, 0.0, slice[[''], 0, 0], [], [], 0.0, 0.0, 0.0, 0.0, false, false, 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0]
 
 fn _no_flight[]
     camera.Flight[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0]
@@ -1105,17 +1106,46 @@ fn _let_go[m, hd, when]
     m.motion = Motion['pan', when, m.lat, m.lng, m.zoom, p.lat, p.lng, m.zoom, t.seconds, 5.0, _no_flight[]]
     m
 
+--- the frame's events, first of them the move a headset's ray does not
+--- tell: while its trigger holds the map, where it points now is one
+fn _events_of[c, hd]
+    events = lory.events[c]
+    if not hd.by_ray or not (hd.down or hd.boxing) or not c.xr or not lory.pointing[c]
+        return events
+    x = lory.pointer_x[c]
+    y = lory.pointer_y[c]
+    if x eq hd.ray_x and y eq hd.ray_y
+        return events
+    out = slice[events, 0, 0]
+    out = push[out, lory.Ev['move', x, y, 0, 0.0, 0.0, '', '', '', false, false, false, false, 'ray', 'ray']]
+    for ev in events
+        out = push[out, ev]
+    out
+
+--- how far from its press a pointer goes before it drags, in CSS pixels:
+--- three, and for a headset's ray twelve, about a degree of the hand's
+--- turning — a trigger's pull alone shakes it by more than three
+fn _drag_from[device]
+    if device eq 'ray'
+        return 12.0
+    3.0
+
 --- the frame's input inside the map's box read into the map (`when` the
 --- frame's time, `popup_box` the open popup's box)
 fn _read_input[m, l, c, when, popup_box]
     s = m.box.s
     hd = m.hand
     o = m.options
-    for ev in lory.events[c]
+    for ev in _events_of[c, hd]
         x = (ev.x - m.box.x) / s
         y = (ev.y - m.box.y) / s
         inside = _inside[m, ev.x, ev.y]
         touch = ev.device eq 'touch'
+        if ev.on eq 'down'
+            hd.by_ray = ev.device eq 'ray'
+        if hd.by_ray and (ev.on eq 'down' or ev.on eq 'move')
+            hd.ray_x = ev.x
+            hd.ray_y = ev.y
         if ev.on eq 'down' and not inside
             m.focused = false
         if ev.on eq 'down' and inside
@@ -1134,10 +1164,12 @@ fn _read_input[m, l, c, when, popup_box]
                     hd.pinch_lat = mid.lat
                     hd.pinch_lng = mid.lng
                     hd.pinching = true
+                    m.motion = _still[]
+                --- (no finger drags while another is down)
+                if len[hd.ids] gt 1
                     hd.down = false
                     hd.moved = false
-                    m.motion = _still[]
-            if not hd.pinching and (ev.button eq 0 or touch)
+            if not hd.pinching and (ev.button eq 0 or touch) and len[hd.ids] lt 2
                 hd.button = _control_at[m, x, y, popup_box]
                 --- (a press with Shift draws a box and never drags; a
                 --- press while a zoom is drawn does not drag either)
@@ -1167,7 +1199,8 @@ fn _read_input[m, l, c, when, popup_box]
             if len[hd.ids] gte 2 and hd.apart0 gt 0.0
                 dx = hd.txs[1] - hd.txs[0]
                 dy = hd.tys[1] - hd.tys[0]
-                apart = sqrt[dx * dx + dy * dy]
+                --- (fingers that meet are a pixel apart)
+                apart = max[1.0, sqrt[dx * dx + dy * dy]]
                 z = camera.pinch_zoom[apart, hd.apart0, hd.pinch_zoom0]
                 shift_x = (hd.txs[0] + hd.txs[1]) / 2.0 - _css_w[m] / 2.0
                 shift_y = (hd.tys[0] + hd.tys[1]) / 2.0 - _css_h[m] / 2.0
@@ -1181,9 +1214,9 @@ fn _read_input[m, l, c, when, popup_box]
         if ev.on eq 'move' and hd.down and o.dragging
             dx = x - hd.x0
             dy = y - hd.y0
-            --- (a drag begins three pixels from the press, and the
-            --- picture then follows the pointer)
-            if not hd.moved and abs[dx] + abs[dy] gte 3.0
+            --- (a drag begins a little way from the press, and the picture
+            --- then follows the pointer)
+            if not hd.moved and abs[dx] + abs[dy] gte _drag_from[ev.device]
                 hd.moved = true
                 hd = _drag_limits[m, hd]
             if hd.moved
@@ -1209,11 +1242,13 @@ fn _read_input[m, l, c, when, popup_box]
                     kept_ids = push[kept_ids, hd.ids[k]]
                     kept_x = push[kept_x, hd.txs[k]]
                     kept_y = push[kept_y, hd.tys[k]]
+            --- (a pinch let go, by either finger or a third: its zoom
+            --- snapped, about the view's middle)
+            lifted = len[kept_ids] lt len[hd.ids]
             hd.ids = kept_ids
             hd.txs = kept_x
             hd.tys = kept_y
-            --- (a pinch let go: its zoom snapped, about the view's middle)
-            if hd.pinching and len[hd.ids] lt 2
+            if hd.pinching and lifted
                 hd.pinching = false
                 m = _zoom_to[m, m.lat, m.lng, m.zoom, when]
         if ev.on eq 'up' and hd.boxing
@@ -1423,10 +1458,10 @@ fn _hover_at[c, m, l]
 --- ---- drawing ----
 
 --- whether the page has drawn frames without the map since the map was
---- last shown (another of a program's tabs was): what the page answered
---- in them the map never heard. Lory tells the time from one frame to the
---- next up to a tenth of a second, and nothing is made of a frame longer
---- than that in coming
+--- last shown (another of a program's tabs was): what came in them, the
+--- reader's letting go and the page's answers, the map never heard. Lory
+--- tells the time from one frame to the next up to a tenth of a second,
+--- and nothing is made of a frame longer than that in coming
 fn _missed[c, m, when]
     gap = lory.dt[c]
     gap gt 0.0 and gap lt 0.1 and when - m.shown_at gt 1000.0 * gap + 1.0
@@ -1441,6 +1476,8 @@ fn show[c, m, x, y, w, h]
     m.told = _no_told[]
     m.box = Box[x, y, w, h, lory.px[c]]
     missed = _missed[c, m, when]
+    if missed
+        m.hand = _hand[]
     m.shown_at = when
     if resized and m.motion.how eq ''
         m = _held_in[m]
@@ -2000,6 +2037,57 @@ test two_fingers_drawn_apart_zoom_the_map_in_about_them[]
     not m.hand.pinching
     m.zoom eq 4.0
 
+--- (a finger lifted while two others stay down ends the pinch it was in:
+--- the two left were never apart by what it began with)
+test a_pinch_is_over_once_a_finger_lifts_whichever_are_still_down[]
+    forget_map['three']
+    m = keep[at[of['three'], 0.0, 0.0, 3.0]]
+    a = _finger['down', 1, 400.0, 350.0]
+    b = _finger['down', 2, 500.0, 350.0]
+    m = _shown_in['three', 0.0, '[`a`, `b`]', '[]']
+    a = _finger['move', 1, 350.0, 350.0]
+    b = _finger['move', 2, 550.0, 350.0]
+    m = _shown_in['three', 16.0, '[`a`, `b`]', '[]']
+    m.zoom eq 4.0
+    d = _finger['down', 3, 560.0, 100.0]
+    m = _shown_in['three', 32.0, '[`d`]', '[]']
+    a = _finger['up', 1, 350.0, 350.0]
+    m = _shown_in['three', 48.0, '[`a`]', '[]']
+    b = _finger['move', 2, 540.0, 360.0]
+    d = _finger['move', 3, 570.0, 90.0]
+    m = _shown_in['three', 400.0, '[`b`, `d`]', '[]']
+    m.zoom eq 4.0
+    m.lng eq 0.0
+
+test a_second_finger_ends_a_drag_where_the_map_is_not_pinched[]
+    forget_map['unpinched']
+    m = at[of['unpinched'], 0.0, 0.0, 3.0]
+    m.options.pinch = false
+    m = keep[m]
+    a = _finger['down', 1, 200.0, 350.0]
+    m = _shown_in['unpinched', 0.0, '[`a`]', '[]']
+    b = _finger['down', 2, 700.0, 350.0]
+    m = _shown_in['unpinched', 16.0, '[`b`]', '[]']
+    a = _finger['move', 1, 205.0, 350.0]
+    m = _shown_in['unpinched', 32.0, '[`a`]', '[]']
+    m.lng eq 0.0
+
+test fingers_that_meet_in_a_pinch_leave_the_map_somewhere[]
+    forget_map['met']
+    m = keep[at[of['met'], 48.0, 2.0, 5.0]]
+    a = _finger['down', 1, 400.0, 350.0]
+    b = _finger['down', 2, 500.0, 350.0]
+    m = _shown_in['met', 0.0, '[`a`, `b`]', '[]']
+    a = _finger['move', 1, 450.0, 350.0]
+    b = _finger['move', 2, 450.0, 350.0]
+    m = _shown_in['met', 16.0, '[`a`, `b`]', '[]']
+    a = _finger['up', 1, 450.0, 350.0]
+    b = _finger['up', 2, 450.0, 350.0]
+    m = _shown_in['met', 32.0, '[`a`, `b`]', '[]']
+    m = _shown_in['met', 1000.0, '[]', '[]']
+    m.zoom eq 0.0
+    abs[m.lat] lt 86.0 and abs[m.lng] lt 361.0
+
 test the_zoom_is_held_to_the_zooms_the_map_allows[]
     forget_map['limits']
     m = zooms[at[of['limits'], 0.0, 0.0, 3.0], 2.0, 5.0]
@@ -2384,6 +2472,17 @@ test a_map_shown_again_asks_again_for_the_tiles_it_never_heard_of[]
     len[_images_of[c]] eq 4
     forget_map['tabbed']
 
+test a_button_let_go_while_the_map_was_not_shown_no_longer_drags_it[]
+    forget_map['hidden']
+    m = keep[at[of['hidden'], 0.0, 0.0, 3.0]]
+    down = _ev['down', 450.0, 350.0]
+    drawn = lory.end[show[_frame[0.0, '[`down`]', '[]'], m, 0.0, 0.0, 900.0, 700.0]]
+    up = _ev['up', 450.0, 350.0]
+    drawn = lory.end[_frame[16.0, '[`up`]', '[]']]
+    move = _ev['move', 600.0, 350.0]
+    drawn = lory.end[show[_frame[32.0, '[`move`]', '[]'], of['hidden'], 0.0, 0.0, 900.0, 700.0]]
+    of['hidden'].lng eq 0.0
+
 test the_device_s_place_the_page_says_is_shown_on_the_map[]
     forget_map['here']
     m = keep[at[of['here'], 0.0, 0.0, 3.0]]
@@ -2426,14 +2525,17 @@ test the_map_in_a_tree_tells_its_presses_as_the_tree_s_events[]
 
 --- a headset's frame at time `t`: the page on its panel, the right hand's
 --- ray straight ahead from 1.25 m up, its thumbstick pushed `forward`
---- (-1: away, all the way), and the input given
-fn _headset[t, forward, given]
+--- (-1: away, all the way), and the input given, its ray on the page's
+--- point (x, y)
+fn _headset[t, forward, given, x = 500.0, y = 275.0]
+    over = (x - 500.0) / 750.0
+    up = (275.0 - y) / 750.0
     unit = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]'
-    lory.begin[json['{"t": `t`, "width": 900, "height": 700, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 900, "height": 700, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": [], "controllers": [{"hand": "right", "origin": [0, 1.25, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0.05, `forward`]}], "said": []}']]
+    lory.begin[json['{"t": `t`, "width": 900, "height": 700, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 900, "height": 700, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": [], "controllers": [{"hand": "right", "origin": [0, 1.25, 0], "direction": [`over`, `up`, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0.05, `forward`]}], "said": []}']]
 
 --- the map of an id shown on the whole of a headset's page, and kept
-fn _worn[id, t, forward, given]
-    c = _headset[t, forward, given]
+fn _worn[id, t, forward, given, x = 500.0, y = 275.0]
+    c = _headset[t, forward, given, x, y]
     c = show[c, of[id], 0.0, 0.0, lory.width[c], lory.height[c]]
     drawn = lory.end[c]
     of[id]
@@ -2459,3 +2561,39 @@ test in_a_headset_the_thumbstick_zooms_the_map_and_the_trigger_presses_it[]
     pressed = '[{"type": "down", "device": "ray", "button": 0}, {"type": "up", "device": "ray", "button": 0}]'
     m = _worn['worn', 1450.0, 0.0, pressed]
     happened['worn'][0].act eq 'click'
+
+--- (a ray tells its trigger's press and release, and no moves between)
+test in_a_headset_the_ray_drags_the_map_while_its_trigger_is_held[]
+    forget_map['pulled']
+    m = keep[at[of['pulled'], 0.0, 0.0, 3.0]]
+    down = '[{"type": "down", "device": "ray", "button": 0}]'
+    up = '[{"type": "up", "device": "ray", "button": 0}]'
+    m = _worn['pulled', 1000.0, 0.0, '[]', 400.0, 300.0]
+    start = point_on[m, 0.0, 0.0]
+    m = _worn['pulled', 1016.0, 0.0, down, 400.0, 300.0]
+    m = _worn['pulled', 1032.0, 0.0, '[]', 450.0, 300.0]
+    m = _worn['pulled', 1048.0, 0.0, '[]', 500.0, 280.0]
+    p = point_on[m, 0.0, 0.0]
+    abs[p.x - start.x - 100.0] lt 1.0
+    abs[p.y - start.y + 20.0] lt 1.0
+    'moved' in _acts[happened['pulled']]
+    --- (held where it is, it moves nothing, and let go there throws nothing
+    --- and presses nothing)
+    m = _worn['pulled', 1300.0, 0.0, '[]', 500.0, 280.0]
+    len[happened['pulled']] eq 0
+    m = _worn['pulled', 1316.0, 0.0, up, 500.0, 280.0]
+    len[happened['pulled']] eq 0
+    not moving[m]
+    m = _worn['pulled', 1332.0, 0.0, '[]', 600.0, 280.0]
+    abs[point_on[m, 0.0, 0.0].x - p.x] lt 0.001
+
+test a_ray_that_shakes_as_its_trigger_is_pulled_presses_the_map[]
+    forget_map['shaken']
+    m = keep[at[of['shaken'], 0.0, 0.0, 3.0]]
+    down = '[{"type": "down", "device": "ray", "button": 0}]'
+    up = '[{"type": "up", "device": "ray", "button": 0}]'
+    m = _worn['shaken', 1000.0, 0.0, down, 400.0, 300.0]
+    m = _worn['shaken', 1016.0, 0.0, '[]', 404.0, 305.0]
+    m = _worn['shaken', 1032.0, 0.0, up, 405.0, 306.0]
+    happened['shaken'][0].act eq 'click'
+    m.lng eq 0.0
