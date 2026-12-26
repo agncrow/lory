@@ -913,9 +913,9 @@ struct Undo [at, slides_at, move, busy, order, top, hash, history, history_at, t
 --- scroll where it scrolls freely) and is going (`top`), whether the page
 --- is narrower or lower than its responsive bounds, the wrapper's CSS
 --- transition as it is written, what a refusal puts back, the time
---- it was last brought to, and its box on the page when last shown (CSS
---- pixels; none before it is shown)
-struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box]
+--- it was last brought to, its box on the page when last shown (CSS
+--- pixels; none before it is shown), and what scrolled inside it then
+struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested]
 
 fn _no_told[]
     slice[[Told['', 0.0, -1, -1, -1, -1, '', '', 0.0]], 0, 0]
@@ -948,7 +948,7 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
             order = push[order, i]
         i = i + 1
     history = push[push[_texts[], ''], address]
-    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[]]
+    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[]]
     if len[order] gt 0
         p.at = order[0]
     if len[sections] eq 0
@@ -2014,22 +2014,157 @@ fn page_section_tall[p, i]
 
 --- the frame's keys and wheel taken by the sections (the wheel only over
 --- them, once they have been shown), and the time brought to the frame's;
---- in a headset a thumbstick pushed is a wheel turned where the ray rests
+--- in a headset a thumbstick pushed is a wheel turned where the ray rests.
+--- What scrolls inside a section takes the wheel first, until it comes to
+--- its end; a swipe more across than down moves no section; a key typed in
+--- a field, under a dialog, or that the control with the focus takes for
+--- itself (a slider's arrows, a button's space) is not the sections'
 fn paged[c, p]
     t = lory.time[c]
     s = lory.px[c]
     p = pages_at[p, t]
     for e in lory.events[c]
-        if e.on eq 'key'
+        if e.on eq 'key' and _key_is_theirs[c, p, e.key]
             p = page_key[p, e.key, t, shift = e.shift]
-        if e.on eq 'wheel' and _over_box[p.box, e.x / s, e.y / s]
-            p = page_wheel[p, e.dy / s, t]
+        if e.on eq 'wheel' and (page_free[p] or abs[e.dy] gt abs[e.dx])
+            x = e.x / s
+            y = e.y / s
+            if _reaches[c, p.box, x, y] and not _turned_inside[p.nested, x, y, e.dy]
+                p = page_wheel[p, e.dy, t]
     p
 
 fn _over_box[box, x, y]
     if len[box] lt 4
         return true
     x gte box[0] and x lt box[0] + box[2] and y gte box[1] and y lt box[1] + box[3]
+
+--- ---- what the frame's input reaches ----
+---
+--- The sections, an area and a pull take the frame's input before the
+--- page is drawn, so they ask what gui asks for the controls it draws:
+--- whether a layer stands over them, what scrolls inside them, and whose
+--- the keys are.
+
+--- the layers gui drew last over what stands in `box` (CSS pixels), the
+--- first drawn first: all but the one it stands in itself (a list in a
+--- dialog) and those under that one
+fn _layers_over[c, box]
+    laid = recall['lory.gui', gui._fresh[]].laid
+    s = lory.px[c]
+    own = -1
+    j = 0
+    while j lt len[laid] and len[box] gte 4
+        l = laid[j]
+        x = (box[0] + box[2] / 2.0) * s
+        y = (box[1] + box[3] / 2.0) * s
+        inside = x gte l.x and x lt l.x + l.w and y gte l.y and y lt l.y + l.h
+        if l.blocks and inside and box[2] * s lte l.w + 1.0 and box[3] * s lte l.h + 1.0
+            own = j
+        j = j + 1
+    over = slice[laid, 0, 0]
+    j = own + 1
+    while j lt len[laid]
+        if laid[j].blocks
+            over = push[over, laid[j]]
+        j = j + 1
+    over
+
+--- whether the pointer at (x, y), CSS pixels, reaches what stands in
+--- `box`: it is in it, and no layer stands between
+fn _reaches[c, box, x, y]
+    if not _over_box[box, x, y]
+        return false
+    s = lory.px[c]
+    for l in _layers_over[c, box]
+        if l.modal or (x * s gte l.x and x * s lt l.x + l.w and y * s gte l.y and y * s lt l.y + l.h)
+            return false
+    true
+
+fn _no_windows[]
+    slice[[_nums[]], 0, 0]
+
+--- what scrolls inside the column of that id as it was shown (areas, and
+--- gui's own scrolled columns): of each its window (x, y, width, height,
+--- CSS pixels), how far it is scrolled and how far it can be
+fn _scrollers_in[shown, id]
+    out = _no_windows[]
+    boxes = shown.boxes
+    heads = map['' = true]
+    from = 'in:`id`|'
+    for key in keys[boxes]
+        if starts[key, from]
+            one = replace[key, from, '']
+            heads['in:`one`'] = true
+            top_id = '`one`:top'
+            end_id = '`one`:end'
+            if top_id in boxes and end_id in boxes
+                b = boxes[one]
+                at = b[1] - boxes[top_id][1]
+                most = boxes[end_id][1] - boxes[top_id][1] - b[3]
+                out = push[out, push[push[slice[b, 0, 4], at], most]]
+    last = ''
+    for key in keys[boxes]
+        if starts[key, 'in:']
+            head = split[key, '|'][0]
+            if head ne last and head in heads
+                last = head
+                out = push[out, boxes[key]]
+    out
+
+--- whether one of them stands under the point and still goes the way the
+--- wheel is turned (by `dy`)
+fn _turned_inside[windows, x, y, dy]
+    for w in windows
+        if _over_box[w, x, y] and ((dy gt 0.0 and w[5] - w[4] gt 0.5) or (dy lt 0.0 and w[4] gt 0.5))
+            return true
+    false
+
+--- the control of the section shown that has the focus, and the keys it
+--- takes for itself
+struct Keyed [id, own]
+
+--- the keys that the control of that id in the tree takes for itself, as
+--- gui's controls and an area's bar take them (none: it is not there, or
+--- takes none)
+fn _own_keys[n, id]
+    t = n.tag
+    if n.id eq id
+        if t eq 'slider' or 'scrolls' in n.opts
+            own = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']
+            if t eq 'slider'
+                return concat[own, ['ArrowLeft', 'ArrowRight']]
+            return push[own, ' ']
+        if t eq 'radio'
+            return ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ']
+        if t eq 'select'
+            return ['ArrowUp', 'ArrowDown', ' ']
+        if t eq 'tabs' or t eq 'nav'
+            return ['ArrowLeft', 'ArrowRight', 'Home', 'End']
+        if t ne 'drawn' and t ne 'area'
+            return [' ']
+    for k in n.kids
+        own = _own_keys[k, id]
+        if len[own] gt 0
+            --- (a group's arrows go from one of its controls to the next)
+            if t eq 'roving'
+                if 'along' in n.opts and n.opts['along'] eq 'row'
+                    return concat[own, ['ArrowLeft', 'ArrowRight', 'Home', 'End']]
+                return concat[own, ['ArrowUp', 'ArrowDown', 'Home', 'End']]
+            return own
+    _texts[]
+
+--- whether a key typed is the sections' own
+fn _key_is_theirs[c, p, key]
+    held = recall['lory.gui', gui._fresh[]]
+    if held.focus ne '' and held.focus in held.texts
+        return false
+    for l in _layers_over[c, p.box]
+        if l.modal
+            return false
+    if key eq 'Space'
+        key = ' '
+    it = recall['lory.scrolling.keys', Keyed['', _texts[]]]
+    held.focus eq '' or it.id ne held.focus or not (key in it.own)
 
 --- the sections drawn with Lory's controls, `p.view_w` by `p.view_h` CSS
 --- pixels: each section a face of the program's (`faces`: one for each
@@ -2047,6 +2182,14 @@ fn pages_view[p, faces, id = 'pages', fading = false]
     for s in p.sections
         firsts = push[firsts, k]
         k = k + max[1, s.slides]
+    focus = gui.focused_id[]
+    if focus ne '' and p.at gte 0
+        own = _texts[]
+        k = firsts[p.at]
+        while k lt firsts[p.at] + max[1, p.sections[p.at].slides] and len[own] eq 0
+            own = _own_keys[faces[k], focus]
+            k = k + 1
+        remember['lory.scrolling.keys', Keyed[focus, own]]
     laid = [gui.space[0.0]]
     laid = slice[laid, 0, 0]
     for i in p.order
@@ -2222,6 +2365,7 @@ fn _slide_dots_painted[d]
 fn pages_heard[p, shown, id = 'pages']
     if id in shown.boxes
         p.box = shown.boxes[id]
+    p.nested = _scrollers_in[shown, id]
     for e in shown.events
         if e.id eq '`id`:dots' and e.act eq 'dot'
             p = page_dot[p, int[e.num], p.now]
@@ -2239,12 +2383,13 @@ fn pages_heard[p, shown, id = 'pages']
 --- over it; 'scroll' while it scrolls; 'auto' while its content
 --- overflows; 'always'), how long the bar stays after (`delay`, 600 ms),
 --- whether the pointer is over it, when it last left or last
---- scrolled, the frame's time, its box on the page, and the smooth scroll
---- it runs where asked (`glide`: a smooth scroll; none: false)
-struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding]
+--- scrolled, the frame's time, its box on the page, the smooth scroll
+--- it runs where asked (`glide`: a smooth scroll; none: false), whether its
+--- thumb is held, and what scrolled inside it as last shown
+struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding, held, nested]
 
 fn area_of[bar = 'hover', delay = 600.0, glide = false]
-    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0]]
+    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0], false, _no_windows[]]
 
 --- how far it can scroll
 fn area_most[a]
@@ -2334,8 +2479,14 @@ fn area_at[a, t]
     a
 
 --- the frame taken by the area: its time, the pointer over it or gone,
---- the wheel over it (a thumbstick's too, in a headset)
+--- the wheel over it (a thumbstick's too, in a headset), but for what an
+--- area inside it takes first, until it comes to its end
 fn area_scrolled[c, a]
+    _area_taken[c, a, true]
+
+--- (`shifted`: a wheel turned with Shift held scrolls it too; a grid goes
+--- across by it)
+fn _area_taken[c, a, shifted]
     t = lory.time[c]
     s = lory.px[c]
     a = area_at[a, t]
@@ -2349,8 +2500,11 @@ fn area_scrolled[c, a]
             over = _over_box[a.box, e.x / s, e.y / s]
         if e.on eq 'leave'
             over = false
-        if e.on eq 'wheel' and _over_box[a.box, e.x / s, e.y / s]
-            a = area_wheel[a, e.dy / s, t]
+        if e.on eq 'wheel' and (shifted or not e.shift)
+            x = e.x / s
+            y = e.y / s
+            if _reaches[c, a.box, x, y] and not _turned_inside[a.nested, x, y, e.dy]
+                a = area_wheel[a, e.dy, t]
     if a.over and not over
         a.left_t = t
     a.over = over
@@ -2425,6 +2579,7 @@ fn area_heard[a, shown, id]
     end_id = '`id`:end'
     if top_id in shown.boxes and end_id in shown.boxes
         a.content = shown.boxes[end_id][1] - shown.boxes[top_id][1]
+    a.nested = _scrollers_in[shown, id]
     for e in shown.events
         if e.id eq '`id`:bar' and e.act eq 'change'
             a = area_to[a, e.num, a.now]
@@ -3316,6 +3471,85 @@ test a_page_resized_in_a_move_goes_on_to_where_its_section_now_is[]
     p.inner eq [700.0]
     page_resized[p, 900.0, 1000.0, 0.0].inner eq [400.0]
 
+--- a frame heard with other faces, a layer over them where one is given
+fn _faced[p, c, first, over]
+    p = paged[c, p]
+    tree = gui.column[concat[[pages_view[p, [first, gui.text['two'], gui.text['three a'], gui.text['three b']]]], over], gap = 0.0]
+    shown = gui.show_at[c, tree, 0.0, 0.0, 900.0, gui.dark[]]
+    ended = lory.end[shown.canvas]
+    p.now = p.now + 0.0 * ended
+    pages_heard[p, shown]
+
+--- where the sections go as a key is typed with the focus on a control of
+--- the first
+fn _keyed_on[one, key]
+    p = _faced[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []], gui.column[[one]], []]
+    focus = gui.focus_only['it']
+    p = _faced[p, _frame_of[16.0, []], gui.column[[one]], []]
+    p = _faced[p, _frame_of[32.0, [_key_of[key]]], gui.column[[one]], []]
+    focus = gui.unfocus[]
+    '`focus``p.at`'
+
+test a_key_a_control_takes_for_itself_moves_no_section[]
+    _keyed_on[gui.slider['it', 5.0, 0.0, 10.0], 'ArrowDown'] eq '0'
+    _keyed_on[gui.button['it', 'Press'], ' '] eq '0'
+    _keyed_on[gui.toggle['it', 'On', true], ' '] eq '0'
+    _keyed_on[gui.radio['it', ['a', 'b'], 'a'], 'ArrowUp'] eq '0'
+    _keyed_on[gui.select['it', ['a', 'b'], 'a'], 'ArrowDown'] eq '0'
+    _keyed_on[gui.tabs['it', ['a', 'b'], 'a'], 'End'] eq '0'
+    _keyed_on[gui.roving['group', [gui.button['it', 'One'], gui.button['on', 'Two']]], 'ArrowDown'] eq '0'
+    --- (and one it does not take moves on)
+    _keyed_on[gui.button['it', 'Press'], 'ArrowDown'] eq '1'
+    _keyed_on[gui.tabs['it', ['a', 'b'], 'a'], 'PageDown'] eq '1'
+    _keyed_on[gui.text['none'], ' '] eq '1'
+
+test a_key_typed_in_a_field_or_under_a_dialog_moves_no_section[]
+    field = gui.column[[gui.field['name', '']]]
+    p = _faced[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []], field, []]
+    focus = gui.focus['name', '']
+    p = _faced[p, _frame_of[16.0, [_key_of[' ']]], field, []]
+    p.at eq 0
+    focus = gui.unfocus[]
+    ask = [gui.layer['ask', [gui.text['Sure?'], gui.button['yes', 'Yes']], place = 'center', modal = true]]
+    p = _faced[p, _frame_of[32.0, []], field, ask]
+    p = _faced[p, _frame_of[48.0, [_key_of['ArrowDown']]], field, ask]
+    p = _faced[p, _frame_of[1000.0, [_wheel_of[450.0, 350.0, 100.0]]], field, ask]
+    p.at eq 0
+    focus = gui.unfocus[]
+    p = _faced[p, _frame_of[1016.0, []], field, []]
+    p = _faced[p, _frame_of[1032.0, [_key_of['ArrowDown']]], field, []]
+    p.at eq 1 and focus eq ''
+
+fn _swept[dx, dy]
+    '{"type": "wheel", "device": "trackpad", "x": 100, "y": 100, "dx": `dx`, "dy": `dy`}'
+
+test a_swipe_more_across_than_down_moves_no_section[]
+    p = _framed[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []]]
+    p = _framed[p, _frame_of[16.0, [_swept[50, 1]]]]
+    p.at eq 0
+    p = _framed[p, _frame_of[1000.0, [_swept[1, 50]]]]
+    p.at eq 1
+
+--- a list 200 high in the first section: the wheel over it is its own
+--- until it stands at its foot
+test an_area_in_a_section_is_scrolled_before_the_section_moves[]
+    p = pages[_three[], 900.0, 700.0, page_options[], t = 0.0]
+    a = area_of[]
+    ats = _ints[]
+    tops = _nums[]
+    for given in [_texts[], [_wheel_of[100.0, 100.0, 100.0]], [_wheel_of[100.0, 100.0, 100000.0]], [_wheel_of[100.0, 100.0, 100.0]]]
+        t = 1000.0 * len[ats]
+        c = _frame_of[t, given]
+        a = area_scrolled[c, a]
+        p = _faced[p, c, gui.sized[area_view[a, 'list', 200.0, _rows[40]], 300.0], []]
+        shown = gui.show_at[_frame_of[t, []], pages_view[p, [gui.sized[area_view[a, 'list', 200.0, _rows[40]], 300.0], gui.text['two'], gui.text['three a'], gui.text['three b']]], 0.0, 0.0, 900.0, gui.dark[]]
+        ended = lory.end[shown.canvas]
+        a = area_heard[a, shown, 'list']
+        ats = push[ats, p.at + 0 * ended]
+        tops = push[tops, a.top]
+    ats eq [0, 0, 0, 1]
+    tops eq [0.0, 100.0, area_most[a], area_most[a]]
+
 fn _rows[n]
     out = [gui.text['row 0']]
     k = 1
@@ -3368,6 +3602,57 @@ test a_scroll_areas_thumb_is_its_share_of_the_track_never_under_18[]
     --- (a thumb grabbed 10 below its top, dragged to 90, puts its top at 80)
     a.content = 1000.0
     area_from_thumb[a, 200.0, 90.0, 10.0] eq 400.0
+
+--- on a screen of two pixels to one
+test the_wheel_scrolls_as_far_on_a_dense_screen[]
+    a = area_of[]
+    given = _texts[]
+    for t in [0.0, 16.0]
+        inner = join[given, ', ']
+        c = lory.begin[json['{"t": `t`, "width": 1800, "height": 1400, "ratio": 2, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1800, "height": 1400, "projection": [], "camera": []}], "input": [`inner`], "pointers": [], "controllers": [], "said": []}']]
+        a = _area_framed[a, c]
+        given = [_wheel_of[200.0, 200.0, 100.0]]
+    a.top eq 100.0
+
+--- an area 200 high in one 300 high, more after it
+fn _nested_framed[outer, inner, c, over]
+    outer = area_scrolled[c, outer]
+    inner = area_scrolled[c, inner]
+    tree = area_view[outer, 'outer', 300.0, [area_view[inner, 'inner', 200.0, _rows[20]], gui.item['', [gui.space[900.0]]]]]
+    shown = gui.show_at[c, gui.column[push[over, tree], gap = 0.0], 0.0, 0.0, 900.0, gui.dark[]]
+    ended = lory.end[shown.canvas]
+    outer.now = outer.now + 0.0 * ended
+    [area_heard[outer, shown, 'outer'], area_heard[inner, shown, 'inner']]
+
+test an_area_in_an_area_takes_the_wheel_until_it_comes_to_its_end[]
+    none = slice[[gui.space[0.0]], 0, 0]
+    both = _nested_framed[area_of[], area_of[], _frame_of[0.0, []], none]
+    both = _nested_framed[both[0], both[1], _frame_of[8.0, []], none]
+    both = _nested_framed[both[0], both[1], _frame_of[16.0, [_wheel_of[100.0, 100.0, 100.0]]], none]
+    both[0].top eq 0.0 and both[1].top eq 100.0
+    both = _nested_framed[both[0], both[1], _frame_of[32.0, [_wheel_of[100.0, 100.0, 100000.0]]], none]
+    both[0].top eq 0.0 and both[1].top eq area_most[both[1]]
+    both = _nested_framed[both[0], both[1], _frame_of[48.0, [_wheel_of[100.0, 100.0, 50.0]]], none]
+    both[0].top eq 50.0
+    --- (turned back, the one inside goes first again)
+    both = _nested_framed[both[0], both[1], _frame_of[64.0, [_wheel_of[100.0, 100.0, -30.0]]], none]
+    both[0].top eq 50.0 and both[1].top eq area_most[both[1]] - 30.0
+
+test the_wheel_over_a_dialog_scrolls_nothing_behind_it[]
+    ask = [gui.layer['ask', [gui.text['Sure?'], gui.button['yes', 'Yes']], place = 'center', modal = true]]
+    both = _nested_framed[area_of[], area_of[], _frame_of[0.0, []], ask]
+    both = _nested_framed[both[0], both[1], _frame_of[16.0, [_wheel_of[100.0, 100.0, 100.0]]], ask]
+    both[0].top eq 0.0 and both[1].top eq 0.0
+    --- (a list in the dialog itself is scrolled)
+    a = area_of[]
+    for given in [_texts[], [_wheel_of[450.0, 350.0, 100.0]]]
+        c = _frame_of[32.0, given]
+        a = area_scrolled[c, a]
+        shown = gui.show_at[c, gui.layer['ask', [gui.sized[area_view[a, 'list', 200.0, _rows[40]], 300.0]], place = 'center', modal = true], 0.0, 0.0, 900.0, gui.dark[]]
+        ended = lory.end[shown.canvas]
+        a = area_heard[a, shown, 'list']
+        a.now = a.now + 0.0 * ended
+    a.top eq 100.0
 
 test a_scroll_areas_track_pressed_centres_the_thumb_and_the_thumb_drags[]
     a = _area_framed[area_of[bar = 'always'], _frame_of[0.0, []]]
