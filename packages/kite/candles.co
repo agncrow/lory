@@ -29,23 +29,64 @@ fn _none[]
 fn no_day[state, why]
     Day[state, why, _none[], _none[], _none[], _none[], _none[], _none[], _none[], 0.0]
 
+--- (a number the app has none for comes as JSON's null: not a number here,
+--- where reading it as one would stop the program)
 fn _column[j, name]
     out = _none[]
     v = j[name]
     if not v.ok
         return out
     for x in v
-        out = push[out, 0.0 + x]
+        if x.ok
+            out = push[out, 0.0 + x]
+        else
+            out = push[out, nan]
     out
 
+--- a day's bars without the ones the app gave no second or no price for: a
+--- bar of no price is no candle's, and one of no volume traded none
+fn _sound[d]
+    n = len[d.s]
+    whole = true
+    i = 0
+    while i lt n and whole
+        --- (a sum with what is not a number in it is not one)
+        told = d.s[i] + d.o[i] + d.h[i] + d.l[i] + d.c[i] + d.v[i] + d.pv[i]
+        whole = told eq told
+        i = i + 1
+    if whole
+        return d
+    kept = no_day[d.state, d.why]
+    kept.prev = d.prev
+    i = 0
+    while i lt n
+        told = d.s[i] + d.o[i] + d.h[i] + d.l[i] + d.c[i]
+        if told eq told
+            kept.s = push[kept.s, d.s[i]]
+            kept.o = push[kept.o, d.o[i]]
+            kept.h = push[kept.h, d.h[i]]
+            kept.l = push[kept.l, d.l[i]]
+            kept.c = push[kept.c, d.c[i]]
+            traded = d.v[i] + d.pv[i]
+            if traded eq traded
+                kept.v = push[kept.v, d.v[i]]
+                kept.pv = push[kept.pv, d.pv[i]]
+            else
+                kept.v = push[kept.v, 0.0]
+                kept.pv = push[kept.pv, 0.0]
+        i = i + 1
+    kept
+
 --- an app's answer for one symbol's day ({s, o, h, l, c, v, prev}: a
---- column each), read
+--- column each, the bars in time order), read
 fn day_of[status, body]
     if status ne 200
         return no_day['failed', 'the app answered `status`']
     j = json[body]
     if not j.ok
         return no_day['failed', 'the answer was not read']
+    if not j.s.ok
+        return no_day['failed', 'the answer holds no bars']
     d = no_day['ok', '']
     d.s = _column[j, 's']
     d.o = _column[j, 'o']
@@ -56,29 +97,33 @@ fn day_of[status, body]
     n = len[d.s]
     if len[d.o] ne n or len[d.h] ne n or len[d.l] ne n or len[d.c] ne n or len[d.v] ne n
         return no_day['failed', 'the answer\'s columns differ in length']
-    if n eq 0
-        d.state = 'none'
     amounts = _none[]
     for i in range[n]
         amounts = push[amounts, d.c[i] * d.v[i]]
     d.pv = amounts
     if j.prev.ok
         d.prev = 0.0 + j.prev
+    d = _sound[d]
+    if len[d.s] eq 0
+        d.state = 'none'
     d
 
 --- an app's answer for every symbol's candles ({symbols, counts, s, o, h,
 --- l, c, v, pv}: the columns one symbol after another, `counts` of them
---- each): the symbols, and each one's day
+--- each): the symbols, and each one's day — or, an error value, why it
+--- holds none (the app refused, or the answer is not such candles)
 struct Batch [names, days]
 
 fn batch_of[status, body]
     names = slice[[''], 0, 0]
     days = slice[[no_day['ok', '']], 0, 0]
     if status ne 200
-        return Batch[names, days]
+        return error['the app answered `status`', 'kite']
     j = json[body]
     if not j.ok
-        return Batch[names, days]
+        return error['the answer was not read', 'kite']
+    if not j.symbols.ok or not j.counts.ok
+        return error['the answer holds no candles', 'kite']
     ss = _column[j, 's']
     os = _column[j, 'o']
     hs = _column[j, 'h']
@@ -89,7 +134,7 @@ fn batch_of[status, body]
     counts = _column[j, 'counts']
     n = len[ss]
     if len[os] ne n or len[hs] ne n or len[lows] ne n or len[cs] ne n or len[vs] ne n or len[ps] ne n
-        return Batch[names, days]
+        return error['the answer\'s columns differ in length', 'kite']
     from = 0
     at = 0
     for name in j.symbols
@@ -104,7 +149,8 @@ fn batch_of[status, body]
                 d.c = slice[cs, from, from + many]
                 d.v = slice[vs, from, from + many]
                 d.pv = slice[ps, from, from + many]
-                if many eq 0
+                d = _sound[d]
+                if len[d.s] eq 0
                     d.state = 'none'
                 names = push[names, '`name`']
                 days = push[days, d]
@@ -372,3 +418,37 @@ test a_batch_is_a_day_a_symbol[]
     --- (a minute's candle is taken once the head has passed the whole of it)
     folded[b.days[0], 60.0, 14400.0, 14500.0, 0, 60.0].s eq [14400.0]
     folded[b.days[0], 60.0, 14400.0, 14519.0, 0, 60.0].s eq [14400.0, 14460.0]
+
+--- an answer that is not what was asked for says why, and stops nothing: a
+--- refusal, words that are no JSON, JSON that holds no bars, columns cut
+--- short
+test an_answer_that_holds_no_bars_says_why[]
+    day_of[200, '<html>'].why eq 'the answer was not read'
+    day_of[200, 'null'].state eq 'failed'
+    day_of[200, '{"error": "no such day"}'].why eq 'the answer holds no bars'
+    batch_of[500, 'oops'].reason eq 'the app answered 500'
+    batch_of[200, '<html>'].reason eq 'the answer was not read'
+    batch_of[200, '{}'].reason eq 'the answer holds no candles'
+    batch_of[200, '{"error": "no such day"}'].ok eq false
+    cut = batch_of[200, '{"symbols": ["AA"], "counts": [2], "s": [14400, 14460], "o": [1], "h": [2, 3], "l": [1, 2], "c": [2, 3], "v": [10, 20], "pv": [15, 50]}']
+    cut.reason eq 'the answer\'s columns differ in length'
+    --- (no symbol traded: an answer of none, not a failure)
+    empty = batch_of[200, '{"t0": 0, "symbols": [], "counts": [], "s": [], "o": [], "h": [], "l": [], "c": [], "v": [], "pv": []}']
+    empty.ok
+    len[empty.names] eq 0
+
+--- a bar the app has no price for (JSON's null) is left out, the others
+--- kept, and one of no volume traded none
+test a_bar_of_no_price_is_left_out[]
+    d = day_of[200, '{"s": [1, 2, 3], "o": [1, null, 3], "h": [1, 2, 3], "l": [1, 2, 3], "c": [1, 2, 3], "v": [10, 20, null], "prev": null}']
+    d.state eq 'ok'
+    d.s eq [1.0, 3.0]
+    d.o eq [1.0, 3.0]
+    d.v eq [10.0, 0.0]
+    d.pv eq [10.0, 0.0]
+    d.prev eq 0.0
+    day_of[200, '{"s": [1], "o": [null], "h": [1], "l": [1], "c": [1], "v": [10], "prev": 2}'].state eq 'none'
+    b = batch_of[200, '{"symbols": ["AA", "BB"], "counts": [2, 1], "s": [14400, 14460, 14400], "o": [1, 2, 5], "h": [2, 3, 6], "l": [1, null, 5], "c": [2, 3, 6], "v": [10, 20, 30], "pv": [15, 50, null]}']
+    b.days[0].s eq [14400.0]
+    b.days[1].c eq [6.0]
+    b.days[1].pv eq [0.0]
