@@ -1073,8 +1073,9 @@ fn _doc_of[id]
 
 --- a field of `lines` lines for the words, and beside it their preview
 --- drawn by Lory, `wide` CSS pixels across in all: the preview scrolled
---- by the wheel, or by the arrows and Page Up and Page Down while it has
---- the focus. Typing reads the words again a tenth of a second after it
+--- by the wheel, by a finger or a headset's ray drawing it along, or by
+--- the arrows, Page Up and Page Down, Home and End while it has the
+--- focus. Typing reads the words again a tenth of a second after it
 --- stops; Control or Command with Z goes back a step, with Shift (or Y)
 --- forward again, the caret after what the step changed.
 --- `markdown_after` answers the reader.
@@ -1088,9 +1089,9 @@ fn markdown_editor[id, s, wide = 640.0, lines = 14]
 
 --- the preview alone, to be read and not edited (a viewer): the
 --- blocks `doc` (as `markdown_blocks` read them) drawn `wide` by `tall`
---- CSS pixels, scrolled `scroll` down by the wheel, or by the arrows and
---- Page Up and Page Down while it has the focus; each scroll tells `change`
---- under `id` (`num` how far), which the program keeps
+--- CSS pixels, scrolled `scroll` down as an editor's preview is; each
+--- scroll tells `change` under `id` (`num` how far), which the program
+--- keeps
 fn markdown_viewer[id, doc, scroll = 0.0, wide = 320.0, tall = 240.0]
     _doc_kept[id, doc]
     gui.row[[gui.drawn[id, scroll, wide, tall, _preview_painted, words = id]]]
@@ -1230,6 +1231,11 @@ fn _letters_of[words]
 --- the canvas and how far down the drawing has come
 struct Inked [c, y]
 
+--- what a preview keeps between frames: the finger drawing it along (''
+--- for none) and where it was last, in the drawing's pixels, and how tall
+--- what it shows was, in CSS pixels (-1 before the first frame)
+struct Hold [finger, y, tall]
+
 fn _preview_painted[d]
     out = _preview_drawing[d]
     if not out.ok
@@ -1243,11 +1249,26 @@ fn _preview_drawing[d]
     doc = _doc_of[d.words]
     c = lory.round_rect[c, d.x, d.y, d.w, d.h, 8.0 * s, look.panel]
     c = lory.round_outline[c, d.x, d.y, d.w, d.h, 8.0 * s, 1.0 * s, look.edge]
-    --- (the wheel over it, or the keys while it has the focus, scroll it)
+    --- (the wheel over it, a finger drawn over it, or the keys while it has
+    --- the focus, scroll it)
     scroll = d.num
+    key = 'lory.editors.hold:`d.id`'
+    hold = recall[key, Hold['', 0.0, -1.0]]
     for e in lory.events[c]
-        if e.on eq 'wheel' and e.x gte d.x and e.y gte d.y and e.x lt d.x + d.w and e.y lt d.y + d.h
+        over = (e.on eq 'wheel' or e.on eq 'down') and e.x gte d.x and e.y gte d.y and e.x lt d.x + d.w and e.y lt d.y + d.h
+        if over and e.on eq 'wheel'
             scroll = scroll + e.dy / s
+        if over and e.on eq 'down' and (e.device eq 'touch' or e.device eq 'ray')
+            hold.finger = e.id
+            hold.y = e.y
+        if hold.finger ne '' and e.id eq hold.finger
+            if e.on eq 'move'
+                scroll = scroll + (hold.y - e.y) / s
+                hold.y = e.y
+            if e.on eq 'up'
+                hold.finger = ''
+    if not d.down
+        hold.finger = ''
     for k in d.keys
         if k eq 'ArrowDown'
             scroll = scroll + 40.0
@@ -1259,6 +1280,12 @@ fn _preview_drawing[d]
             scroll = scroll - d.h / s + 40.0
         if k eq 'Home'
             scroll = 0.0
+        if k eq 'End' and hold.tall gte 0.0
+            scroll = hold.tall
+    --- (no further than the end of what it showed last, so that a wheel
+    --- turned on at the end moves nothing)
+    if hold.tall gte 0.0 and scroll gt d.num
+        scroll = min[scroll, max[d.num, hold.tall - d.h / s]]
     scroll = max[0.0, scroll]
     kept = lory.clipped[c]
     c = lory.clip[c, d.x + 1.0 * s, d.y + 1.0 * s, d.w - 2.0 * s, d.h - 2.0 * s]
@@ -1267,8 +1294,9 @@ fn _preview_drawing[d]
     inked = _blocks_drawn[Inked[c, top], d, doc, 0, d.x + pad, d.w - 2.0 * pad, false]
     c = lory.unclip[inked.c, kept]
     --- (no further than the end of what it shows)
-    room = (inked.y - top) / s + 2.0 * pad / s - d.h / s
-    scroll = min[scroll, max[0.0, room]]
+    hold.tall = (inked.y - top) / s + 2.0 * pad / s
+    remember[key, hold]
+    scroll = min[scroll, max[0.0, hold.tall - d.h / s]]
     if scroll ne d.num
         d.num = scroll
     d.c = c
@@ -1302,27 +1330,49 @@ fn _block_drawn[k, d, doc, i, x, w, tight]
         k.c = lory.rect[k.c, x, k.y, w, 1.0 * s, look.edge]
         k.y = k.y + 6.0 * s + gap
     if b.how eq 'code_block'
+        --- (a line longer than the block goes on in the next)
         code = split[b.words, '\n']
-        n = max[1, len[code] - 1]
+        rows = _no_words[]
+        for q in range[max[1, len[code] - 1]]
+            rows = concat[rows, _cut[k.c, _part[code, q], 13.0 * s, w - 20.0 * s]]
         line = 19.0 * s
-        tall = n * line + 16.0 * s
+        tall = len[rows] * line + 16.0 * s
         k.c = lory.round_rect[k.c, x, k.y, w, tall, 6.0 * s, look.field]
-        for q in range[n]
-            k.c = lory.text[k.c, x + 10.0 * s, k.y + 8.0 * s + q * line, _part[code, q], 13.0 * s, look.ink]
+        for q in range[len[rows]]
+            y = k.y + 8.0 * s + q * line
+            if lory.shows[k.c, x, y, w, line]
+                k.c = lory.text[k.c, x + 10.0 * s, y, rows[q], 13.0 * s, look.ink]
         k.y = k.y + tall + gap
     if b.how eq 'block_quote'
         from = k.y
         k = _blocks_drawn[k, d, doc, i, x + 16.0 * s, w - 16.0 * s, false]
         k.c = lory.rect[k.c, x + 2.0 * s, from, 3.0 * s, max[0.0, k.y - from - gap], look.edge]
     if b.how eq 'list'
+        --- (as much room before the items as the longest of their numbers
+        --- takes, each on the line its item's words begin on)
+        px = 15.0 * s
+        line = px * 1.45
+        into = 22.0 * s
+        if b.ordered
+            last = b.start + len[b.kids] - 1
+            into = max[into, lory.measure[k.c, '`last``b.delim`', px] + 6.0 * s]
+        apart = 10.0 * s
+        if b.tight
+            apart = 3.0 * s
         n = 0
         for j in b.kids
             mark = '•'
             if b.ordered
                 number = b.start + n
                 mark = '`number``b.delim`'
-            k.c = lory.text[k.c, x + 2.0 * s, k.y, mark, 15.0 * s, look.muted]
-            k = _blocks_drawn[k, d, doc, j, x + 22.0 * s, w - 22.0 * s, b.tight]
+            if lory.shows[k.c, x, k.y, w, line]
+                k.c = lory.text[k.c, x + 2.0 * s, k.y + (line - lory.line_height[k.c, px]) / 2.0, mark, px, look.muted]
+            item = doc[j]
+            if len[item.kids] eq 0
+                --- (an item of no words is a line all the same)
+                k.y = k.y + line + apart
+            else
+                k = _blocks_drawn[k, d, doc, j, x + into, w - into, b.tight]
             n = n + 1
         if b.tight
             k.y = k.y + gap
@@ -1338,8 +1388,10 @@ fn _heading_size[level]
 struct Word [words, strong, emph, code, link, spaced, broken]
 
 --- the inline pieces written in words, wrapped to the width at their
---- spaces: strong words drawn twice a little apart, emphasis slanted,
---- code on the field's ground, links in the accent and underlined
+--- spaces (a word longer than a line, or such code, cut where the line
+--- ends): strong words drawn twice a little apart, emphasis slanted, code
+--- on the field's ground, links in the accent and underlined. A line out
+--- of sight is measured and not drawn.
 fn _runs_drawn[k, d, items, x, w, size, ink]
     s = d.s
     look = d.look
@@ -1349,35 +1401,104 @@ fn _runs_drawn[k, d, items, x, w, size, ink]
     space = lory.measure[c, ' ', px]
     at_x = x
     y = k.y
-    for one in _words_of[items]
+    words = _words_of[items]
+    i = 0
+    while i lt len[words]
+        one = words[i]
         wide = lory.measure[c, one.words, px]
         if one.broken
             at_x = x
             y = y + line
-        else if one.spaced and at_x gt x
-            if at_x + space + wide gt x + w
+        else if at_x gt x
+            --- (a word of several pieces, as `**a**b` is, goes on one line)
+            need = wide
+            if one.spaced
+                need = space + wide + _joined_wide[c, words, i + 1, px]
+            if at_x + need gt x + w + 0.01
                 at_x = x
                 y = y + line
-            else
+            else if one.spaced
                 at_x = at_x + space
         color = ink
         if one.link
             color = look.accent
-        if one.code
-            c = lory.round_rect[c, at_x - 2.0 * s, y + 1.0 * s, wide + 4.0 * s, line - 2.0 * s, 4.0 * s, look.field]
-        before = len[c.verts]
-        ty = y + (line - lory.line_height[c, px]) / 2.0
-        c = lory.text[c, at_x, ty, one.words, px, color]
-        if one.strong
-            c = lory.text[c, at_x + 0.6 * s, ty, one.words, px, color]
-        if one.emph
-            c = _slanted[c, before, y + line * 0.8, 0.2]
-        if one.link
-            c = lory.rect[c, at_x, y + line - 3.0 * s, wide, 1.0 * s, color]
-        at_x = at_x + wide
+        rows = [one.words]
+        if wide gt w
+            rows = _cut[c, one.words, px, w]
+        for q in range[len[rows]]
+            if q gt 0
+                at_x = x
+                y = y + line
+            wide = lory.measure[c, rows[q], px]
+            if lory.shows[c, at_x, y, wide, line]
+                if one.code
+                    c = lory.round_rect[c, at_x - 2.0 * s, y + 1.0 * s, wide + 4.0 * s, line - 2.0 * s, 4.0 * s, look.field]
+                before = len[c.verts]
+                ty = y + (line - lory.line_height[c, px]) / 2.0
+                c = lory.text[c, at_x, ty, rows[q], px, color]
+                if one.strong
+                    c = lory.text[c, at_x + 0.6 * s, ty, rows[q], px, color]
+                if one.emph
+                    c = _slanted[c, before, y + line * 0.8, 0.2]
+                if one.link
+                    c = lory.rect[c, at_x, y + line - 3.0 * s, wide, 1.0 * s, color]
+            at_x = at_x + wide
+        i = i + 1
     k.c = c
     k.y = y + line
     k
+
+--- how wide the pieces from the `i`th on are that no space parts from the
+--- one before
+fn _joined_wide[c, words, i, px]
+    wide = 0.0
+    j = i
+    while j lt len[words]
+        one = words[j]
+        if one.spaced or one.broken
+            return wide
+        wide = wide + lory.measure[c, one.words, px]
+        j = j + 1
+    wide
+
+--- words cut into lines no wider than the room: at a space, or in a word
+--- that fills a line by itself between two letters (a line of one letter
+--- at least)
+fn _cut[c, words, px, room]
+    if lory.measure[c, words, px] lte room
+        return [words]
+    chars = _letters_of[words]
+    out = _no_words[]
+    --- (the line being filled: where it begins, how wide it is, the last
+    --- space after a letter in it and how wide what follows that is)
+    from = 0
+    wide = 0.0
+    gap = -1
+    after = 0.0
+    lettered = false
+    i = 0
+    while i lt len[chars]
+        one = lory.measure[c, chars[i], px]
+        while wide + one gt room and i gt from
+            if gap gte 0
+                out = push[out, join[slice[chars, from, gap], '']]
+                from = gap + 1
+                wide = after
+            else
+                out = push[out, join[slice[chars, from, i], '']]
+                from = i
+                wide = 0.0
+            gap = -1
+            lettered = i gt from
+        if chars[i] ne ' '
+            lettered = true
+            after = after + one
+        else if lettered
+            gap = i
+            after = 0.0
+        wide = wide + one
+        i = i + 1
+    push[out, join[slice[chars, from, len[chars]], '']]
 
 --- the canvas with its vertices from float `before` on slanted: each the
 --- further right the higher it stands over the line `base`
@@ -2034,6 +2155,87 @@ test a_markdown_viewer_draws_the_words_alone_and_tells_its_scroll[]
         if e.id eq 'view' and e.act eq 'change'
             told = e.num
     told eq 120.0
+
+fn _change_told[shown, id]
+    told = -1.0
+    for e in shown.events
+        if e.id eq id and e.act eq 'change'
+            told = e.num
+    told
+
+fn _finger[on, x, y, n = 1]
+    '{"type": "`on`", "device": "touch", "id": `n`, "x": `x`, "y": `y`, "button": 0}'
+
+fn _long_list[n]
+    long = _no_words[]
+    for i in range[n]
+        long = push[long, '- item `i`']
+    join[long, '\n']
+
+test a_finger_drawn_over_a_preview_scrolls_it[]
+    doc = markdown_blocks[_long_list[30]]
+    first = _first[_viewer[doc, 0.0]]
+    at = _mid[first, 'view']
+    _shown[_viewer[doc, 0.0], _one_of[_finger['down', at[0], at[1]]]]
+    drawn = _shown[_viewer[doc, 0.0], _one_of[_finger['move', at[0], at[1] - 50.0]]]
+    _change_told[drawn, 'view'] eq 50.0
+    drawn = _shown[_viewer[doc, 50.0], _one_of[_finger['move', at[0], at[1] - 30.0]]]
+    _change_told[drawn, 'view'] eq 30.0
+    _shown[_viewer[doc, 30.0], _one_of[_finger['up', at[0], at[1] - 30.0]]]
+    lifted = _shown[_viewer[doc, 30.0], _one_of[_finger['move', at[0], at[1] - 90.0]]]
+    _change_told[lifted, 'view'] eq -1.0
+    --- (a mouse drawn over it does not)
+    pulled = _shown[_viewer[doc, 30.0], [_event_at['down', at[0], at[1]], _event_at['move', at[0], at[1] - 50.0]]]
+    _change_told[pulled, 'view'] eq -1.0
+
+--- the words a tree draws in a frame of this input and where each stands
+--- (`words x y`), by a font whose letters are each half their size wide
+fn _words_drawn[tree, items]
+    letters = _no_words[]
+    for ch in split['•abcdefghijklmnopqrstuvwxyz0123456789.) ', '']
+        letters = push[letters, '{"char": "`ch`", "x": 0, "y": 0, "width": 1, "height": 1, "advance": 24}']
+    glyphs = join[letters, ', ']
+    inner = join[items, ', ']
+    said = '[{"what": "atlas", "id": 7, "width": 64, "height": 64, "size": 48, "ascent": 38, "descent": 10, "pad": 0, "spread": 6, "glyphs": [`glyphs`]}]'
+    c = lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [`inner`], "pointers": [], "controllers": [], "said": `said`}']]
+    shown = gui.show[lory.audited[c, true], tree]
+    out = _no_words[]
+    for line in lory.audits[shown.canvas]
+        one = json[line]
+        if '`one[0]`' eq 't'
+            out = push[out, '`one[9]` `round[one[1]]` `round[one[2]]`']
+    out
+
+fn _laid[words, wide]
+    _words_drawn[markdown_viewer['laid', markdown_blocks[words], wide = wide, tall = 400.0], []]
+
+test a_lists_items_each_have_a_line_and_room_for_their_numbers[]
+    _laid['- a\n- b', 300.0] eq ['• 40 41', 'a 60 41', '• 40 66', 'b 60 66']
+    --- (one with no words yet)
+    _laid['- \n- b', 300.0] eq ['• 40 41', '• 40 66', 'b 60 66']
+    _laid['1. a', 300.0] eq ['1. 40 41', 'a 60 41']
+    _laid['100. a\n101. b', 300.0] eq ['100. 40 41', 'a 74 41', '101. 40 66', 'b 74 66']
+
+test words_and_code_too_long_for_a_line_go_on_in_the_next[]
+    --- (72 pixels across: nine letters of 7.5, eight of a block's code)
+    _laid['a \`bb bb bb bb\` c', 100.0] eq ['a 38 41', 'bb bb bb 38 63', 'bb 38 85', 'c 61 85']
+    _laid['abcdefghijkl m', 100.0] eq ['abcdefghi 38 41', 'jkl 38 63', 'm 68 63']
+    _laid['\`\`\`\n  abcdefghijk\n\`\`\`', 100.0] eq ['  abcdef 48 46', 'ghijk 48 65']
+    --- (a word of two pieces is not parted)
+    _laid['aaaaa *bb*cc', 100.0] eq ['aaaaa 38 41', 'bb 38 63', 'cc 53 63']
+
+test a_preview_draws_only_the_lines_in_sight_and_stands_still_at_its_end[]
+    doc = markdown_blocks[_long_list[200]]
+    first = _first[_viewer[doc, 0.0]]
+    at = _mid[first, 'view']
+    seen = _words_drawn[_viewer[doc, 0.0], []]
+    seen[0] eq '• 40 41' and len[seen] lt 40
+    _shown[_viewer[doc, 0.0], _press[at[0], at[1]]]
+    most = _change_told[_shown[_viewer[doc, 0.0], _one_of[_key['End']]], 'view']
+    most gt 4000.0
+    ended = _words_drawn[_viewer[doc, most], []]
+    ended[len[ended] - 1] ne seen[len[seen] - 1]
+    _words_drawn[_viewer[doc, most], _one_of[_wheel[at[0], at[1], 120.0]]] eq ended
 
 test a_pictures_points_stand_where_its_turns_and_mirrors_put_them[]
     p = picture_of[-1, 200.0, 100.0]
