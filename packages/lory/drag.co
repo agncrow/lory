@@ -1030,7 +1030,11 @@ fn _named[names, name]
 
 fn _clone_hidden[k]
     if k.clone_shown
-        k.orders[k.source] = _without[_order[k, k.source], _copy_of[k.item]]
+        ids = _carried[k]
+        i = 0
+        while i lt len[ids]
+            k.orders[k.source] = _without[_order[k, k.source], _copy_of[ids[i]]]
+            i = i + 1
         k.clone_shown = false
     k
 
@@ -1042,7 +1046,8 @@ fn _carried[k]
     [k.item]
 
 --- the copy shown in the source while the item is over a list it was
---- pulled into as a clone
+--- pulled into as a clone (of several carried, a copy of each that is out
+--- of the source, where it stood)
 fn _clone_shown[k, el]
     mode = ''
     if el in k.put_modes
@@ -1051,14 +1056,23 @@ fn _clone_shown[k, el]
         return _clone_hidden[k]
     if k.clone_shown
         return k
-    order = _order[k, k.source]
-    copy = _copy_of[k.item]
-    before = ''
-    if _pos_in[order, k.item] gte 0
-        before = k.item
-    else if k.next_id ne '' and _pos_in[order, k.next_id] gte 0
-        before = k.next_id
-    k.orders[k.source] = _put_before[order, copy, before]
+    ids = _carried[k]
+    i = 0
+    while i lt len[ids]
+        id = ids[i]
+        order = _order[k, k.source]
+        before = ''
+        if len[ids] gt 1
+            at = _sorted_at[k, id]
+            if at gte 0 and at lt len[order]
+                before = order[at]
+        else if _pos_in[order, id] gte 0
+            before = id
+        else if k.next_id ne '' and _pos_in[order, k.next_id] gte 0
+            before = k.next_id
+        if len[ids] eq 1 or _pos_in[order, id] lt 0
+            k.orders[k.source] = _put_before[order, _copy_of[id], before]
+        i = i + 1
     k.clone_shown = true
     k
 
@@ -1707,36 +1721,42 @@ fn _let_go[k, sensed, e, t]
     k.scroll_v = 0
     k.scroll_id = ''
     --- (spilled: let go outside the list it is over)
+    spilt = false
     if src.spill ne ''
         to_list = k.put_list
         if to_list eq ''
             to_list = k.source
         if not _on_list[k, to_list, e.x, e.y, t]
+            spilt = true
             k = _told_drag[k, sensed, 'spill', k.source, k.source]
             if src.spill eq 'revert'
                 caught = _caught[k, src, t]
                 if k.put_list ne ''
                     caught = _joined_caught[caught, _caught[k, _spec_of[specs, k.put_list], t]]
-                holder = _list_holding[k, specs, k.item]
-                rest = _without[_order[k, k.source], k.item]
-                before = ''
-                if k.start_index gte 0 and k.start_index lt len[rest]
-                    before = rest[k.start_index]
-                k = _moved_to[k, specs, k.item, k.source, before]
-                k = _relaid[k, sensed, [holder, k.source]]
+                caught = _with_carried[k, src, caught, t]
+                --- (the program's own orders: the drag was all that changed them)
+                k = _orders_given[k, sensed]
+                k.clone_shown = false
+                k = _relaid[k, sensed, [k.put_list, k.source]]
                 k = _slid[k, src, caught, t].k
             if src.spill eq 'remove'
-                holder = _list_holding[k, specs, k.item]
-                caught = _caught[k, _spec_of[specs, holder], t]
-                k.orders[holder] = _without[_order[k, holder], k.item]
-                k = _relaid[k, sensed, [holder]]
-                k = _slid[k, _spec_of[specs, holder], caught, t].k
-    --- (Swap: the item and the one it was let go over trade places)
+                ids = _carried[k]
+                i = 0
+                while i lt len[ids]
+                    holder = _list_holding[k, specs, ids[i]]
+                    if holder ne ''
+                        caught = _caught[k, _spec_of[specs, holder], t]
+                        k.orders[holder] = _without[_order[k, holder], ids[i]]
+                        k = _relaid[k, sensed, [holder]]
+                        k = _slid[k, _spec_of[specs, holder], caught, t].k
+                    i = i + 1
+    --- (Swap: the item and the one it was let go over trade places; one
+    --- whose list has left the tree since stays where it is)
     if src.swaps and k.swap_with ne '' and k.swap_with ne k.item
         if _list_holding[k, specs, k.item] ne '' and _list_holding[k, specs, k.swap_with] ne ''
             k = _swapped[k, sensed, k.item, k.swap_with, t]
     --- (several dragged: the selected put in after the item, in their order)
-    if src.multi and k.multi_on
+    if src.multi and k.multi_on and not spilt
         k = _gathered[k, sensed, t]
     k.parent = _list_holding[k, specs, k.item]
     k.new_index = -1
@@ -1775,7 +1795,7 @@ fn _let_go[k, sensed, e, t]
     _ended[k]
 
 --- the lists' orders as the drag left them, for `after` (a copy left
---- behind given a name of its own)
+--- behind given a name of its own, or its item's where that is in no list)
 fn _finished_now[k]
     done = map['' = ['']]
     taken = _no_texts[]
@@ -1794,10 +1814,12 @@ fn _finished_now[k]
             while j lt len[order]
                 x = order[j]
                 if _is_copy[x]
+                    named = _original[x]
                     n = 1
-                    while _in_texts[taken, '`_original[x]`*`n`']
+                    while _in_texts[taken, named]
+                        named = '`_original[x]`*`n`'
                         n = n + 1
-                    x = '`_original[x]`*`n`'
+                    x = named
                     taken = push[taken, x]
                 out = push[out, x]
                 j = j + 1
@@ -1862,6 +1884,20 @@ fn _swapped[k, sensed, a, b, t]
         k = _slid[k, _spec_of[specs, lb], caught, t].k
     k
 
+--- what was caught with the other items carried, each where the one
+--- dragged shows: they slide out from under it
+fn _with_carried[k, sp, caught, t]
+    if sp.animation lte 0.0 or not k.multi_on
+        return caught
+    here = _rect_at[k, k.item, t]
+    i = 0
+    while i lt len[k.selected]
+        id = k.selected[i]
+        if id ne k.item
+            caught = push[caught, Caught[id, here[0], here[1], here[2], here[3], here[0], here[1], here[2], here[3]]]
+        i = i + 1
+    caught
+
 --- the selected items set down after the item dragged, in the order
 --- they stood in when the drag started
 fn _gathered[k, sensed, t]
@@ -1871,14 +1907,7 @@ fn _gathered[k, sensed, t]
     sp = _spec_of[specs, k.parent]
     if not (sp.sorts or k.parent ne k.source)
         return k
-    caught = _caught[k, sp, t]
-    here = _rect_at[k, k.item, t]
-    i = 0
-    while i lt len[k.selected]
-        id = k.selected[i]
-        if id ne k.item
-            caught = push[caught, Caught[id, here[0], here[1], here[2], here[3], here[0], here[1], here[2], here[3]]]
-        i = i + 1
+    caught = _with_carried[k, sp, _caught[k, sp, t], t]
     at = _pos_in[_order[k, k.parent], k.item]
     i = 0
     while i lt len[k.selected]
@@ -1889,6 +1918,9 @@ fn _gathered[k, sensed, t]
             before = order[at]
         if before ne id
             holder = _list_holding[k, specs, id]
+            --- (one still in a list that is cloned from leaves a copy there)
+            if holder eq k.source and k.clone_shown
+                k.orders[holder] = _put_before[_order[k, holder], _copy_of[id], id]
             if holder ne ''
                 k.orders[holder] = _without[_order[k, holder], id]
             k.orders[k.parent] = _put_before[_order[k, k.parent], id, before]
@@ -1897,7 +1929,7 @@ fn _gathered[k, sensed, t]
     k = _relaid[k, sensed, [k.parent, k.source]]
     k = _slid[k, sp, caught, t].k
     --- (the item back where it was, the others moved: the list told so)
-    if k.old_index eq _index_of[k, specs, k.item]
+    if k.parent eq k.source and k.old_index eq _index_of[k, specs, k.item]
         moved = false
         i = 0
         while i lt len[k.selected]
@@ -4174,3 +4206,69 @@ test a_pinch_turned_past_half_a_turn_goes_on[]
         i = i + 1
     abs[view_of['photo'][3] - 210.0] lt 0.0001
 
+--- ---- several at once ----
+
+struct Several [a, b, acts]
+
+--- lists 'a' and 'b' whose items are selected by a press and dragged
+--- together, `kind` the way they spill, 'clone' to be cloned from, '' to
+--- be moved from
+fn _several[kind]
+    a = multiple[grouped[list['a', _rows_of['a', 5], gap = 0.0], 'g']]
+    b = multiple[grouped[list['b', _rows_of['b', 2], gap = 0.0], 'g']]
+    if kind eq 'clone'
+        a = grouped[a, 'g', pull = 'clone']
+    else if kind ne ''
+        a = spilled[a, kind]
+    gui.row[[gui.sized[a, 200.0], gui.sized[b, 200.0]], gap = 20.0]
+
+--- a1 and a3 selected, then `item` dragged to (x, y), or (x below 0) onto
+--- the foot of b's last, and let go there: the lists after it, and what
+--- was told
+fn _several_dragged[kind, item, x, y]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _several[kind]]
+    t = 16
+    i = 0
+    while i lt 2
+        b = first.boxes[['a1', 'a3'][i]]
+        show[_frame[t, _ev['down', b[0] + 100.0, b[1] + 20.0]], _several[kind]]
+        show[_frame[t + 16, _ev['up', b[0] + 100.0, b[1] + 20.0]], _several[kind]]
+        t = t + 32
+        i = i + 1
+    b = first.boxes[item]
+    fx = b[0] + 100.0
+    fy = b[1] + 20.0
+    if x lt 0.0
+        x = first.boxes['b1'][0] + 100.0
+        y = first.boxes['b1'][1] + 25.0
+    show[_frame[t, _ev['down', fx, fy]], _several[kind]]
+    show[_frame[t + 16, _ev['move', fx, fy + 2.0]], _several[kind]]
+    k = 1
+    while k lte 6
+        show[_frame[t + 16 + 50 * k, _ev['move', fx + (x - fx) * k / 6.0, fy + (y - fy) * k / 6.0]], _several[kind]]
+        k = k + 1
+    show[_frame[t + 370, _ev['move', x, y + 1.0]], _several[kind]]
+    up = show[_frame[t + 420, _ev['up', x, y + 1.0]], _several[kind]]
+    lists = map['a' = ['a0', 'a1', 'a2', 'a3', 'a4'], 'b' = ['b0', 'b1']]
+    for td in up.told
+        lists = after[lists, td]
+    Several[lists['a'], lists['b'], _acts[up]]
+
+--- several let go outside every list: all of them are taken out, or all
+--- go back where they were, whichever of them is held
+test several_items_spill_together[]
+    _several_dragged['remove', 'a3', 700.0, 600.0].a eq ['a0', 'a2', 'a4']
+    _several_dragged['revert', 'a3', 700.0, 600.0].a eq ['a0', 'a1', 'a2', 'a3', 'a4']
+    _several_dragged['revert', 'a1', 700.0, 600.0].a eq ['a0', 'a1', 'a2', 'a3', 'a4']
+
+--- several carried into another list: all of them move, or (cloned) a
+--- copy of each stays where it stood in the list they came from
+test several_items_are_moved_or_cloned_together[]
+    moved = _several_dragged['', 'a3', -1.0, 0.0]
+    moved.a eq ['a0', 'a2', 'a4']
+    moved.b eq ['b0', 'b1', 'a1', 'a3']
+    moved.acts eq ['unchoose a a3 3 -1', 'add b a3 3 3', 'remove a a3 3 3', 'sort b a3 3 3', 'sort a a3 3 3', 'end a a3 3 3']
+    cloned = _several_dragged['clone', 'a3', -1.0, 0.0]
+    cloned.a eq ['a0', 'a1*1', 'a2', 'a3*1', 'a4']
+    cloned.b eq ['b0', 'b1', 'a1', 'a3']
