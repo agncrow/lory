@@ -8912,19 +8912,67 @@ fn stub_code[fl, st, flows, kept]
     for w in st.with_ids
         handed = push[handed, named[w, kept]]
     g = give_named[flows, st.gives]
-    lines = ['--- Custom code of the flow `fl.id`: what `st.press` does.']
+    cols = g.columns
+    does = 'what `st.press` does'
+    if st.press eq ''
+        does = 'its action `st.id`'
+        --- (a question it asks, with the columns the question names)
+        asked = own_ask[fl, st.id]
+        if by_code[asked]
+            does = 'its question `st.id`'
+            if len[cols] eq 0
+                cols = asked.columns
+    lines = ['--- Custom code of the flow `fl.id`: `does`.']
     lines = push[lines, '--- Written by hand; Build wrote these first lines and never writes over']
     lines = push[lines, '--- the file.']
     lines = push[lines, '---']
-    lines = push[lines, '--- Takes: `commas[handed]`.']
-    if g.id ne ''
-        lines = push[lines, '--- Gives: `g.id`, `shape_words[g.shape]`: `commas[g.columns]`.']
+    if len[handed] eq 0
+        lines = push[lines, '--- Takes: nothing.']
+    else
+        lines = push[lines, '--- Takes: `commas[handed]`.']
+    if g.id ne '' and len[cols] eq 0
+        lines = push[lines, '--- Gives: `g.id`, `shape_words[g.shape]`.']
+    else if g.id ne ''
+        lines = push[lines, '--- Gives: `g.id`, `shape_words[g.shape]`: `commas[cols]`.']
     lines = push[lines, 'use frame']
     lines = push[lines, '']
     lines = push[lines, 'fn `st.called`[`commas[handed]`]']
     lines = push[lines, '    return error[\'`st.part`.`st.called` is not written yet\', \'custom\']']
     lines = push[lines, '']
     return file_text[lines]
+
+--- a custom file the app does not have yet (custom/NAME.co, `part` its
+--- name): the first lines of every function that the flows of the pages
+--- Build writes run of it, each function once, in the flows' order
+fn custom_file[part, flows, read_pages, sources, kept]
+    words = ''
+    called = no_texts[]
+    for fl in built_flows[flows, read_pages]
+        for st in fl.steps
+            if st.verb eq 'custom' and st.code_as ne 'notebook' and st.part eq part and st.called not in called
+                called = push[called, st.called]
+                if is_scheduled[fl]
+                    words = with_function[words, schedule_stub[fl, st, sources]]
+                else
+                    words = with_function[words, stub_code[fl, st, flows, kept]]
+        for a in fl.asks
+            if by_code[a] and ask_step[a].part eq part and ask_step[a].called not in called
+                called = push[called, ask_step[a].called]
+                words = with_function[words, stub_code[fl, ask_step[a], flows, kept]]
+    return words
+
+--- a custom file's first lines with one more function's after them: its
+--- first line, what it takes and gives, and the function (the words on the
+--- file as a whole, and what it uses, are said once)
+fn with_function[words, stub]
+    if words eq ''
+        return stub
+    lines = no_texts[]
+    for l in split[stub, '\n']
+        if l ne '' and l ne '---' and l ne '--- the file.' and l ne 'use frame' and not starts[l, '--- Written by hand;']
+            lines = push[lines, l]
+    more = join[lines, '\n']
+    return '`words`\n`more`\n'
 
 --- ---- the samples put back (seed.co) ----
 
@@ -11748,10 +11796,7 @@ fn built[design, target, kit_said]
                     made2 = mkdir['`target`/custom']
                     stub = '`target`/custom/`st.part`.co'
                     if not exists[stub]
-                        if is_scheduled[fl]
-                            w2 = write[stub, schedule_stub[fl, st, sources]]
-                        else
-                            w2 = write[stub, stub_code[fl, st, flows, kept]]
+                        write[stub, custom_file[st.part, flows, read_pages, sources, kept]]
                         wrote = push[wrote, stub]
             --- (a question asked by custom code: its function's first lines)
             for a in fl.asks
@@ -11759,7 +11804,7 @@ fn built[design, target, kit_said]
                     made4 = mkdir['`target`/custom']
                     stub = '`target`/custom/`ask_step[a].part`.co'
                     if not exists[stub]
-                        w4 = write[stub, stub_code[fl, ask_step[a], flows, kept]]
+                        write[stub, custom_file[ask_step[a].part, flows, read_pages, sources, kept]]
                         wrote = push[wrote, stub]
             if is_scheduled[fl]
                 made3 = mkdir['`target`/scheduled']
@@ -11774,7 +11819,9 @@ fn built[design, target, kit_said]
         w6 = write['`target`/schedules.json', schedules_json_with[scheduled, kept, imported_items]]
         wrote = push[wrote, '`target`/schedules.json']
     --- (each import a program, over imports/imported.co; imports/all.co)
-    imports_wrote = data_sources.import_files_written[design, target, kept]
+    imports_wrote = data_sources.import_files_written[design, target, kept, wrote]
+    if not imports_wrote.ok
+        return imports_wrote
     wrote = concat[wrote, imports_wrote]
     --- (a whole number filled from custom code's answer is read by
     --- design.rows too)
@@ -12897,6 +12944,16 @@ test build_begins_every_function_of_a_custom_file_and_ends_no_comment_early[]
     d = small_app['begun']
     wrote = built['`d`/design', d, '../kit']
     assert[wrote.ok, 'built']
+    begun = read['`d`/custom/small.co']
+    code = '`begun`'
+    assert[starts[code, '--- Custom code of the flow weigh: what h-weigh does.\n--- Written by hand; Build wrote'], code]
+    assert['\n--- Custom code of the flow weigh: what h-count does.\n--- Takes: nothing.\nfn counted[]\n' in code, code]
+    assert['\n--- Custom code of the flow weigh: its question listed.\n--- Takes: h_name.\n--- Gives: listed, rows: id, name.\nfn listed[h_name]\n' in code, code]
+    assert['\nfn weighed[h_name]\n    return error[' in code and '\nfn counted[]\n' in code and '\nfn listed[h_name]\n' in code, code]
+    assert[len[split[code, '\nfn weighed[']] eq 2 and len[split[code, '\nuse frame\n']] eq 2, 'each function once, and what the file uses']
+    --- (so the next Build finds each in the file, and holds it to the flow)
+    again = built['`d`/design', d, '../kit']
+    assert[again.ok, 'and built again']
     --- (a line break in the words a comment says ends no comment)
     home = read['`d`/generated/home.co']
     page_words = '`home`'

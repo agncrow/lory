@@ -758,7 +758,7 @@ fn import_all_program[design, kept]
     return join[lines, '\n']
 
 --- the first lines of an import's custom code file, every function the
---- imports (and after-imports) call of it
+--- imports (and after-imports) call of it, each once
 fn import_stub[design, part]
     ims = imports_of[design]
     feds = feds_of[design]
@@ -767,8 +767,10 @@ fn import_stub[design, part]
     lines = push[lines, '--- Written by hand; Build wrote these first lines and never writes over']
     lines = push[lines, '--- the file.']
     lines = push[lines, 'use db, frame, magpie']
+    called = no_sx_texts[]
     for im in ims
-        if im.part eq part
+        if im.part eq part and im.called not in called
+            called = push[called, im.called]
             t = fed_named[feds, im.into]
             lines = push[lines, '']
             lines = push[lines, '--- import `im.id`: the rows of `t.id`, read from the source `im.origin`.']
@@ -788,8 +790,10 @@ fn import_stub[design, part]
 
 --- Build's files of the imports, written: imports/imported.co, a program
 --- an import, imports/all.co, and the first lines of custom code not there
---- yet. Answers the paths written (none where data.yaml has no import)
-fn import_files_written[design, target, kept]
+--- yet. Answers the paths written (none where data.yaml has no import),
+--- or why one could not be. `begun` names the files this Build wrote
+--- already: a custom file the flows' code began is given the imports' too
+fn import_files_written[design, target, kept, begun = []]
     wrote = no_sx_texts[]
     ims = imports_of[design]
     if len[ims] eq 0
@@ -809,6 +813,11 @@ fn import_files_written[design, target, kept]
             made2 = mkdir['`target`/custom']
             w3 = write[stub, import_stub[design, p]]
             wrote = push[wrote, stub]
+        else if stub in begun
+            words = replace[read[stub], '\nuse frame\n', '\nuse db, frame, magpie\n']
+            whole = import_stub[design, p]
+            at = split[whole, '\nuse db, frame, magpie\n']
+            write[stub, '`words``at[1]`']
     return wrote
 
 --- the imports Myna's scheduler runs, as schedules.json lists them (a
@@ -956,3 +965,23 @@ test build_writes_an_import_as_a_program_over_one_module[]
     assert[dj.ok, 'describe gives the imports as JSON']
     oj = json[origins_json['`d`/design']]
     assert[oj.ok, 'and the sources']
+
+test an_imports_custom_file_is_begun_with_each_function_once[]
+    --- (two shops' stock, read by one function of the app's)
+    t = replace[sx_good_yaml[], '    query: queries/stock.sql\n    into: stock\n    key: [name]\n    with:\n      - { arg: shop, default: north }\n', '    custom: stock.read_in\n    into: stock\n    key: [name]\n']
+    t = '`t`  - id: import-south\n    source: shop-db\n    custom: stock.read_in\n    into: stock\n    key: [name]\n    schedule: by-hand\nafter-imports: { custom: stock.counted }\n'
+    d = sx_test_app['custom', t]
+    stub = import_stub['`d`/design', 'stock']
+    assert[len[split[stub, '\nfn read_in[']] eq 2 and len[split[stub, '\nfn counted[']] eq 2, stub]
+    --- (and a file the flows' code began takes the imports' functions too,
+    --- one the app had is left as it is)
+    began = '--- Custom code of the flow weigh.\nuse frame\n\nfn weighed[]\n    return error[\'not yet\']\n'
+    made = mkdir['`d`/custom']
+    w = write['`d`/custom/stock.co', began]
+    own = import_files_written['`d`/design', d, ['all']]
+    held = read['`d`/custom/stock.co']
+    assert[own.ok and held eq began, 'the app\'s own file']
+    wrote = import_files_written['`d`/design', d, ['all'], ['`d`/custom/stock.co']]
+    grown = read['`d`/custom/stock.co']
+    both = '`grown`'
+    assert[wrote.ok and starts[both, '--- Custom code of the flow weigh.\nuse db, frame, magpie\n\nfn weighed[]\n'] and len[split[both, '\nfn read_in[']] eq 2 and len[split[both, '\nuse ']] eq 2, both]

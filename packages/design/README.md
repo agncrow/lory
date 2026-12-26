@@ -675,9 +675,10 @@ and data.yaml says the table the notebook fills, with its key:
 
 **A Crow function** is called with what `with:` names, in that order
 (`got = custom_counting.counted[all_things]`), its answer the output
-`gives` names; where it is missing, Build writes its first lines (the
-function returning `error['… is not written yet']`), never over a file
-that is there.
+`gives` names; where its file is missing, Build writes its first lines
+(every function the app's flows and imports call of that file, each
+returning `error['… is not written yet']`), never over a file that is
+there.
 
 **A notebook** is Myna's: cells begun by `--- %%` lines. Its first cell is
 what the flow hands in: a line `name = value` for each input named in
