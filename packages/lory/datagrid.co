@@ -2628,6 +2628,10 @@ struct Box [part, row, column, x, y, w, h, words, placed, shade, chosen, edges, 
 --- part the columns, and whether the grid is focused on a cell
 struct Painting [boxes, top, bottom, lines]
 
+--- the control that holds the keyboard as a frame begins (by the frame's
+--- end a Tab has moved it on)
+struct Keyboard [held_by]
+
 fn _no_boxes[]
     slice[[Box['', '', '', 0.0, 0.0, 0.0, 0.0, '', 0, 0, false, Edges[false, false, false, false], false, 0.0, 0, false, false, '', false]], 0, 0]
 
@@ -2895,6 +2899,7 @@ fn editor_id[g]
 --- turn in CSS pixels) and `key` (`words` the key, `num` its flags).
 fn grid_view[g, wide, tall]
     k = grid_laid[g]
+    remember['lory.datagrid.keyboard:`g.id`', Keyboard[gui.focused_id[]]]
     remember['lory.datagrid:`g.id`', _painting_on[g, k, wide, tall, _scroll_shown[g, k, tall]]]
     bar = gui.row[[gui.sized[gui.text[focus_label[g], 13.0, 'muted'], 90.0], gui.sized[gui.field[editor_id[g], _bar_words_on[g, k], hint = 'Edit the cell'], wide - 100.0]], gap = 10.0]
     gui.column[[bar, gui.drawn[g.id, 0.0, wide, tall, _grid_painted]], gap = 8.0]
@@ -3303,6 +3308,10 @@ fn _grid_event[g, k, e, tall]
         at = _spot_words[e.words]
         g = focused_on[g, at.row, at.column]
         return _editing_begun[g, k]
+    --- (a press on a header or a toggle makes the edit that is open, as one
+    --- on a cell does: it took the keyboard from the edit bar)
+    if g.editing.row ne '' and (e.act eq 'toggle' or e.act eq 'sort')
+        g = edit_finished[g, k]
     if e.act eq 'toggle'
         g.table = dt.row_expansion_toggled[g.table, e.words]
         return g
@@ -3326,20 +3335,33 @@ fn _grid_event[g, k, e, tall]
             return sheet_redone[g]
         if key eq 'Escape' and g.editing.row eq ''
             return focused_on[g, g.focus.row, g.focus.column]
-        --- (a character typed on a cell begins its edit with it, as a
-        --- spreadsheet's)
-        if len[split[key, '']] eq 1 and key ne ' ' and not ctrl and g.editing.row eq ''
-            g = edit_started[g, k]
-            if g.editing.row ne ''
-                g.draft = key
-                took = gui.focus[editor_id[g], key]
-            return g
         before = g.editing.row
+        --- (a character typed on a cell begins its edit with it, as a
+        --- spreadsheet's, and those typed before the edit bar has the
+        --- keyboard, in the same frame, go on with it)
+        if len[split[key, '']] eq 1 and not ctrl and (key ne ' ' or before ne '')
+            if before eq ''
+                g = edit_started[g, k]
+                if g.editing.row ne ''
+                    g.draft = ''
+            if g.editing.row ne ''
+                g.draft = concat[g.draft, key]
+                took = gui.focus[editor_id[g], g.draft]
+            return g
+        if key eq 'Backspace' and before ne ''
+            g.draft = slice[g.draft, 0, max[0, len[g.draft] - 1]]
+            took = gui.focus[editor_id[g], g.draft]
+            return g
+        was = g.focus
         kind = grid_command[key, with_shift, ctrl][0]
         g = keyed[g, k, key, with_shift, ctrl]
         if g.editing.row ne '' and before eq ''
             took = gui.focus[editor_id[g], g.draft]
-        if key eq 'Tab'
+        if g.editing.row eq '' and before ne ''
+            g = _grid_refocused[g]
+        --- (a Tab past the last cell, or back past the first, leaves the
+        --- keyboard with the control it went on to: the keys' way out)
+        if key eq 'Tab' and (g.focus.row ne was.row or g.focus.column ne was.column)
             g = _grid_refocused[g]
         --- (a move leaves the rows where they were laid out)
         if before eq '' and (kind eq 'move' or kind eq 'select')
@@ -3372,9 +3394,10 @@ fn _told_handled[g, shown]
             if stale
                 k = grid_laid[g]
             if e.id eq editor
-                g = edit_finished[g, k]
-                g = _grid_refocused[g]
-                stale = true
+                g = _grid_refocused[edit_finished[g, k]]
+                k = grid_laid[g]
+                g = focus_shown[g, k, tall]
+                stale = false
             else
                 g = _grid_event[g, k, e, tall]
                 stale = e.act ne 'reach' and e.act ne 'release' and e.act ne 'scroll'
@@ -3382,12 +3405,14 @@ fn _told_handled[g, shown]
 
 --- The grid after a frame: what its body and its edit bar told applied,
 --- in order (a press chooses and focuses, a drag reaches, a press on the
---- focused cell or a double press edits it in the edit bar, a key acts
---- as the keymap has it, a header sorts, a toggle opens a
---- tree's row, the wheel scrolls), Enter in the edit bar making the edit
---- and Escape letting it go (the grid focused again after either), and
---- Tab in the edit bar making the edit and moving on. What was copied is
---- in `copied` until the next frame.
+--- focused cell that is not dragged off it, or a double press, edits it in
+--- the edit bar, a key acts as the keymap has it, a header sorts, a toggle
+--- opens a tree's row, the wheel scrolls), Enter in the edit bar making
+--- the edit and Escape letting it go (the grid focused again after
+--- either), and Tab in the edit bar making the edit and moving on. Tab
+--- goes from cell to cell, and from the last (Shift+Tab: from the first)
+--- to the page's next control. What was copied is in `copied` until the
+--- next frame.
 fn handled[g, shown]
     g.copied = ''
     editor = editor_id[g]
@@ -3401,7 +3426,9 @@ fn handled[g, shown]
     --- (a frame that told the grid nothing lays nothing out)
     if told
         g = _told_handled[g, shown]
-    if g.editing.row ne '' and not keys_told
+    --- (Escape and Tab are the edit bar's only while it is typed in: another
+    --- field of the page has its own)
+    if g.editing.row ne '' and not keys_told and recall['lory.datagrid.keyboard:`g.id`', Keyboard['']].held_by eq editor
         evs = lory.events[shown.canvas]
         if evs.ok
             for ev in evs
@@ -3409,8 +3436,8 @@ fn handled[g, shown]
                     g = edit_cancelled[g]
                     g = _grid_refocused[g]
                 else if ev.on eq 'key' and ev.key eq 'Tab' and g.editing.row ne ''
-                    g = keyed[g, grid_laid[g], 'Tab', ev.shift, false]
-                    g = _grid_refocused[g]
+                    g = _grid_refocused[keyed[g, grid_laid[g], 'Tab', ev.shift, false]]
+                    g = focus_shown[g, grid_laid[g], _shown_tall[g, shown]]
     g
 
 -------------------------------------------------------------------- tests
@@ -3952,6 +3979,92 @@ test a_press_focuses_a_cell_a_drag_chooses_and_keys_move_and_edit[]
     --- (a header's press sorts by its column)
     g = _framed[g, _input[[_mouse['down', b[0] + 340.0, b[1] + 10.0], _mouse['up', b[0] + 340.0, b[1] + 10.0]]]]
     dt.sort_of[g.table, 'hours'] ne ''
+
+--- a frame of a page with a field of its own above the grid
+fn _framed_beside[g, given]
+    shown = gui.show[lory.begin[_screen[given]], gui.column[[gui.field['search', '', hint = 'Search'], grid_view[g, 450.0, 240.0]]]]
+    handled[g, shown]
+
+test tab_and_escape_in_another_field_leave_an_open_edit_alone[]
+    gui.unfocus[]
+    g = grid['people', _sample[]]
+    first = gui.show[lory.begin[_screen['[]']], gui.column[[gui.field['search', '', hint = 'Search'], grid_view[g, 450.0, 240.0]]]]
+    c = _at_cell[first.boxes['people'], 2, 1]
+    s = first.boxes['search']
+    to_search = _input[[_mouse['down', s[0] + 9.0, s[1] + 9.0], _mouse['up', s[0] + 9.0, s[1] + 9.0]]]
+    g = _framed_beside[g, _input[[_mouse['double', c[0], c[1]]]]]
+    g = _framed_beside[g, '[{"type": "text", "text": "x"}]']
+    g.draft eq 'n2x'
+    for key in ['Tab', 'Escape']
+        g = _framed_beside[g, to_search]
+        gui.focused_id[] eq 'search'
+        g = _framed_beside[g, _input[[_key_ev[key]]]]
+        g.editing.row eq 'r2' and g.draft eq 'n2x' and g.focus.row eq 'r2' and g.focus.column eq 'name'
+        gui.focused_id[] ne 'people'
+    --- (in the edit bar they make the edit and move on)
+    took = gui.focus[editor_id[g], g.draft]
+    g = _framed_beside[g, _input[[_key_ev['Tab']]]]
+    g.editing.row eq '' and g.focus.row eq 'r2' and g.focus.column eq 'hours'
+    cell_words[cell_value[g, grid_laid[g], 'r2', 'name']] eq 'n2x'
+    gui.focused_id[] eq 'people'
+
+test letters_typed_in_one_frame_all_reach_the_edit[]
+    gui.unfocus[]
+    g = focused_on[grid['people', _sample[]], 'r1', 'name']
+    took = gui.focus_only['people']
+    g = _framed[g, _input[[_key_ev['a'], _key_ev['b'], _key_ev['Backspace'], _key_ev['c']]]]
+    g.editing.row eq 'r1' and g.draft eq 'ac'
+    gui.focused_id[] eq editor_id[g]
+    g = _framed[g, '[{"type": "text", "text": "d"}]']
+    g.draft eq 'acd'
+    --- (and those typed once a press on the grid took the keyboard)
+    took = gui.focus_only['people']
+    g = _framed[g, _input[[_key_ev[' '], _key_ev['e'], _key_ev['Enter']]]]
+    g.editing.row eq ''
+    cell_words[cell_value[g, grid_laid[g], 'r1', 'name']] eq 'acd e'
+    gui.focused_id[] eq 'people'
+
+test a_press_on_a_header_or_a_toggle_makes_the_open_edit[]
+    gui.unfocus[]
+    t = dt.all_expansion_set[dt.grouping_set[_sample[], ['team']], true]
+    for pressed_on in [['sort', 'hours'], ['toggle', 'team:red']]
+        g = edit_started[focused_on[grid['tree', t], 'r1', 'name'], grid_laid[grid['tree', t]]]
+        g.draft = 'zoe'
+        g = _grid_event[g, grid_laid[g], gui.Event['tree', pressed_on[0], pressed_on[1], 0.0], 240.0]
+        g.editing.row eq ''
+        cell_words[cell_value[g, grid_laid[g], 'r1', 'name']] eq 'zoe'
+
+test an_edit_made_in_the_edit_bar_leaves_the_focused_cell_in_sight[]
+    gui.unfocus[]
+    g = focused_on[_many[40], 'r5', 'hours']
+    took = gui.focus_only[g.id]
+    g = _framed[g, _input[[_key_ev['7']]]]
+    g = _framed[g, _input[[_key_ev['Tab']]]]
+    g.focus.row eq 'r6' and g.focus.column eq 'team'
+    g.scroll eq 7 * 30.0 + 34.0 - 240.0
+    --- (and Enter follows a row that its edit sorts out of sight)
+    g.table = dt.sorted_by[g.table, [dt.Sort['hours', false]]]
+    g = focus_shown[focused_on[g, 'r0', 'hours'], grid_laid[g], 240.0]
+    took = gui.focus_only[g.id]
+    g = _framed[g, _input[[_key_ev['9'], _key_ev['9']]]]
+    g = _framed[g, _input[[_key_ev['Enter']]]]
+    g.focus.row eq 'r0'
+    g.scroll eq 40 * 30.0 + 34.0 - 240.0
+
+test tab_past_the_last_cell_leaves_the_grid[]
+    g = focused_on[grid['people', _sample[]], 'r5', 'name']
+    took = gui.focus_only['people']
+    for pressed_on in [['r5', 'hours', 'people'], ['r5', 'hours', 'last']]
+        shown = gui.show[lory.begin[_screen[_input[[_key_ev['Tab']]]]], gui.column[[grid_view[g, 450.0, 240.0], gui.button['last', 'After']]]]
+        g = handled[g, shown]
+        g.focus.row eq pressed_on[0] and g.focus.column eq pressed_on[1]
+        gui.focused_id[] eq pressed_on[2]
+    --- (and back past the first goes to the edit bar above it)
+    g = focused_on[g, 'r0', 'team']
+    took = gui.focus_only['people']
+    g = _framed[g, '[{"type": "key", "key": "Tab", "code": "Tab", "shift": true}]']
+    g.focus.row eq 'r0' and g.focus.column eq 'team'
+    gui.focused_id[] eq editor_id[g]
 
 test what_one_frame_tells_is_done_in_turn[]
     gui.unfocus[]
