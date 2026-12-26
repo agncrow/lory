@@ -1054,6 +1054,15 @@ fn _tile_under[pg, x, y]
         i = i + 1
     -1
 
+--- what a page of tiles has at a place: a tile's place, or -2 the arrow
+--- back and -3 the arrow on (-1: nothing pressed)
+fn _part_under[pg, x, y, wide]
+    if y lt 36.0 and x lt 36.0
+        return -2
+    if y lt 36.0 and x gt wide - 36.0
+        return -3
+    _tile_under[pg, x, y]
+
 fn _tiles_painted[d]
     pg = recall['lory.pickers.tiles:`d.id`', _no_tiles_page[]]
     s = d.s
@@ -1069,6 +1078,7 @@ fn _tiles_painted[d]
     py = d.py / s
     if not py.ok
         return d
+    began = calendar.press_began[d]
     over = -1
     if d.hover
         over = _tile_under[pg, px, py]
@@ -1125,17 +1135,15 @@ fn _tiles_painted[d]
         c = lory.text_centered[c, x + w / 2.0, y + h / 2.0, k.words, 14.0 * s, ink]
         i = i + 1
     d.c = c
-    if d.pressed
-        if py lt 36.0 and px lt 36.0
-            if pg.back_on
-                d = gui.tell[d, 'previous', '', 0.0]
-        else if py lt 36.0 and px gt d.w / s - 36.0
-            if pg.on_on
-                d = gui.tell[d, 'next', '', 0.0]
-        else
-            at = _tile_under[pg, px, py]
-            if at gte 0 and not pg.tiles[at].off
-                d = gui.tell[d, 'press', str[pg.tiles[at].first], 0.0]
+    part = _part_under[pg, px, py, d.w / s]
+    if d.pressed and part eq _part_under[pg, began.x, began.y, d.w / s]
+        if part eq -2 and pg.back_on
+            d = gui.tell[d, 'previous', '', 0.0]
+        else if part eq -3 and pg.on_on
+            d = gui.tell[d, 'next', '', 0.0]
+        else if part gte 0
+            if not pg.tiles[part].off
+                d = gui.tell[d, 'press', str[pg.tiles[part].first], 0.0]
     d = _keys_told[d]
     d
 
@@ -1240,6 +1248,25 @@ fn time_spot[p, chosen, t]
         i = i + 1
     [-1.0, -1.0, 0.0, 0.0]
 
+--- a finger's (or a headset's ray's) hold on the list: where it was last,
+--- from the list's top in CSS pixels, and whether it has gone far enough
+--- from where it was put down to scroll the list
+struct Grip [last, going]
+
+--- how far a finger goes on the list before it scrolls it rather than
+--- chooses: half a time's height
+fn _slack[]
+    15.0
+
+--- the time a place on the list is over, or -1
+fn _slot_under[sl, x, y, wide]
+    if y lt 26.0 or x lt 0.0 or x gte wide
+        return -1
+    at = floor[(y - 26.0 + sl.scrolled) / sl.item_h]
+    if at gte len[sl.slots]
+        return -1
+    at
+
 fn _times_painted[d]
     sl = recall['lory.pickers.times:`d.id`', _no_slots[]]
     s = d.s
@@ -1264,9 +1291,7 @@ fn _times_painted[d]
     c = lory.clip[c, d.x, top, d.w, d.h - 26.0 * s]
     --- (the time under the pointer: pressed, or hovered where a pointer
     --- stands; a touch's tap has none standing)
-    under = -1
-    if py gte 26.0 and px gte 0.0 and px lt d.w / s
-        under = floor[(py - 26.0 + sl.scrolled) / sl.item_h]
+    under = _slot_under[sl, px, py, d.w / s]
     over = -1
     if d.hover
         over = under
@@ -1288,7 +1313,25 @@ fn _times_painted[d]
         i = i + 1
     c = lory.unclip[c, kept]
     d.c = c
-    if d.pressed and under gte 0 and under lt len[sl.slots]
+    --- (a finger drawn over the list scrolls it, as it does a list of the
+    --- page's own, and chooses nothing where it is lifted)
+    began = calendar.press_began[d]
+    key = 'lory.pickers.grip:`d.id`'
+    grip = recall[key, Grip[0.0, false]]
+    presses = calendar.presses_at[d.c]
+    if not presses.ok
+        return d
+    if len[presses] gt 0
+        grip = Grip[began.y, false]
+        remember[key, grip]
+    if d.down and (began.device eq 'touch' or began.device eq 'ray')
+        if not grip.going and abs[py - began.y] gt _slack[]
+            grip.going = true
+        if grip.going and py ne grip.last
+            d = gui.tell[d, 'scroll', '', grip.last - py]
+            grip.last = py
+            remember[key, grip]
+    if d.pressed and not grip.going and under gte 0 and under eq _slot_under[sl, began.x, began.y, d.w / s]
         if not sl.slots[under].off
             d = gui.tell[d, 'press', str[sl.slots[under].at], 0.0]
     turns = calendar.wheel_turns[d.c]
@@ -2471,6 +2514,63 @@ fn _said_by[shown, id]
         if e.id eq id
             n = n + 1
     n
+
+--- a finger's events at a place, as the page gives them
+fn _finger[on, x, y]
+    '[{"type": "`on`", "device": "touch", "id": 1, "x": `x`, "y": `y`, "button": 0}]'
+
+test a_finger_scrolls_the_list_of_times_and_chooses_none_where_it_is_lifted[]
+    gui.unfocus[]
+    p = inline[time_picker['fingered']]
+    p.format = 'HH:mm'
+    d = calendar.day[2024, 3, 5]
+    chosen = [d + 9 * 3600]
+    first = _shown[p, chosen, _screen['[]']]
+    chosen = answered[p, chosen, first]
+    l = first.boxes['fingered:times']
+    x = l[0] + 40.0
+    y = l[1] + 160.0
+    before = time_spot[p, chosen, d + 9 * 3600]
+    put = _shown[p, chosen, _screen[_finger['down', x, y]]]
+    chosen = answered[p, chosen, put]
+    drawn_on = _shown[p, chosen, _screen[_finger['move', x, y - 60.0]]]
+    chosen = answered[p, chosen, drawn_on]
+    --- (the list goes with the finger as it goes)
+    halfway = time_spot[p, chosen, d + 9 * 3600]
+    abs[before[1] - halfway[1] - 60.0] lt 0.5
+    lifted = _shown[p, chosen, _screen[_finger['up', x, y - 100.0]]]
+    chosen = answered[p, chosen, lifted]
+    after = time_spot[p, chosen, d + 9 * 3600]
+    abs[before[1] - after[1] - 100.0] lt 0.5
+    written[p, chosen] eq '09:00'
+    --- (a tap chooses, the finger a little off where it was put down)
+    t = time_spot[p, chosen, d + 11 * 3600]
+    tapped = _shown[p, chosen, _screen[_finger['down', x, l[1] + t[1] + 8.0]]]
+    chosen = answered[p, chosen, tapped]
+    done = _shown[p, chosen, _screen[_finger['up', x + 3.0, l[1] + t[1] + 14.0]]]
+    chosen = answered[p, chosen, done]
+    written[p, chosen] eq '11:00'
+
+test a_finger_that_passes_over_the_months_chooses_none[]
+    gui.unfocus[]
+    p = inline[month_picker['months_swept']]
+    chosen = [calendar.day[2024, 3, 1]]
+    first = _shown[p, chosen, _screen['[]']]
+    chosen = answered[p, chosen, first]
+    g = first.boxes['months_swept:tiles']
+    jan = calendar.day[2024, 1, 1]
+    a = tile_spot[p, jan, calendar.day[2024, 6, 1]]
+    z = tile_spot[p, jan, calendar.day[2024, 12, 1]]
+    put = _shown[p, chosen, _screen[_finger['down', g[0] + a[0] + 10.0, g[1] + a[1] + 10.0]]]
+    chosen = answered[p, chosen, put]
+    lifted = _shown[p, chosen, _screen[_finger['up', g[0] + z[0] + 10.0, g[1] + z[1] + 10.0]]]
+    chosen = answered[p, chosen, lifted]
+    _days_words[chosen] eq '2024-03-01'
+    put = _shown[p, chosen, _screen[_finger['down', g[0] + a[0] + 10.0, g[1] + a[1] + 10.0]]]
+    chosen = answered[p, chosen, put]
+    lifted = _shown[p, chosen, _screen[_finger['up', g[0] + a[0] + 14.0, g[1] + a[1] + 16.0]]]
+    chosen = answered[p, chosen, lifted]
+    _days_words[chosen] eq '2024-06-01'
 
 test a_time_chosen_in_the_field_is_scrolled_to_in_the_list[]
     gui.unfocus[]

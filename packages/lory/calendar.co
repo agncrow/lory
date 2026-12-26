@@ -1484,6 +1484,48 @@ fn month_view[sh]
 fn _inside_box[x, y, b]
     x gte b[0] and y gte b[1] and x lt b[0] + b[2] and y lt b[1] + b[3]
 
+--- where a press on a drawn control began, from its top left in CSS
+--- pixels, and the device that made it (`-1`, `-1` and '' before the first)
+struct Began [x, y, device]
+
+--- where the press on a drawn control began, kept from the frame it was
+--- made in: a control of many parts is pressed where the press began and
+--- was let go of on the same one, as a button is, and not by a finger that
+--- passed over it. Its painter asks every frame.
+fn press_began[d]
+    key = 'lory.calendar.began:`d.id`'
+    began = recall[key, Began[-1.0, -1.0, '']]
+    evs = lory.events[d.c]
+    if not evs.ok
+        return began
+    i = 0
+    while i lt len[evs]
+        e = evs[i]
+        if e.on eq 'down' and _inside_box[e.x, e.y, [d.x, d.y, d.w, d.h]]
+            began = Began[(e.x - d.x) / d.s, (e.y - d.y) / d.s, e.device]
+            remember[key, began]
+        i = i + 1
+    began
+
+--- what a page of days has at a place: a cell's place in `cells`, or -2
+--- the arrow back, -3 the arrow on, -10 and below the months' titles (-1:
+--- nothing pressed)
+fn _part_under[pt, x, y]
+    if _inside_box[x, y, pt.back]
+        return -2
+    if _inside_box[x, y, pt.on]
+        return -3
+    at = _cell_under[pt, x, y]
+    if at gte 0
+        return at
+    j = 0
+    while j lt len[pt.titles]
+        t = pt.titles[j]
+        if abs[x - t.x] lt 70.0 and abs[y - t.y] lt _title_h[] / 2.0
+            return -10 - j
+        j = j + 1
+    -1
+
 --- the cell the pointer is over, or -1
 fn _cell_under[pt, x, y]
     i = 0
@@ -1520,6 +1562,7 @@ fn _days_painted[d]
     typed = keys_typed[d.c]
     if not typed.ok
         return d
+    began = press_began[d]
     over = -1
     if d.hover
         over = _cell_under[pt, px, py]
@@ -1598,25 +1641,17 @@ fn _days_painted[d]
         c = lory.text[c, tx + 6.0 * s, ty + 3.0 * s, name, 12.0 * s, look.page]
     d.c = c
     --- what the reader did
-    if d.pressed
-        if _inside_box[px, py, pt.back]
-            if pt.back_on
-                d = gui.tell[d, 'previous', '', 0.0]
-        else if _inside_box[px, py, pt.on]
-            if pt.on_on
-                d = gui.tell[d, 'next', '', 0.0]
-        else
-            at = _cell_under[pt, px, py]
-            if at gte 0
-                if not pt.cells[at].off
-                    d = gui.tell[d, 'press', str[pt.cells[at].day], 0.0]
-            else
-                j = 0
-                while j lt len[pt.titles]
-                    t = pt.titles[j]
-                    if abs[px - t.x] lt 70.0 and abs[py - t.y] lt _title_h[] / 2.0
-                        d = gui.tell[d, 'title', str[pt.firsts[j]], 0.0]
-                    j = j + 1
+    part = _part_under[pt, px, py]
+    if d.pressed and part eq _part_under[pt, began.x, began.y]
+        if part eq -2 and pt.back_on
+            d = gui.tell[d, 'previous', '', 0.0]
+        else if part eq -3 and pt.on_on
+            d = gui.tell[d, 'next', '', 0.0]
+        else if part gte 0
+            if not pt.cells[part].off
+                d = gui.tell[d, 'press', str[pt.cells[part].day], 0.0]
+        else if part lte -10
+            d = gui.tell[d, 'title', str[pt.firsts[-10 - part]], 0.0]
     if d.focused
         for k in typed
             shift = 0.0
@@ -2111,6 +2146,28 @@ fn entry_spots[sch, id]
             out = push[out, [k.x, k.y, k.w, k.h]]
     out
 
+--- what the board has at a place: the act and the argument of the box
+--- there, an entry's before the day it stands on, or of the half hour
+--- ('' '' where there is nothing to press)
+fn _pressed_part[b, x, y]
+    hit = -1
+    i = 0
+    while i lt len[b.blocks]
+        k = b.blocks[i]
+        if _inside_box[x, y, [k.x, k.y, k.w, k.h]] and (hit lt 0 or b.blocks[hit].act eq 'day')
+            hit = i
+        i = i + 1
+    if hit gte 0
+        return [b.blocks[hit].act, b.blocks[hit].arg]
+    if not b.month and x gte b.grid_x and y gte b.grid_y and len[b.days] gt 0
+        col = floor[(x - b.grid_x) / b.col_w]
+        if col gte 0 and col lt len[b.days]
+            half = floor[(y - b.grid_y) / b.hour_tall * 2.0]
+            minutes = b.first_hour * 60 + half * 30
+            if minutes lt b.last_hour * 60
+                return ['slot', str[at_clock[b.days[col], minutes * 60, b.zone]]]
+    ['', '']
+
 fn _schedule_painted[d]
     b = recall['lory.calendar.schedule:`d.id`', _no_board[]]
     s = d.s
@@ -2142,8 +2199,7 @@ fn _schedule_painted[d]
             c = lory.text[c, d.x + t.x * s - 2.0 * s, d.y + t.y * s - 8.0 * s, t.words, 12.0 * s, look.on_accent]
         else
             c = lory.text_centered[c, d.x + t.x * s, d.y + t.y * s, t.words, 13.0 * s, look.accent]
-    hit = -1
-    i = 0
+    began = press_began[d]
     for k in b.blocks
         inside = px gte k.x and py gte k.y and px lt k.x + k.w and py lt k.y + k.h
         if k.act ne 'day'
@@ -2170,22 +2226,11 @@ fn _schedule_painted[d]
                 if k.detail ne '' and h gt 34.0 * s
                     c = lory.text[c, x + 7.0 * s, y + 19.0 * s, k.detail, 11.0 * s, look.muted]
                 c = lory.unclip[c, kept]
-        if inside
-            if hit lt 0 or b.blocks[hit].act eq 'day'
-                hit = i
-        i = i + 1
     d.c = c
     if d.pressed
-        if hit gte 0
-            k = b.blocks[hit]
-            d = gui.tell[d, k.act, k.arg, 0.0]
-        else if not b.month and px gte b.grid_x and py gte b.grid_y and len[b.days] gt 0
-            col = floor[(px - b.grid_x) / b.col_w]
-            if col gte 0 and col lt len[b.days]
-                half = floor[(py - b.grid_y) / b.hour_tall * 2.0]
-                minutes = b.first_hour * 60 + half * 30
-                if minutes lt b.last_hour * 60
-                    d = gui.tell[d, 'slot', str[at_clock[b.days[col], minutes * 60, b.zone]], 0.0]
+        part = _pressed_part[b, px, py]
+        if part[0] ne '' and part eq _pressed_part[b, began.x, began.y]
+            d = gui.tell[d, part[0], part[1], 0.0]
     d
 
 --- ---- tests ----
@@ -2456,6 +2501,36 @@ test a_month_is_drawn_and_a_day_pressed_is_told[]
     _told[turned, 'march'] eq ['next ']
     turned[sh, 1].shown eq day[2024, 4, 1]
     turns_on[sh]
+
+--- what a drawn control tells of a press that begins at one place in it and
+--- is let go of at another, a frame later
+fn _slid[id, node, x0, y0, x1, y1]
+    gui.unfocus[]
+    first = gui.show[lory.begin[_screen['[]']], gui.column[[node]]]
+    b = first.boxes[id]
+    down = '[{"type": "down", "device": "touch", "id": 1, "x": `b[0] + x0`, "y": `b[1] + y0`, "button": 0}]'
+    up = '[{"type": "move", "device": "touch", "id": 1, "x": `b[0] + x1`, "y": `b[1] + y1`, "button": 0}, {"type": "up", "device": "touch", "id": 1, "x": `b[0] + x1`, "y": `b[1] + y1`, "button": 0}]'
+    gui.show[lory.begin[_screen[down]], gui.column[[node]]]
+    last = gui.show[lory.begin[_screen[up]], gui.column[[node]]]
+    _told[last, id]
+
+test a_finger_that_passes_over_a_calendar_chooses_nothing[]
+    sh = sheet['swept', [day[2024, 3, 5]]]
+    a = day_spot[sh, day[2024, 3, 20]]
+    z = day_spot[sh, day[2024, 3, 6]]
+    _slid['swept', month_view[sh], a[0] + 10.0, a[1] + 10.0, z[0] + 10.0, z[1] + 10.0] eq []
+    --- (let go of a little way off on the same day, that day)
+    _slid['swept', month_view[sh], a[0] + 10.0, a[1] + 10.0, a[0] + 16.0, a[1] + 20.0] eq ['press 2024-03-20']
+    on = arrow_spot[sh, 'next']
+    _slid['swept', month_view[sh], a[0] + 10.0, a[1] + 10.0, on[0] + 8.0, on[1] + 8.0] eq []
+    _slid['swept', month_view[sh], on[0] + 8.0, on[1] + 8.0, on[0] + 12.0, on[1] + 12.0] eq ['next ']
+    --- (a scheduler's entries and half hours the same)
+    t = day[2024, 3, 4]
+    sch = schedule['week_swept', 'week', t, [entry['a', 'Stand-up', t + 9 * 3600, t + 10 * 3600]]]
+    e = entry_spot[sch, 'a']
+    _slid['week_swept', scheduler[sch], e[0] + 6.0, e[1] + 120.0, e[0] + 6.0, e[1] + 6.0] eq []
+    _slid['week_swept', scheduler[sch], e[0] + 6.0, e[1] + 120.0, e[0] + 9.0, e[1] + 122.0] eq ['slot 2024-03-04T12:00:00Z']
+    _slid['week_swept', scheduler[sch], e[0] + 6.0, e[1] + 6.0, e[0] + 9.0, e[1] + 9.0] eq ['open a']
 
 test a_week_of_the_scheduler_is_drawn_and_an_entry_pressed_is_opened[]
     gui.unfocus[]
