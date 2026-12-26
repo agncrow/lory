@@ -48,14 +48,6 @@ fn _search[p, t]
         i = i + 1
     found
 
---- the place of the change before the one at `t`, or -1
-fn _before[p, t]
-    n = len[p.points]
-    if n gt 0
-        if p.points[n - 1].at lt t
-            return n - 1
-    _search[p, t] - 1
-
 --- a change added after every change at or before its time
 fn _added[p, point]
     i = _search[p, point.at]
@@ -83,58 +75,69 @@ fn cancelled[p, t]
     p.points = slice[p.points, 0, i + 1]
     p
 
+--- an approach at a time (one with no time constant is there at once)
 fn _approached[t0, v0, v1, constant, t]
+    if constant lte 0.0
+        return v1
     v1 + (v0 - v1) * exp[0.0 - (t - t0) / constant]
 
 fn _lerp[t0, v0, t1, v1, t]
     v0 + (v1 - v0) * ((t - t0) / (t1 - t0))
 
+--- an exponential ramp at a time (no such ramp leaves nothing or changes
+--- its sign: the page holds the value it was to leave until its end)
 fn _exponential[t0, v0, t1, v1, t]
+    if v0 * v1 lte 0.0
+        return v0
     v0 * (v1 / v0) ^ ((t - t0) / (t1 - t0))
 
---- the value before a change at place `i`: the change before it's, or the
---- parameter's own before any
-fn _value_before[p, i]
-    if i lt 1
-        return p.initial
-    p.points[i - 1].value
+fn _is_ramp[point]
+    point.how eq 'linear' or point.how eq 'exponential'
 
---- the parameter's value at a time (before 0 as at 0)
+--- the value a change at place `i` finds: the change before it's, or the
+--- parameter's own before any; an approach still on its way when the
+--- change comes has got only so far
+fn _value_before[p, i]
+    j = i
+    while j gt 0 and p.points[j - 1].how eq 'target'
+        j = j - 1
+    v = p.initial
+    if j gt 0
+        v = p.points[j - 1].value
+    while j lt i
+        q = p.points[j]
+        v = _approached[q.at, v, q.value, q.constant, p.points[j + 1].at]
+        j = j + 1
+    v
+
+--- the parameter's value at a time (before 0 as at 0). A ramp with no
+--- change before it leaves the parameter's own value at 0
 fn value_at[p, at_time]
     t = max[at_time, 0.0]
     i = _search[p, t]
-    if i lt 0
-        return p.initial
-    before = p.points[i]
     n = len[p.points]
-    has_after = i + 1 lt n
+    before = Point[0.0, 'set', p.initial, 0.0]
+    if i gte 0
+        before = p.points[i]
+    v0 = before.value
     if before.how eq 'target'
-        if not has_after or p.points[i + 1].how eq 'set'
-            j = _before[p, before.at]
-            v0 = p.initial
-            if j gte 0
-                v0 = p.points[j].value
-            return _approached[before.at, v0, before.value, before.constant, t]
-    if not has_after
-        return before.value
-    after = p.points[i + 1]
-    if after.how eq 'linear' or after.how eq 'exponential'
-        v0 = before.value
-        if before.how eq 'target'
-            j = _before[p, before.at]
-            v0 = p.initial
-            if j gte 0
-                v0 = p.points[j].value
+        v0 = _value_before[p, i]
+    if i + 1 lt n
+        after = p.points[i + 1]
         if after.how eq 'linear'
             return _lerp[before.at, v0, after.at, after.value, t]
-        return _exponential[before.at, v0, after.at, after.value, t]
+        if after.how eq 'exponential'
+            return _exponential[before.at, v0, after.at, after.value, t]
+    if before.how eq 'target'
+        return _approached[before.at, v0, before.value, before.constant, t]
     before.value
 
 --- the value set at a time
 fn set_at[p, value, t]
     _added[p, Point[0.0 + t, 'set', 0.0 + value, 0.0]]
 
---- a straight ramp from the change before to `value`, ending at `t`
+--- a straight ramp from the change before (from 0 where there is none)
+--- to `value`, ending at `t`
 fn linear_at[p, value, t]
     _added[p, Point[0.0 + t, 'linear', 0.0 + value, 0.0]]
 
@@ -228,31 +231,40 @@ fn rendered[p, rate, from, n]
     if count eq 0 or n eq 0
         return out
     t = from + (0.0 + range[n]) / rate
-    i = 0
+    --- (what comes before the first change is the parameter's own value
+    --- from 0; `v0` is the value the change at `i` finds)
+    before = Point[0.0, 'set', p.initial, 0.0]
+    v0 = p.initial
+    i = -1
     while i lt count
-        before = p.points[i]
         first = max[0, ceil[(before.at - _near[] - from) * rate]]
         last = n
+        after = before
         if i + 1 lt count
-            last = min[n, max[0, ceil[(p.points[i + 1].at - _near[] - from) * rate]]]
+            after = p.points[i + 1]
+            last = min[n, max[0, ceil[(after.at - _near[] - from) * rate]]]
+        start_value = before.value
+        if before.how eq 'target'
+            start_value = v0
         if first lt last
             span = slice[t, first, last]
-            v0 = p.initial
-            if i gt 0
-                v0 = p.points[i - 1].value
             values_here = 0.0 * span + before.value
-            if before.how eq 'target' and (i + 1 gte count or p.points[min[i + 1, count - 1]].how eq 'set')
-                values_here = before.value + (v0 - before.value) * exp[(before.at - span) / before.constant]
-            else if i + 1 lt count
-                after = p.points[i + 1]
-                start_value = before.value
-                if before.how eq 'target'
-                    start_value = v0
+            if i + 1 lt count and _is_ramp[after]
+                values_here = 0.0 * span + start_value
                 if after.how eq 'linear'
                     values_here = start_value + (after.value - start_value) * ((span - before.at) / (after.at - before.at))
-                if after.how eq 'exponential'
+                else if start_value * after.value gt 0.0
                     values_here = start_value * exp[ln[after.value / start_value] * ((span - before.at) / (after.at - before.at))]
-            out = concat[concat[slice[out, 0, first], values_here], slice[out, last, n]]
+            else if before.how eq 'target' and before.constant gt 0.0
+                values_here = before.value + (v0 - before.value) * exp[(before.at - span) / before.constant]
+            k = first
+            while k lt last
+                out[k] = values_here[k - first]
+                k = k + 1
+        v0 = before.value
+        if before.how eq 'target'
+            v0 = _approached[before.at, start_value, before.value, before.constant, after.at]
+        before = after
         i = i + 1
     out
 
@@ -364,6 +376,35 @@ test a_ramp_begun_where_another_ends_leaves_that_one_whole[]
     abs[value_at[p, 1.5] - 0.5] lt 0.000001
     q = exponential_to[exponential_to[param[100.0], 400.0, 1.0, 0.0], 100.0, 1.0, 1.0]
     abs[value_at[q, 0.5] - 200.0] lt 0.000001
+
+test a_ramp_with_nothing_before_it_leaves_the_first_value_at_the_start[]
+    p = linear_at[param[0.25], 1.0, 1.0]
+    value_at[p, 0.0] eq 0.25
+    value_at[p, 0.5] eq 0.625
+    rendered[p, 4.0, 0.0, 6] eq [0.25, 0.4375, 0.625, 0.8125, 1.0, 1.0]
+
+test an_exponential_ramp_from_nothing_or_across_it_waits_for_its_end[]
+    p = exponential_at[set_at[param[0.0], 0.0, 0.0], 1.0, 1.0]
+    value_at[p, 0.5] eq 0.0
+    rendered[p, 4.0, 0.0, 6] eq [0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+    q = exponential_at[set_at[param[0.0], -1.0, 0.0], 1.0, 1.0]
+    value_at[q, 0.5] eq -1.0
+    rendered[q, 4.0, 0.0, 6] eq [-1.0, -1.0, -1.0, -1.0, 1.0, 1.0]
+
+test an_approach_leaves_from_as_far_as_the_one_before_it_got[]
+    p = target_at[target_at[param[0.25], 1.25, 0.0, 0.1], 0.25, 0.1, 0.1]
+    abs[value_at[p, 0.05] - (1.25 - exp[-0.5])] lt 0.000000001
+    abs[value_at[p, 0.1] - (1.25 - exp[-1.0])] lt 0.000000001
+    abs[value_at[p, 0.2] - (0.25 + (1.0 - exp[-1.0]) * exp[-1.0])] lt 0.000000001
+    at_once = target_at[p, 0.5, 0.15, 0.0]
+    value_at[at_once, 0.15] eq 0.5
+    xs = rendered[at_once, 100.0, 0.0, 20]
+    worst = 0.0
+    i = 0
+    while i lt 20
+        worst = max[worst, abs[xs[i] - value_at[at_once, i / 100.0]]]
+        i = i + 1
+    worst lt 0.000000001
 
 test the_arithmetic_scales_bends_and_shapes_samples[]
     scale[[0.0, 0.5, 1.0], 100.0, 200.0] eq [100.0, 150.0, 200.0]
