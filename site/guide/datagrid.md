@@ -6,7 +6,8 @@ as one control, its header, rows and summary row painted together, with an
 edit bar over the cell being edited.
 
 Press a cell to focus it, drag or Shift-press to choose a rectangle, and
-Ctrl-press (Cmd on a Mac) to add or take away cells. The keys are a
+Ctrl-press (Cmd on a Mac) to add or take away cells. A finger drawn along
+the rows scrolls them; drawn from the focused cell it chooses. The keys are a
 spreadsheet's: the arrows, Home and End, Page Up and Page Down, Ctrl+Home and
 Ctrl+End, Shift with each to extend the choice, Ctrl+A for every cell, Tab
 to move on (and, from the last cell, out of the grid), Enter or Space to

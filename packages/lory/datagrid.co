@@ -2632,6 +2632,12 @@ struct Painting [boxes, top, bottom, lines]
 --- end a Tab has moved it on)
 struct Keyboard [held_by]
 
+--- A finger on the grid: its pointer's id ('' for none); where it was put
+--- down, and once it is drawn along where it was last, in the drawing's
+--- pixels; whether it has gone far enough to be drawn along; and whether
+--- it was put down on the focused cell, from where it chooses cells.
+struct Finger [id, x, y, going, choosing]
+
 fn _no_boxes[]
     slice[[Box['', '', '', 0.0, 0.0, 0.0, 0.0, '', 0, 0, false, Edges[false, false, false, false], false, 0.0, 0, false, false, '', false]], 0, 0]
 
@@ -2895,8 +2901,9 @@ fn editor_id[g]
 --- column ids, a tab between; `num` 1 with Shift, 2 with Ctrl or Command),
 --- `reach` (a drag over a cell), `release`, `edit` (a double press),
 --- `toggle` (a tree row's toggle: `words` its row), `sort` (a header:
---- `words` its column, `num` 1 with Shift), `scroll` (`num` the wheel's
---- turn in CSS pixels) and `key` (`words` the key, `num` its flags).
+--- `words` its column, `num` 1 with Shift), `scroll` (`num` how far in CSS
+--- pixels: a wheel's turn, or a finger's way along the rows) and `key`
+--- (`words` the key, `num` its flags).
 fn grid_view[g, wide, tall]
     k = grid_laid[g]
     remember['lory.datagrid.keyboard:`g.id`', Keyboard[gui.focused_id[]]]
@@ -3173,6 +3180,81 @@ fn _box_painted[c, d, b, pt]
         c = lory.outline[c, x + s, y + s, w - 2.0 * s, h - 2.0 * s, 2.0 * s, look.accent]
     lory.unclip[c, was]
 
+--- a press at a point of the drawing told: on a header, on a tree row's
+--- toggle or on a cell
+fn _press_told[d, pt, px, py, flags]
+    at = _box_under[pt, d, px, py]
+    if at lt 0
+        return d
+    b = pt.boxes[at]
+    if _box_part[b] eq 'head'
+        return gui.tell[d, 'sort', _box_column[b], flags]
+    if _box_part[b] ne 'cell'
+        return d
+    reach = d.x + (_box_x[b] + 8.0 + _box_depth[b] * 16.0 + 16.0) * d.s
+    if _box_toggle[b] and px lt reach
+        return gui.tell[d, 'toggle', _box_row[b], 0.0]
+    gui.tell[d, 'cell', '`_box_row[b]`\t`_box_column[b]`', flags]
+
+--- a drag at a point of the drawing told, where it is over a cell
+fn _reach_told[d, pt, px, py]
+    at = _box_under[pt, d, px, py]
+    if at gte 0
+        b = pt.boxes[at]
+        if _box_part[b] eq 'cell'
+            return gui.tell[d, 'reach', '`_box_row[b]`\t`_box_column[b]`', 0.0]
+    d
+
+--- whether a point of the drawing is on the focused cell
+fn _on_focus[d, pt, px, py]
+    at = _box_under[pt, d, px, py]
+    at gte 0 and _box_focus[pt.boxes[at]]
+
+--- whether a press there is one of the grid's: any of the first button's,
+--- and one of another button, as for a menu, on a cell neither focused nor
+--- chosen, which it focuses
+fn _presses[d, pt, e]
+    if e.button eq 0
+        return true
+    at = _box_under[pt, d, e.x, e.y]
+    if at lt 0
+        return false
+    b = pt.boxes[at]
+    _box_part[b] eq 'cell' and not _box_focus[b] and not _box_chosen[b]
+
+--- how far a finger goes, in CSS pixels, before it is drawn along the
+--- grid rather than pressing it
+fn _slack[]
+    8.0
+
+--- What a finger did told. Its press is told where it is lifted, as one
+--- drawn along the rows scrolls them, as it does a scrolled column, and
+--- presses nothing; drawn from the focused cell it chooses cells, as a
+--- mouse does from any.
+fn _finger_told[d, pt, e, inside]
+    key = 'lory.datagrid.finger:`d.id`'
+    f = recall[key, Finger['', 0.0, 0.0, false, false]]
+    if e.on eq 'down' and inside
+        remember[key, Finger[e.id, e.x, e.y, false, _on_focus[d, pt, e.x, e.y]]]
+        return d
+    if f.id ne e.id or not d.down
+        return d
+    if e.on eq 'up'
+        if not f.going
+            d = _press_told[d, pt, f.x, f.y, _flags[e]]
+        remember[key, Finger['', 0.0, 0.0, false, false]]
+        return d
+    if e.on ne 'move' or (not f.going and max[abs[e.x - f.x], abs[e.y - f.y]] lte _slack[] * d.s)
+        return d
+    if not f.choosing
+        d = gui.tell[d, 'scroll', '', (f.y - e.y) / d.s]
+    else
+        if not f.going
+            d = _press_told[d, pt, f.x, f.y, 0.0]
+        d = _reach_told[d, pt, e.x, e.y]
+    remember[key, Finger[e.id, e.x, e.y, true, f.choosing]]
+    d
+
 --- the painter of a grid's body: its boxes drawn, then what the reader
 --- did told
 fn _grid_painted[d]
@@ -3192,25 +3274,14 @@ fn _grid_painted[d]
     d.c = c
     for e in evs
         inside = _inside_at[e.x, e.y, d.x, d.y, d.w, d.h]
-        if e.on eq 'down' and inside
-            at = _box_under[pt, d, e.x, e.y]
-            if at gte 0
-                b = pt.boxes[at]
-                if _box_part[b] eq 'head'
-                    d = gui.tell[d, 'sort', _box_column[b], _flags[e]]
-                else if _box_part[b] eq 'cell'
-                    reach = d.x + (_box_x[b] + 8.0 + _box_depth[b] * 16.0 + 16.0) * s
-                    if _box_toggle[b] and e.x lt reach
-                        d = gui.tell[d, 'toggle', _box_row[b], 0.0]
-                    else
-                        d = gui.tell[d, 'cell', '`_box_row[b]`\t`_box_column[b]`', _flags[e]]
+        if e.device eq 'touch'
+            d = _finger_told[d, pt, e, inside]
+        else if e.on eq 'down' and inside
+            if _presses[d, pt, e]
+                d = _press_told[d, pt, e.x, e.y, _flags[e]]
         else if e.on eq 'move' and d.down
-            at = _box_under[pt, d, e.x, e.y]
-            if at gte 0
-                b = pt.boxes[at]
-                if _box_part[b] eq 'cell'
-                    d = gui.tell[d, 'reach', '`_box_row[b]`\t`_box_column[b]`', 0.0]
-        else if e.on eq 'up'
+            d = _reach_told[d, pt, e.x, e.y]
+        if e.on eq 'up'
             d = gui.tell[d, 'release', '', 0.0]
         else if e.on eq 'double' and inside
             at = _box_under[pt, d, e.x, e.y]
@@ -3298,6 +3369,10 @@ fn _grid_event[g, k, e, tall]
     if e.act eq 'reach'
         if g.dragging
             at = _spot_words[e.words]
+            --- (a drag from the focused cell chooses from it: its press had
+            --- opened the cell's edit)
+            if g.editing.row ne '' and (at.row ne g.editing.row or at.column ne g.editing.column)
+                g = _grid_refocused[edit_finished[g, k]]
             g.sel = reached[k, g.sel, at.row, at.column]
             g.selected = g.selected or selected_count[k, selection_bounds[k, g.sel]] gt 1
         return g
@@ -4033,6 +4108,55 @@ test a_press_on_a_header_or_a_toggle_makes_the_open_edit[]
         g = _grid_event[g, grid_laid[g], gui.Event['tree', pressed_on[0], pressed_on[1], 0.0], 240.0]
         g.editing.row eq ''
         cell_words[cell_value[g, grid_laid[g], 'r1', 'name']] eq 'zoe'
+
+--- a finger's or a mouse's event at a place
+fn _pointer[on, device, x, y, button = 0]
+    '{"type": "`on`", "device": "`device`", "id": 7, "x": `x`, "y": `y`, "button": `button`}'
+
+test a_drag_from_the_focused_cell_chooses_and_leaves_no_edit_open[]
+    gui.unfocus[]
+    b = gui.show[lory.begin[_screen['[]']], gui.column[[grid_view[grid['people', _sample[]], 450.0, 240.0]]]].boxes['people']
+    from = _at_cell[b, 1, 1]
+    far = _at_cell[b, 3, 1]
+    for device in ['mouse', 'touch']
+        g = _framed[grid['people', _sample[]], _input[[_pointer['down', device, from[0], from[1]], _pointer['up', device, from[0], from[1]]]]]
+        g.focus.row eq 'r1' and g.editing.row eq ''
+        g = _framed[g, _input[[_pointer['down', device, from[0], from[1]]]]]
+        g = _framed[g, _input[[_pointer['move', device, far[0], far[1]]]]]
+        g = _framed[g, _input[[_pointer['up', device, far[0], far[1]]]]]
+        g.editing.row eq '' and gui.focused_id[] eq 'people'
+        g = _framed[g, '[{"type": "key", "key": "c", "code": "KeyC", "ctrl": true}]']
+        g.copied eq 'n1\nn2\nn3'
+
+test a_finger_drawn_along_the_rows_scrolls_them_and_a_tap_presses[]
+    gui.unfocus[]
+    g = _many[40]
+    b = gui.show[lory.begin[_screen['[]']], gui.column[[grid_view[g, 450.0, 240.0]]]].boxes[g.id]
+    p = _at_cell[b, 5, 1]
+    g = _framed[g, _input[[_pointer['down', 'touch', p[0], p[1]]]]]
+    g = _framed[g, _input[[_pointer['move', 'touch', p[0], p[1] - 5.0]]]]
+    g.scroll eq 0.0
+    g = _framed[g, _input[[_pointer['move', 'touch', p[0], p[1] - 50.0], _pointer['move', 'touch', p[0], p[1] - 90.0]]]]
+    g = _framed[g, _input[[_pointer['up', 'touch', p[0], p[1] - 90.0]]]]
+    g.scroll eq 90.0
+    g.focus.row eq '' and len[g.sel] eq 0
+    --- (where it is lifted without having gone anywhere it presses: three
+    --- rows further down than before the scroll)
+    g = _framed[g, _input[[_pointer['down', 'touch', p[0], p[1]]]]]
+    g.focus.row eq ''
+    g = _framed[g, _input[[_pointer['up', 'touch', p[0] + 3.0, p[1] + 3.0]]]]
+    g.focus.row eq 'r8'
+
+test a_press_of_another_button_neither_edits_nor_sorts[]
+    gui.unfocus[]
+    g = grid['people', _sample[]]
+    b = gui.show[lory.begin[_screen['[]']], gui.column[[grid_view[g, 450.0, 240.0]]]].boxes['people']
+    p = _at_cell[b, 2, 1]
+    for i in range[2]
+        g = _framed[g, _input[[_pointer['down', 'mouse', p[0], p[1], button = 2], _pointer['up', 'mouse', p[0], p[1], button = 2]]]]
+        g.focus.row eq 'r2' and g.editing.row eq ''
+    g = _framed[g, _input[[_pointer['down', 'mouse', p[0], b[1] + 10.0, button = 2], _pointer['up', 'mouse', p[0], b[1] + 10.0, button = 2]]]]
+    len[g.table.state.sorting] eq 0
 
 test an_edit_made_in_the_edit_bar_leaves_the_focused_cell_in_sight[]
     gui.unfocus[]
