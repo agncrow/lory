@@ -117,7 +117,8 @@ fn _type_name[v]
 --- ---- the formula's words ----
 
 --- a word of the formula: `form` is 'num', 'str', 'name', 'punct', 'end'
---- (the function's closing brace) or 'bad' (what cannot be read)
+--- (the function's closing brace) or 'bad' (what cannot be read, with the
+--- error to say so where it has one of its own)
 struct Tok [form, words, number]
 
 fn _digit[ch]
@@ -155,6 +156,58 @@ fn _hex_digit[ch]
     if low in ['a', 'b', 'c', 'd', 'e', 'f']
         return code[low] - 87
     99
+
+--- the number `count` hexadecimal digits from `i` on make, or -1 where
+--- they are not all there
+fn _hex_read[chars, i, count]
+    if count lt 1 or i + count gt len[chars]
+        return -1
+    n = 0
+    k = i
+    while k lt i + count
+        d = _hex_digit[chars[k]]
+        if d gt 15 or n gt 1114111
+            return -1
+        n = n * 16 + d
+        k = k + 1
+    n
+
+--- a character written by its number in quoted words: the character,
+--- where what is written of it ends, and what is wrong with it ('' for
+--- nothing)
+struct Escaped [words, at, error]
+
+--- the character an escape gives, read from just past its `\x` or `\u`:
+--- `\x41`, `\u0041`, `\u{1F600}`, or the two halves of one past the
+--- first 65536 (a half alone is no character: the mark a page draws for it)
+fn _escaped[chars, i, mark]
+    if mark eq 'x'
+        n = _hex_read[chars, i, 2]
+        if n lt 0
+            return Escaped['', i, 'Invalid hexadecimal escape sequence']
+        return Escaped[char[n], i + 2, '']
+    bad = Escaped['', i, 'Invalid Unicode escape sequence']
+    past = i + 4
+    n = -1
+    if i lt len[chars] and chars[i] eq '{'
+        past = i + 1
+        while past lt len[chars] and chars[past] ne '}'
+            past = past + 1
+        n = _hex_read[chars, i + 1, past - i - 1]
+        past = past + 1
+        if past gt len[chars] or n gt 1114111
+            return bad
+    else
+        n = _hex_read[chars, i, 4]
+    if n lt 0
+        return bad
+    if n gte 55296 and n lte 56319 and past + 1 lt len[chars] and chars[past] eq '\\' and chars[past + 1] eq 'u'
+        low = _hex_read[chars, past + 2, 4]
+        if low gte 56320 and low lte 57343
+            return Escaped[char[65536 + (n - 55296) * 1024 + low - 56320], past + 6, '']
+    if n gte 55296 and n lte 57343
+        n = 65533
+    Escaped[char[n], past, '']
 
 --- the formula's words, ending with the closing brace of the function
 --- it is read as
@@ -244,15 +297,12 @@ fn tokens[text]
                         got = '`got`\r'
                     else if esc eq '0'
                         got = '`got``char[0]`'
-                    else if esc eq 'x' and i + 1 lt k
-                        got = '`got``char[_hex_digit[chars[i]] * 16 + _hex_digit[chars[i + 1]]]`'
-                        i = i + 2
-                    else if esc eq 'u' and i + 3 lt k
-                        n = 0
-                        for d in slice[chars, i, i + 4]
-                            n = n * 16 + _hex_digit[d]
-                        got = '`got``char[n]`'
-                        i = i + 4
+                    else if esc eq 'x' or esc eq 'u'
+                        one = _escaped[chars, i, esc]
+                        if one.error ne ''
+                            return push[out, Tok['bad', one.error, 0.0]]
+                        got = '`got``one.words`'
+                        i = one.at
                     else
                         got = '`got``esc`'
                 else
@@ -294,6 +344,8 @@ fn _keyword[words]
 
 --- the error for meeting this word where it does not fit
 fn _unexpected[t]
+    if t.form eq 'bad' and t.words ne ''
+        return t.words
     if t.form eq 'bad'
         return 'Invalid or unexpected token'
     if t.form eq 'num'
@@ -537,17 +589,19 @@ fn rows[]
     20
 
 --- the cell names in the formula written as calls to `get` (a capital
---- and one or two digits, standing alone)
+--- and one or two digits, standing alone; one inside quoted words is the
+--- words' own)
 fn with_calls[text]
     chars = split[text, '']
     k = len[chars]
     out = ''
+    quote = ''
     i = 0
     while i lt k
         ch = chars[i]
         c = code[ch]
         matched = 0
-        if c gte 65 and c lte 90 and (i eq 0 or not _wordy[chars[i - 1]])
+        if quote eq '' and c gte 65 and c lte 90 and (i eq 0 or not _wordy[chars[i - 1]])
             for size in [2, 1]
                 if matched eq 0 and i + size lt k + 1
                     digits = true
@@ -562,7 +616,14 @@ fn with_calls[text]
             row = join[slice[chars, i + 1, i + 1 + matched], '']
             out = '`out`get(`c - 65`,`row`)'
             i = i + 1 + matched
+        else if quote ne '' and ch eq '\\' and i + 1 lt k
+            out = '`out``ch``chars[i + 1]`'
+            i = i + 2
         else
+            if quote eq '' and (ch eq '\'' or ch eq '"')
+                quote = ch
+            else if ch eq quote
+                quote = ''
             out = '`out``ch`'
             i = i + 1
     out
@@ -1214,6 +1275,8 @@ test what_goes_wrong_is_written_as_an_error[]
     cell_shown[cells, '=Math.foo(1)'] eq '#ERROR TypeError: Math.foo is not a function'
     looped = _with[cells, 3, 3, '=D3']
     cell_shown[looped, '=D3'] eq '#ERROR RangeError: Maximum call stack size exceeded'
+    cell_shown[cells, '="\\xzz"'] eq '#ERROR SyntaxError: Invalid hexadecimal escape sequence'
+    cell_shown[cells, '="\\u12"'] eq '#ERROR SyntaxError: Invalid Unicode escape sequence'
 
 test a_cell_that_reaches_itself_is_the_error_alone_however_it_does[]
     ring = '#ERROR RangeError: Maximum call stack size exceeded'
@@ -1246,6 +1309,15 @@ test a_cell_is_worked_out_once_however_many_read_it[]
     all_shown[4][19] eq '6.338253001141147e+29'
     cell_shown[cells, '=E19/E18'] eq '2'
 
+test quoted_words_are_the_readers_own[]
+    cells = _with[_sheet[], 0, 0, '7']
+    cell_shown[cells, '=A0 > 5 ? "Q1" : "Q2"'] eq 'Q1'
+    cell_shown[cells, '="\\"A0" + A0'] eq '"A07'
+    cell_shown[cells, '="\\x41\\u0042\\u{43}"'] eq 'ABC'
+    cell_shown[cells, '="\\ud83d\\ude00"'] eq '`char[128512]`'
+    cell_shown[cells, '="\\ud83d"'] eq '`char[65533]`'
+
 test cell_names_become_calls_as_the_example_writes_them[]
     with_calls['A1+B12*C123+AB1+a1'] eq 'get(0,1)+get(1,12)*C123+AB1+a1'
     with_calls['E3*E3'] eq 'get(4,3)*get(4,3)'
+    with_calls['A1+"A1"+\'B2\'+B2'] eq 'get(0,1)+"A1"+\'B2\'+get(1,2)'
