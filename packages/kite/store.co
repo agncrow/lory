@@ -1317,6 +1317,9 @@ fn _moved[k, ex, ey]
     d = k.drag
     if d.what eq 'separator'
         i = pane_index[k, d.pane]
+        --- (its pane taken off while it was dragged)
+        if i lt 1
+            return k
         dy = ey - d.y0
         above = k.panes[i - 1]
         below = k.panes[i]
@@ -1408,12 +1411,12 @@ fn _touch[k, ev, ex, ey]
         if pressed ne '' and len[k.touches] eq 0
             return _press_button[k, pressed]
         k.touches = push[_without[k.touches, ev.id], Touch[ev.id, ex, ey]]
-        if len[k.touches] eq 2
-            a = k.touches[0]
-            b = k.touches[1]
-            k.drag = Drag['pinch', (a.x + b.x) / 2.0, (a.y + b.y) / 2.0, k.right_bars, '', _apart[a, b], 0.0, _empty_range[], 1.0]
+        --- (a third finger, or a hand laid down, leaves the pinch to its two)
+        if len[k.touches] gt 2
             return k
-        if _inside_plot[k, ex, ey]
+        if len[k.touches] eq 2
+            return _pinched[k]
+        if _inside_plot[k, ex, ey] and separator_at[k, ex, ey] eq ''
             if k.cross.pane ne '' and abs[k.cross.x - ex] lt 10.0 and abs[k.cross.y - ey] lt 10.0
                 k.drag = Drag['crosshair', ex, ey, k.right_bars, pane_at[k, ey], 0.0, 0.0, _empty_range[], 1.0]
             else
@@ -1455,7 +1458,18 @@ fn _touch[k, ev, ex, ey]
             if k.drag.what eq 'scroll'
                 k = _let_go[k]
             k.drag = _no_drag[]
+        --- (one of three lifted: the two left pinch from where they are)
+        if k.drag.what eq 'pinch' and len[k.touches] gte 2
+            return _pinched[k]
         return k
+    k
+
+--- a pinch begun by the first two fingers on the chart, about the middle
+--- between them
+fn _pinched[k]
+    a = k.touches[0]
+    b = k.touches[1]
+    k.drag = Drag['pinch', (a.x + b.x) / 2.0, (a.y + b.y) / 2.0, k.right_bars, '', _apart[a, b], 0.0, _empty_range[], 1.0]
     k
 
 fn _without[ts, id]
@@ -1473,7 +1487,7 @@ fn _apart[a, b]
 --- the bar under the crosshair, -1 where there is none (past the
 --- bars, the nearest end)
 fn cross_index[k]
-    if k.cross.pane eq ''
+    if k.cross.pane eq '' or count[k] eq 0
         return count[k] - 1
     i = index_of[k, k.cross.x]
     max[0, min[count[k] - 1, i]]
@@ -1798,3 +1812,54 @@ test months_and_years_past_the_ends_are_counted[]
         k = set_bars[k, indicators.bars[t, [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0]], false, false]
         for i in [-14, -1, 0, 1, 2, 3, 27]
             index_at_time[k, time_of[k, i]] eq i
+
+--- a separator let go of its pane, a chart of no bars
+test a_drag_and_a_crosshair_over_nothing[]
+    k = _sized[add_pane[_laid[], 'vol', 100.0], 860.0, 400.0]
+    k.s = 1.0
+    y = k.panes[1].top
+    k = take[k, _pointer['down', 300.0, y]]
+    k.drag.what eq 'separator'
+    k = remove_pane[k, 'vol']
+    k = take[k, _pointer['move', 300.0, y - 40.0]]
+    len[k.panes] eq 1
+    empty = _sized[new['k'], 860.0, 400.0]
+    empty.cross = Cross[100.0, 100.0, 'candle_pane']
+    cross_index[empty] eq -1
+
+fn _finger[on, id, x, y]
+    lory.Ev[on, x, y, 0, 0.0, 0.0, '', '', '', false, false, false, false, 'touch', id]
+
+--- a finger drags the line between two panes, as the pointer does
+test a_finger_moves_a_separator[]
+    k = _sized[add_pane[_laid[], 'vol', 100.0], 860.0, 400.0]
+    y = k.panes[1].top
+    k = take[k, _finger['down', 'a', 300.0, y]]
+    k = take[k, _finger['move', 'a', 300.0, y - 40.0]]
+    k.panes[1].h eq 140.0
+    k = take[k, _finger['up', 'a', 300.0, y - 40.0]]
+    k.drag.what eq ''
+    --- (and across the bars, the view: four bars back)
+    right = k.right_bars
+    k = take[k, _finger['down', 'b', 300.0, 60.0]]
+    k = take[k, _finger['move', 'b', 340.0, 60.0]]
+    abs[k.right_bars - (right - 4.0)] lt 0.000001
+
+--- a third finger laid down while two pinch leaves the view as it is
+test a_third_finger_does_not_move_a_pinch[]
+    k = _laid[]
+    k = take[k, _finger['down', 'a', 300.0, 100.0]]
+    k = take[k, _finger['down', 'b', 400.0, 100.0]]
+    k = take[k, _finger['move', 'b', 420.0, 100.0]]
+    space = k.space
+    space gt 10.0
+    right = k.right_bars
+    k = take[k, _finger['down', 'c', 700.0, 200.0]]
+    k = take[k, _finger['move', 'a', 300.0, 101.0]]
+    k.drag.what eq 'pinch'
+    abs[k.right_bars - right] lt 0.5
+    abs[k.space - space] lt 0.5
+    --- (and one of the two lifted, the others go on from where they are)
+    k = take[k, _finger['up', 'a', 300.0, 101.0]]
+    k = take[k, _finger['move', 'c', 701.0, 200.0]]
+    abs[k.space - space] lt 0.5
