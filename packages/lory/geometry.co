@@ -1466,14 +1466,22 @@ fn _cut_ears[ears, xy, start_ear, pass]
     stop = ear
     nodes = ears.nodes
     triangles = ears.triangles
+    near = _near[xy, nodes, ear]
+    cut = 0
     while nodes[ear * 4] ne nodes[ear * 4 + 1]
         behind = nodes[ear * 4]
         ahead = nodes[ear * 4 + 1]
-        if _is_ear[xy, nodes, ear]
+        if _is_ear[xy, nodes, near, ear]
             triangles = _indices_onto[triangles, nodes[behind * 4 + 2], nodes[ear * 4 + 2], nodes[ahead * 4 + 2]]
             nodes = _removed[nodes, ear]
             ear = nodes[ahead * 4 + 1]
             stop = ear
+            --- (half of them cut: the rest are parted anew, into fewer and
+            --- wider cells, as the ears left are wider)
+            cut = cut + 1
+            if near.side gt 0 and 2 * cut gt len[near.held]
+                near = _near[xy, nodes, ear]
+                cut = 0
         else
             ear = ahead
             if ear eq stop
@@ -1491,9 +1499,70 @@ fn _cut_ears[ears, xy, start_ear, pass]
     ears.triangles = triangles
     ears
 
+--- the nodes of a ring by where they stand, so that an ear is held only
+--- against those near it and not against the whole ring: the box they
+--- stand in parted into `side` by `side` cells (none, for a ring too short
+--- to gain by it), `across` and `up` of them to one of its units from its
+--- corner at `left` and `low`; a cell's nodes one after another in `held`,
+--- from its own number in `begins` to the next cell's
+struct Near [left, low, across, up, side, begins, held]
+
+fn _near[xy, nodes, begin]
+    held = slice[[0], 0, 0]
+    left = _x_of[xy, nodes, begin]
+    low = _y_of[xy, nodes, begin]
+    right = left
+    high = low
+    p = begin
+    while true
+        held = push[held, p]
+        px = _x_of[xy, nodes, p]
+        py = _y_of[xy, nodes, p]
+        left = min[left, px]
+        right = max[right, px]
+        low = min[low, py]
+        high = max[high, py]
+        p = nodes[p * 4 + 1]
+        if p eq begin
+            break
+    count = len[held]
+    if count lte 80
+        return Near[0.0, 0.0, 0.0, 0.0, 0, slice[[0], 0, 0], slice[[0], 0, 0]]
+    side = floor[sqrt[0.0 + count]]
+    near = Near[0.0 + left, 0.0 + low, (0.0 + side) / (right - left), (0.0 + side) / (high - low), side, slice[[0], 0, 0], held]
+    cells = slice[[0], 0, 0]
+    begins = slice[[0], 0, 0]
+    for k in range[side * side + 1]
+        begins = push[begins, 0]
+    for q in held
+        cell = _cell_of[near.up, near.low, side, _y_of[xy, nodes, q]] * side + _cell_of[near.across, near.left, side, _x_of[xy, nodes, q]]
+        cells = push[cells, cell]
+        begins[cell + 1] = begins[cell + 1] + 1
+    for k in range[side * side]
+        begins[k + 1] = begins[k + 1] + begins[k]
+    upto = begins
+    placed = held
+    for k in range[count]
+        placed[upto[cells[k]]] = held[k]
+        upto[cells[k]] = upto[cells[k]] + 1
+    near.begins = begins
+    near.held = placed
+    near
+
+--- which of `side` cells, `per` of them to a unit from `begin`, a number
+--- stands in (the first for what is no number, and where they are all the
+--- same)
+fn _cell_of[per, begin, side, x]
+    k = (x - begin) * per
+    if k gte 0.0 + side
+        return side - 1
+    if k gt 0.0
+        return floor[k]
+    0
+
 --- whether the node is an ear: a corner turning the ring's way with no
 --- other corner inside it
-fn _is_ear[xy, nodes, ear]
+fn _is_ear[xy, nodes, near, ear]
     a = nodes[ear * 4]
     c = nodes[ear * 4 + 1]
     if _turn[xy, nodes, a, ear, c] gte 0.0
@@ -1508,6 +1577,26 @@ fn _is_ear[xy, nodes, ear]
     y0 = min[ay, min[by, cy]]
     x1 = max[ax, max[bx, cx]]
     y1 = max[ay, max[by, cy]]
+    if near.side gt 0
+        i0 = _cell_of[near.across, near.left, near.side, x0]
+        i1 = _cell_of[near.across, near.left, near.side, x1]
+        j = _cell_of[near.up, near.low, near.side, y0]
+        j1 = _cell_of[near.up, near.low, near.side, y1]
+        while j lte j1
+            --- (a row's cells stand one after another)
+            k = near.begins[j * near.side + i0]
+            upto = near.begins[j * near.side + i1 + 1]
+            while k lt upto
+                p = near.held[k]
+                px = _x_of[xy, nodes, p]
+                py = _y_of[xy, nodes, p]
+                if px gte x0 and px lte x1 and py gte y0 and py lte y1 and p ne a and p ne ear and p ne c
+                    --- (a node cut off is no longer the one before its next)
+                    if _inside_but_first[ax, ay, bx, by, cx, cy, px, py] and nodes[nodes[p * 4 + 1] * 4] eq p and _turn[xy, nodes, nodes[p * 4], p, nodes[p * 4 + 1]] gte 0.0
+                        return false
+                k = k + 1
+            j = j + 1
+        return true
     p = nodes[c * 4 + 1]
     while p ne a
         px = _x_of[xy, nodes, p]
@@ -3064,6 +3153,61 @@ test a_hole_with_no_points_takes_nothing_from_its_shape[]
     --- (nor from the holes beside it)
     both = holed[none, path_through[[1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0, 1.0]]]
     triangle_count[shape[both]] eq 8
+
+--- a wavy ring of so many corners, as a coast's outline is
+fn _coast[corners]
+    xy = []
+    for i in range[corners]
+        a = 2.0 * pi * i / corners
+        far = 3.0 + 0.8 * sin[9.0 * a] + 0.2 * sin[53.0 * a]
+        xy = push[push[xy, far * cos[a]], far * sin[a]]
+    outline[path_through[xy]]
+
+--- a ring through so many places in no order, which crosses itself
+fn _tangled[corners]
+    xy = []
+    r = 7919
+    for i in range[2 * corners]
+        r = (r * 16807) % 2147483647
+        xy = push[xy, 0.0 + r % 1000]
+    outline[path_through[xy]]
+
+--- a square with a row of three-cornered holes on each of its lines
+fn _pierced[rows]
+    wide = 2.0 * rows
+    o = outline[path_through[[-1.0, -1.0, wide, -1.0, wide, wide, -1.0, wide]]]
+    for i in range[rows]
+        for j in range[rows]
+            x = 2.0 * i
+            y = 2.0 * j
+            o = holed[o, path_through[[x, y, x + 0.5, y + 0.1, x + 0.2, y + 0.6]]]
+    o
+
+--- triangles as one number, which another triangle or another order changes
+fn _told_apart[g]
+    out = 7
+    for i in g.indices
+        out = (out * 31 + i) % 1000003
+    out
+
+--- (the numbers are those of a clipper that holds each ear against every
+--- corner left, which this one's are to be: a ring, one that crosses
+--- itself, one with holes)
+test a_long_outline_is_cut_as_a_walk_round_the_whole_of_it_cuts_it[]
+    _told_apart[shape[_coast[90]]] eq 514077
+    _told_apart[shape[_coast[700]]] eq 348310
+    _told_apart[shape[_tangled[90]]] eq 73920
+    _told_apart[shape[_tangled[160]]] eq 637157
+    _told_apart[shape[_pierced[4]]] eq 986699
+    _told_apart[shape[_pierced[7]]] eq 328745
+
+test a_long_outline_is_cut_in_time_that_grows_with_its_corners[]
+    --- (a few seconds of work, where each ear held against every corner
+    --- left takes minutes)
+    o = _coast[12000]
+    begun = now[]
+    triangle_count[shape[o]] eq 11998
+    float[now[]] - float[begun] lt 60.0
 
 test an_extrusion_is_its_two_faces_then_its_sides_each_facing_out[]
     square = outline[path_through[[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]]]
