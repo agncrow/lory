@@ -1545,6 +1545,31 @@ fn _time_key[p, t, times, key]
     t.seen.scrolled = scrolled
     t
 
+--- the time chosen moved a step of the picker's minutes back (`up`) or on,
+--- to the day's first time or its last step at most, stepping past the
+--- times that may not be chosen; where none that way may be, the time as
+--- it was
+fn _time_stepped[p, chosen, up]
+    d = _time_day[p, chosen]
+    step = p.interval * 60
+    last = 24 * 3600 - step
+    at = 0
+    if len[chosen] gt 0
+        at = _clock[p, chosen[0]]
+    else if up
+        at = step
+    while (up and at gt 0) or (not up and at lt last)
+        if up
+            at = max[0, at - step]
+        else
+            at = min[last, at + step]
+        there = calendar.at_clock[d, at, p.zone]
+        --- (on a day the clocks turn, a time they skip is a later one)
+        onward = len[chosen] eq 0 or (up and there lt chosen[0]) or (not up and there gt chosen[0])
+        if onward and not time_off[p, there]
+            return [there]
+    chosen
+
 --- a key typed into the field while the calendar is open: up and down a
 --- week (a time in a time's picker, by its minutes), Page Up and Page Down a month (with Shift a year); Tab
 --- closes it
@@ -1558,16 +1583,7 @@ fn _field_key[p, t, k]
     u = _unit[p]
     if u eq 'time'
         if key eq 'ArrowUp' or key eq 'ArrowDown'
-            d = _time_day[p, t.chosen]
-            now_s = 0
-            if len[t.chosen] gt 0
-                now_s = _clock[p, t.chosen[0]]
-            step = p.interval * 60
-            if key eq 'ArrowUp'
-                now_s = max[0, now_s - step]
-            else
-                now_s = min[24 * 3600 - step, now_s + step]
-            t.chosen = [calendar.at_clock[d, now_s, p.zone]]
+            t.chosen = _time_stepped[p, t.chosen, key eq 'ArrowUp']
             t.seen.time_at = -1
             gui.focus[p.id, written[p, t.chosen]]
         return t
@@ -1900,6 +1916,33 @@ test a_time_is_typed_into_its_field_and_stepped_by_the_arrows[]
     up = _shown[p, chosen, _screen[_typed_keys[['ArrowUp'], false]]]
     chosen = answered[p, chosen, up]
     written[p, chosen] eq '2:00 PM'
+
+--- the time chosen once a key is typed into the field of a time's picker
+fn _keyed[p, chosen, key]
+    _field_key[p, Turn[chosen, _fresh_seen[], false, false, false], key].chosen
+
+test the_arrows_in_a_times_field_step_only_onto_times_that_may_be_chosen[]
+    d = calendar.day[2024, 3, 5]
+    p = times_bounded[time_picker['hours'], 9 * 3600, 17 * 3600]
+    _keyed[p, [d + 16 * 3600 + 1800], 'ArrowDown'] eq [d + 17 * 3600]
+    --- (nothing after five may be chosen, nor before nine)
+    _keyed[p, [d + 17 * 3600], 'ArrowDown'] eq [d + 17 * 3600]
+    _keyed[p, [d + 9 * 3600], 'ArrowUp'] eq [d + 9 * 3600]
+    --- (noon left out is stepped past, and nothing chosen steps to nine)
+    lunch = times_excluding[p, [12 * 3600]]
+    _keyed[lunch, [d + 11 * 3600 + 1800], 'ArrowDown'] eq [d + 12 * 3600 + 1800]
+    _clock[p, _keyed[p, calendar.no_days[], 'ArrowDown'][0]] eq 9 * 3600
+    --- (the day's ends: up to its first time, down no further than its
+    --- last step, and never back)
+    q = time_picker['ends']
+    _keyed[q, [d + 600], 'ArrowUp'] eq [d]
+    _keyed[q, [d + 23 * 3600], 'ArrowDown'] eq [d + 23 * 3600 + 1800]
+    _keyed[q, [d + 23 * 3600 + 2700], 'ArrowDown'] eq [d + 23 * 3600 + 2700]
+    --- (New York's 2:00 and 2:30 are not on its clock on March 10)
+    ny = zoned[time_picker['turned'], 'America/New_York']
+    three = calendar.day[2024, 3, 10] + 7 * 3600
+    _keyed[ny, [three], 'ArrowUp'] eq [three - 1800]
+    _keyed[ny, [three - 1800], 'ArrowDown'] eq [three]
 
 --- half past two typed into a time's field in a zone, nothing chosen
 fn _half_past_two[zone]
