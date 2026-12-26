@@ -34,13 +34,37 @@ struct Line [x, first, lo, hi, last]
 --- colours
 struct Plot [id, x, y, w, h, x0, x1, y0, y1, time, ink, muted, grid_ink, up, down, s]
 
---- what a chart holds between frames: the x range shown (none yet: 0 to
---- 0), and a drag under way
+--- what a chart holds between frames: the x range the reader panned or
+--- zoomed to (0 to 0 until then: the one the program gives), a drag under
+--- way, and how far apart two fingers were as a pinch began (0: none)
 struct Held [x0, x1, dragging, from_x, from_x0, from_x1, pinch]
 
 --- ---- pyramids ----
 
---- a line's pyramid: the points, then each level half the last
+--- the lesser and the greater of two values, one that is none (NaN) set
+--- aside: a missing value hides no other
+fn _lesser[a, b]
+    if a ne a
+        return b
+    if b ne b
+        return a
+    min[a, b]
+
+fn _greater[a, b]
+    if a ne a
+        return b
+    if b ne b
+        return a
+    max[a, b]
+
+--- a value, or the other where it is none
+fn _or[a, b]
+    if a ne a
+        return b
+    a
+
+--- a line's pyramid: the points, then each level half the last (a value
+--- that is none, NaN, is a gap in the line)
 fn lines[xs, ys]
     n = min[len[xs], len[ys]]
     first = Line[slice[xs, 0, n], slice[ys, 0, n], slice[ys, 0, n], slice[ys, 0, n], slice[ys, 0, n]]
@@ -57,18 +81,20 @@ fn lines[xs, ys]
         while i lt m
             j = min[i + 1, m - 1]
             x = push[x, now_level.x[i]]
-            fy = push[fy, now_level.first[i]]
-            lo = push[lo, min[now_level.lo[i], now_level.lo[j]]]
-            hi = push[hi, max[now_level.hi[i], now_level.hi[j]]]
-            ly = push[ly, now_level.last[j]]
+            fy = push[fy, _or[now_level.first[i], now_level.first[j]]]
+            lo = push[lo, _lesser[now_level.lo[i], now_level.lo[j]]]
+            hi = push[hi, _greater[now_level.hi[i], now_level.hi[j]]]
+            ly = push[ly, _or[now_level.last[j], now_level.last[i]]]
             i = i + 2
         now_level = Line[x, fy, lo, hi, ly]
         levels = push[levels, now_level]
     levels
 
---- bars' pyramid: the bars, then each level half the last
+--- bars' pyramid: the bars, then each level half the last (a bar with no
+--- price or no volume, NaN, hides none beside it)
 fn bars[ts, o, h, l, c, v]
-    first = Bars[ts, o, h, l, c, v]
+    n = min[min[min[len[ts], len[o]], min[len[h], len[l]]], min[len[c], len[v]]]
+    first = Bars[slice[ts, 0, n], slice[o, 0, n], slice[h, 0, n], slice[l, 0, n], slice[c, 0, n], slice[v, 0, n]]
     levels = [first]
     at = first
     while len[at.t] gt 2
@@ -83,13 +109,13 @@ fn bars[ts, o, h, l, c, v]
         while i lt m
             j = min[i + 1, m - 1]
             t2 = push[t2, at.t[i]]
-            o2 = push[o2, at.o[i]]
-            h2 = push[h2, max[at.h[i], at.h[j]]]
-            l2 = push[l2, min[at.l[i], at.l[j]]]
-            c2 = push[c2, at.c[j]]
-            vol = at.v[i]
+            o2 = push[o2, _or[at.o[i], at.o[j]]]
+            h2 = push[h2, _greater[at.h[i], at.h[j]]]
+            l2 = push[l2, _lesser[at.l[i], at.l[j]]]
+            c2 = push[c2, _or[at.c[j], at.c[i]]]
+            vol = _or[at.v[i], 0.0]
             if j ne i
-                vol = vol + at.v[j]
+                vol = vol + _or[at.v[j], 0.0]
             v2 = push[v2, vol]
             i = i + 2
         at = Bars[t2, o2, h2, l2, c2, v2]
@@ -127,55 +153,103 @@ fn _inside[k, x, y]
     x gte k.x and y gte k.y and x lt k.x + k.w and y lt k.y + k.h
 
 --- the chart drawn in the box (drawing pixels), its x range from x0 to
---- x1 until the reader pans or zooms it; a double press shows it all again
+--- x1 until the reader pans or zooms it (so a chart whose data grows, or is
+--- another's, shows it): a drag pans, the wheel or two fingers zoom about
+--- where they are; a double press shows it all again, as the key 0 does
+--- unless the pointer is over something else
 fn chart[c, id, x, y, w, h, x0, x1]
     name = 'lory.plot.`id`'
     held = recall[name, _fresh[]]
-    if held.x1 lte held.x0
-        held.x0 = x0
-        held.x1 = x1
-    k = Plot[id, x, y, w, h, held.x0, held.x1, 0.0, 1.0, false, lory.hex['#e8edf2'], lory.hex['#8a9bad'], lory.hex['#222b35'], lory.hex['#26a69a'], lory.hex['#ef5350'], lory.px[c]]
-    span = held.x1 - held.x0
+    whole = _whole_of[x0, x1]
+    now_x = whole
+    if held.x1 gt held.x0
+        now_x = [held.x0, held.x1]
+    k = Plot[id, x, y, w, h, now_x[0], now_x[1], 0.0, 1.0, false, lory.hex['#e8edf2'], lory.hex['#8a9bad'], lory.hex['#222b35'], lory.hex['#26a69a'], lory.hex['#ef5350'], lory.px[c]]
+    elsewhere = lory.pointing[c] and not _inside[k, lory.pointer_x[c], lory.pointer_y[c]]
+    --- (two fingers on it: the range as they part and close, what was
+    --- between them as they came down kept between them)
+    fingers = _fingers[c, k]
+    pinching = len[fingers.xs] gte 2
+    if pinching
+        across = fingers.xs[1] - fingers.xs[0]
+        down = fingers.ys[1] - fingers.ys[0]
+        apart = max[1.0, sqrt[across * across + down * down]]
+        middle = (fingers.xs[0] + fingers.xs[1]) / 2.0
+        if held.pinch lte 0.0
+            held.pinch = apart
+            held.from_x = middle
+            held.from_x0 = now_x[0]
+            held.from_x1 = now_x[1]
+        else
+            was = held.from_x1 - held.from_x0
+            at = held.from_x0 + (held.from_x - x) / w * was
+            span = was * held.pinch / apart
+            now_x[0] = at - (middle - x) / w * span
+            now_x[1] = now_x[0] + span
+        held.dragging = false
+    else
+        held.pinch = 0.0
     for ev in lory.events[c]
+        span = now_x[1] - now_x[0]
         if ev.on eq 'wheel' and _inside[k, ev.x, ev.y]
             --- (the wheel zooms about the pointer; sideways it pans)
-            at = held.x0 + (ev.x - x) / w * span
+            at = now_x[0] + (ev.x - x) / w * span
             f = exp[ev.dy / 400.0]
-            held.x0 = at - (at - held.x0) * f
-            held.x1 = at + (held.x1 - at) * f
-            held.x0 = held.x0 + ev.dx / w * span
-            held.x1 = held.x1 + ev.dx / w * span
-            span = held.x1 - held.x0
-        if ev.on eq 'down' and _inside[k, ev.x, ev.y]
+            now_x[0] = at - (at - now_x[0]) * f + ev.dx / w * span
+            now_x[1] = at + (now_x[1] - at) * f + ev.dx / w * span
+        if ev.on eq 'down' and _inside[k, ev.x, ev.y] and not pinching
             held.dragging = true
             held.from_x = ev.x
-            held.from_x0 = held.x0
-            held.from_x1 = held.x1
+            held.from_x0 = now_x[0]
+            held.from_x1 = now_x[1]
         if ev.on eq 'move' and held.dragging
             dx = (ev.x - held.from_x) / w * (held.from_x1 - held.from_x0)
-            held.x0 = held.from_x0 - dx
-            held.x1 = held.from_x1 - dx
+            now_x[0] = held.from_x0 - dx
+            now_x[1] = held.from_x1 - dx
         if ev.on eq 'up' or ev.on eq 'leave'
             held.dragging = false
-        if ev.on eq 'key' and ev.key eq '0'
-            held.x0 = x0
-            held.x1 = x1
+        if (ev.on eq 'double' and _inside[k, ev.x, ev.y]) or (ev.on eq 'key' and ev.key eq '0' and not elsewhere)
+            now_x = whole
     --- (never so far in that the range is nothing, nor out past ten times
     --- the data)
-    whole = x1 - x0
-    if whole gt 0.0
-        span = held.x1 - held.x0
-        if span lt whole / 1000000.0
-            mid = (held.x0 + held.x1) / 2.0
-            held.x0 = mid - whole / 2000000.0
-            held.x1 = mid + whole / 2000000.0
-        if span gt whole * 10.0
-            held.x0 = x0
-            held.x1 = x1
+    extent = whole[1] - whole[0]
+    if now_x[1] - now_x[0] lt extent / 1000000.0
+        mid = (now_x[0] + now_x[1]) / 2.0
+        now_x[0] = mid - extent / 2000000.0
+        now_x[1] = mid + extent / 2000000.0
+    if now_x[1] - now_x[0] gt extent * 10.0
+        now_x = whole
+    held.x0 = 0.0
+    held.x1 = 0.0
+    if now_x[0] ne whole[0] or now_x[1] ne whole[1]
+        held.x0 = now_x[0]
+        held.x1 = now_x[1]
     remember[name, held]
-    k.x0 = held.x0
-    k.x1 = held.x1
+    k.x0 = now_x[0]
+    k.x1 = now_x[1]
     k
+
+--- the range a chart is given, the right way round, and with room about
+--- it where it is one place (a chart of one point)
+fn _whole_of[x0, x1]
+    if x1 eq x0
+        return [x0 - 0.5, x0 + 0.5]
+    [min[x0, x1] + 0.0, max[x0, x1] + 0.0]
+
+--- where the fingers held to a chart are
+struct Fingers [xs, ys]
+
+fn _fingers[c, k]
+    xs = slice[[0.0], 0, 0]
+    ys = slice[[0.0], 0, 0]
+    for p in c.frame.pointers
+        if '`p.device`' eq 'touch' and p.down eq true
+            px = 0.0 + p.x
+            py = 0.0 + p.y
+            if _inside[k, px, py]
+                xs = push[xs, px]
+                ys = push[ys, py]
+    Fingers[xs, ys]
 
 --- the chart's x as a time in milliseconds (its axis says dates and times)
 fn timed[k]
@@ -195,11 +269,18 @@ fn on_light[k]
     k.grid_ink = lory.hex['#e8ecf0']
     k
 
+--- how far a range goes (one of nothing — a y range of 0 to 0 where every
+--- value is 0 — as far as 1, so its value has a place)
+fn _far[from, to]
+    if to eq from
+        return 1.0
+    to - from
+
 fn px_of_x[k, x]
-    k.x + (x - k.x0) / (k.x1 - k.x0) * k.w
+    k.x + (x - k.x0) / _far[k.x0, k.x1] * k.w
 
 fn px_of_y[k, y]
-    k.y + k.h - (y - k.y0) / (k.y1 - k.y0) * k.h
+    k.y + k.h - (y - k.y0) / _far[k.y0, k.y1] * k.h
 
 fn x_of_px[k, px]
     k.x0 + (px - k.x) / k.w * (k.x1 - k.x0)
@@ -217,8 +298,8 @@ fn fit_bars[k, levels]
     hi = 0.0 - _huge[]
     i = from
     while i lt upto
-        lo = min[lo, b.l[i]]
-        hi = max[hi, b.h[i]]
+        lo = _lesser[lo, b.l[i]]
+        hi = _greater[hi, b.h[i]]
         i = i + 1
     _fitted[k, lo, hi]
 
@@ -230,8 +311,8 @@ fn fit_line[k, levels]
     hi = 0.0 - _huge[]
     i = from
     while i lt upto
-        lo = min[lo, b.lo[i]]
-        hi = max[hi, b.hi[i]]
+        lo = _lesser[lo, b.lo[i]]
+        hi = _greater[hi, b.hi[i]]
         i = i + 1
     _fitted[k, lo, hi]
 
@@ -267,7 +348,8 @@ fn _line_level[k, levels]
 
 --- the line through the pyramid's points in view: each bin a stroke from
 --- its first to its lowest and highest to its last, so a bin of many
---- points draws every pixel they would
+--- points draws every pixel they would. A value that is none (NaN) leaves
+--- a gap; one with none beside it, or a line's only one, is a dot
 fn line[c, k, levels, color, w]
     b = levels[_line_level[k, levels]]
     from = max[0, _first_at[b.x, k.x0] - 1]
@@ -276,18 +358,26 @@ fn line[c, k, levels, color, w]
     c = lory.clip[c, k.x, k.y, k.w, k.h]
     width = w * k.s
     i = from
-    started = false
+    met = false
     px0 = 0.0
     py0 = 0.0
     while i lt upto
         px = px_of_x[k, b.x[i]]
-        if started
-            c = lory.line[c, px0, py0, px, px_of_y[k, b.first[i]], width, color]
-        if b.lo[i] ne b.hi[i]
+        py = px_of_y[k, b.first[i]]
+        here = py eq py
+        if here and met
+            c = lory.line[c, px0, py0, px, py, width, color]
+        if b.lo[i] lt b.hi[i]
             c = lory.line[c, px, px_of_y[k, b.lo[i]], px, px_of_y[k, b.hi[i]], width, color]
+        else
+            next_none = i + 1 gte len[b.x]
+            if not next_none
+                next_none = b.first[i + 1] ne b.first[i + 1]
+            if here and not met and next_none
+                c = lory.circle[c, px, py, width, color]
         px0 = px
         py0 = px_of_y[k, b.last[i]]
-        started = true
+        met = here
         i = i + 1
     lory.unclip[c, kept]
 
@@ -305,7 +395,8 @@ fn area[c, k, levels, color]
         xb = px_of_x[k, b.x[i]]
         ya = px_of_y[k, b.last[i - 1]]
         yb = px_of_y[k, b.first[i]]
-        c = lory.fill[c, [xa, xb, xb, xa], [ya, yb, base, base], color]
+        if ya eq ya and yb eq yb
+            c = lory.fill[c, [xa, xb, xb, xa], [ya, yb, base, base], color]
         i = i + 1
     lory.unclip[c, kept]
 
@@ -317,7 +408,7 @@ fn scatter[c, k, xs, ys, r, color]
     for i in range[n]
         px = px_of_x[k, xs[i]]
         py = px_of_y[k, ys[i]]
-        if px gte k.x - r and px lte k.x + k.w + r
+        if px gte k.x - r * k.s and px lte k.x + k.w + r * k.s
             c = lory.circle[c, px, py, r * k.s, color]
     lory.unclip[c, kept]
 
@@ -377,7 +468,7 @@ fn volume[c, k, levels, share]
     most = 0.0
     i = from
     while i lt upto
-        most = max[most, b.v[i]]
+        most = _greater[most, b.v[i]]
         i = i + 1
     if most lte 0.0
         return c
@@ -411,7 +502,8 @@ fn ramp[t]
     lory.mix[b, d, (u - 0.5) * 2.0]
 
 --- a heatmap: `rows` of values filling the chart's box, each cell's
---- colour its value between `lo` and `hi`
+--- colour its value between `lo` and `hi` (a value that is none, NaN, is
+--- a hole)
 fn heatmap[c, k, rows, lo, hi]
     nr = len[rows]
     if nr eq 0
@@ -425,15 +517,18 @@ fn heatmap[c, k, rows, lo, hi]
             t = 0.0
             if hi gt lo
                 t = (r[j] - lo) / (hi - lo)
-            c = lory.rect[c, k.x + j * cw, k.y + i * ch, cw + 0.5, ch + 0.5, ramp[t]]
+            if r[j] eq r[j]
+                c = lory.rect[c, k.x + j * cw, k.y + i * ch, cw + 0.5, ch + 0.5, ramp[t]]
     c
 
 --- ---- axes ----
 
 --- a round step for ticks about `target` apart over the span: 1, 2 or 5
---- times a power of ten
+--- times a power of ten (1 over a span of nothing)
 fn nice_step[span, target]
-    raw = span / max[1.0, target]
+    if span eq 0.0
+        return 1.0
+    raw = abs[span] / max[1.0, target]
     p = 10.0 ^ floor[log10[raw]]
     f = raw / p
     step = 10.0 * p
@@ -447,12 +542,15 @@ fn nice_step[span, target]
                 step = 5.0 * p
     step
 
---- the ticks from lo to hi, a round step apart
+--- the ticks from lo to hi, a round step apart (a range told from high to
+--- low has the same; one too fine for its numbers to be told apart has one)
 fn ticks[lo, hi, target]
-    if hi lte lo
-        return [lo]
+    if hi lt lo
+        return ticks[hi, lo, target]
     step = nice_step[hi - lo, target]
     first = ceil[lo / step] * step
+    if hi eq lo or first + step eq first
+        return [lo]
     out = []
     v = first
     while v lte hi + step * 0.001 and len[out] lt 200
@@ -531,14 +629,48 @@ fn time_label[ms, step]
         return '`_two[hour]`:`_two[minute]`:`_two[second]`'
     '`_two[hour]`:`_two[minute]`'
 
---- the x ticks: round numbers, or round times where x is a time
+--- the day a year and a month (1 to 12) begin on, as a number since 1970
+--- (`civil` the other way)
+fn _month_starts[year, month]
+    y = year
+    if month lte 2
+        y = y - 1
+    era = y / 400
+    if y lt 0
+        era = (y - 399) / 400
+    yoe = y - era * 400
+    mp = (month + 9) % 12
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5
+    era * 146097 + doe - 719468
+
+--- how many months a step of 30 days or more stands for (a year's step 12)
+fn _months_in[step]
+    if step gte 31536000000.0
+        return 12 * max[1, int[round[step / 31536000000.0]]]
+    max[1, int[round[step / 2592000000.0]]]
+
+--- the x ticks: round numbers, or round times where x is a time — from a
+--- month's step on, the firsts of months, and of years: a month and a year
+--- have no one length, and thirty days from 1970 on fell in a month's
+--- middle, a year's 365 in the December before it
 fn x_ticks[k]
     target = k.w / (110.0 * k.s)
     if not k.time
         return ticks[k.x0, k.x1, target]
     step = time_step[k.x1 - k.x0, target]
-    first = ceil[k.x0 / step] * step
     out = []
+    if step gte 2592000000.0
+        months = _months_in[step]
+        begun = civil[int[floor[k.x0 / 86400000.0]]]
+        n = (begun[0] * 12 + begun[1] - 1) / months * months
+        v = 86400000.0 * _month_starts[n / 12, n % 12 + 1]
+        while v lte k.x1 and len[out] lt 200
+            if v gte k.x0
+                out = push[out, v]
+            n = n + months
+            v = 86400000.0 * _month_starts[n / 12, n % 12 + 1]
+        return out
+    first = ceil[k.x0 / step] * step
     v = first
     while v lte k.x1 and len[out] lt 200
         out = push[out, v]
@@ -568,9 +700,7 @@ fn axes[c, k]
     s = k.s
     size = 12.0 * s
     ys = ticks[k.y0, k.y1, k.h / (60.0 * s)]
-    ystep = 1.0
-    if len[ys] gt 1
-        ystep = ys[1] - ys[0]
+    ystep = nice_step[k.y1 - k.y0, k.h / (60.0 * s)]
     for v in ys
         py = px_of_y[k, v]
         if py gt k.y + 6.0 * s and py lt k.y + k.h - 6.0 * s
@@ -631,3 +761,163 @@ fn title[c, k, words]
 
 fn _huge[]
     10.0 ^ 300
+
+--- ---- its tests ----
+
+--- a frame 800 by 600 at a ratio of 1, with this input and these pointers
+fn _frame_of[given, pointers]
+    json['{"t": 0, "width": 800, "height": 600, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 800, "height": 600, "projection": [], "camera": []}], "input": `given`, "pointers": `pointers`, "controllers": [], "said": []}']
+
+--- a canvas of a frame nothing happens in
+fn _still[]
+    lory.begin[_frame_of['[]', '[]']]
+
+--- the chart of the tests, 400 by 300 at the page's corner, of a frame
+fn _charted[id, frame, x0, x1]
+    c = lory.begin[frame]
+    chart[c, id, 0.0, 0.0, 400.0, 300.0, x0, x1]
+
+fn _wheeled[]
+    '[{"type": "wheel", "device": "mouse", "id": 1, "x": 200, "y": 100, "dx": 0, "dy": -200}]'
+
+--- every mark a chart has, drawn on it: whether each vertex has a place
+fn _all_drawn[k, levels]
+    c = lory.begin[_frame_of['[]', '[{"id": 1, "device": "mouse", "x": 200, "y": 150, "down": false}]']]
+    c = grid[c, k]
+    c = line[c, k, levels, lory.white[], 2.0]
+    c = area[c, k, levels, lory.white[]]
+    c = axes[c, k]
+    c = crosshair[c, k]
+    whole = true
+    i = 0
+    while i lt len[c.verts]
+        if not (c.verts[i] gte 0.0 or c.verts[i] lt 0.0) or not (c.verts[i + 1] gte 0.0 or c.verts[i + 1] lt 0.0)
+            whole = false
+        i = i + 16
+    whole
+
+test a_chart_of_little_data_draws[]
+    none = slice[[0.0], 0, 0]
+    k = _charted['none', _frame_of['[]', '[]'], 0.0, 0.0]
+    k.x1 gt k.x0
+    _all_drawn[fit_line[k, lines[none, none]], lines[none, none]]
+    --- one point: a dot in the middle of the chart
+    one = lines[[5.0], [2.0]]
+    k = fit_line[_charted['one', _frame_of['[]', '[]'], 5.0, 5.0], one]
+    px_of_x[k, 5.0] eq 200.0
+    px_of_y[k, 2.0] eq 150.0
+    c = line[_still[], k, one, lory.white[], 2.0]
+    len[c.verts] gt 0
+    _all_drawn[k, one]
+    --- a flat line stands in the middle, and one whose y range is told as
+    --- one value is drawn too
+    flat = lines[[0.0, 1.0, 2.0], [0.0, 0.0, 0.0]]
+    k = fit_line[_charted['flat', _frame_of['[]', '[]'], 0.0, 2.0], flat]
+    px_of_y[k, 0.0] eq 150.0
+    _all_drawn[y_range[k, 0.0, 0.0], flat]
+
+test a_range_told_backwards_is_the_same_range[]
+    k = _charted['backwards', _frame_of['[]', '[]'], 10.0, 0.0]
+    k.x0 eq 0.0
+    k.x1 eq 10.0
+    ticks[4.0, 0.0, 4.0] eq ticks[0.0, 4.0, 4.0]
+    _all_drawn[y_range[k, 5.0, 1.0], lines[[0.0, 10.0], [1.0, 5.0]]]
+
+test a_missing_value_is_a_gap_and_hides_no_other[]
+    none = 0.0 / 0.0
+    levels = lines[[0.0, 1.0, 2.0, 3.0, 4.0], [none, 7.0, 3.0, none, 5.0]]
+    k = fit_line[_charted['missing', _frame_of['[]', '[]'], 0.0, 4.0], levels]
+    k.y0 lt 3.0
+    k.y1 gt 7.0
+    levels[1].lo[0] eq 7.0
+    levels[1].first[0] eq 7.0
+    levels[1].last[1] eq 3.0
+    --- (a line between the two that stand together, a dot for the one alone)
+    k.w = 4000.0
+    joined_two = lory.line[_still[], 0.0, 0.0, 9.0, 9.0, 2.0, lory.white[]]
+    a_dot = lory.circle[_still[], 10.0, 10.0, 2.0, lory.white[]]
+    c = line[_still[], k, levels, lory.white[], 2.0]
+    len[c.verts] eq len[joined_two.verts] + len[a_dot.verts]
+    --- a bar without its volume leaves the others theirs, and a cell
+    --- without a value is a hole
+    held = bars[[0.0, 1.0, 2.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0], [1.0, 1.0, 1.0], [1.0, 1.0, 1.0], [none, 40.0, 10.0]]
+    held[1].v[0] eq 40.0
+    c = heatmap[_still[], k, [[1.0, none]], 0.0, 1.0]
+    whole = heatmap[_still[], k, [[1.0, 0.5]], 0.0, 1.0]
+    len[c.verts] * 2 eq len[whole.verts]
+
+test a_chart_shows_its_data_until_the_reader_moves_it[]
+    a = _charted['grows', _frame_of['[]', '[]'], 0.0, 10.0]
+    a.x1 eq 10.0
+    b = _charted['grows', _frame_of['[]', '[]'], 0.0, 20.0]
+    b.x1 eq 20.0
+    near = _charted['grows', _frame_of[_wheeled[], '[]'], 0.0, 20.0]
+    near.x0 gt 0.0
+    later_on = _charted['grows', _frame_of['[]', '[]'], 0.0, 40.0]
+    later_on.x1 eq near.x1
+
+test a_double_press_shows_it_all_again[]
+    near = _charted['again', _frame_of[_wheeled[], '[]'], 0.0, 10.0]
+    near.x0 gt 0.0
+    twice = _charted['again', _frame_of['[{"type": "double", "device": "mouse", "id": 1, "x": 200, "y": 100, "button": 0}]', '[]'], 0.0, 10.0]
+    twice.x0 eq 0.0
+    twice.x1 eq 10.0
+
+test a_nought_typed_elsewhere_leaves_the_chart_as_it_is[]
+    nought = '[{"type": "key", "key": "0", "code": "Digit0", "text": "0"}]'
+    near = _charted['nought', _frame_of[_wheeled[], '[]'], 0.0, 10.0]
+    still = _charted['nought', _frame_of[nought, '[{"id": 1, "device": "mouse", "x": 700, "y": 500, "down": false}]'], 0.0, 10.0]
+    still.x0 eq near.x0
+    again = _charted['nought', _frame_of[nought, '[{"id": 1, "device": "mouse", "x": 200, "y": 100, "down": false}]'], 0.0, 10.0]
+    again.x0 eq 0.0
+
+test two_fingers_keep_what_is_between_them[]
+    both = '[{"id": 1, "device": "touch", "x": 100, "y": 100, "down": true}, {"id": 2, "device": "touch", "x": 300, "y": 100, "down": true}]'
+    a = _charted['fingers', _frame_of['[]', both], 0.0, 10.0]
+    a.x0 eq 0.0
+    --- (one drawn 100 px nearer the other: half the room for what was
+    --- between them, so twice as much is shown)
+    b = _charted['fingers', _frame_of['[]', '[{"id": 1, "device": "touch", "x": 200, "y": 100, "down": true}, {"id": 2, "device": "touch", "x": 300, "y": 100, "down": true}]'], 0.0, 10.0]
+    abs[b.x1 - b.x0 - 20.0] lt 0.001
+    abs[x_of_px[b, 200.0] - 2.5] lt 0.001
+    abs[x_of_px[b, 300.0] - 7.5] lt 0.001
+
+test ticks_end_and_are_told_apart[]
+    ticks[0.3, 0.1 + 0.2, 5.0] eq [0.3]
+    ticks[5.0, 5.0, 5.0] eq [5.0]
+    nice_step[0.0, 5.0] eq 1.0
+    len[ticks[-1.0, 1.0, 5.0]] eq 5
+    --- (a chart so low that one mark stands in it says the mark's value)
+    k = y_range[_charted['low', _frame_of['[]', '[]'], 0.0, 10.0], 0.1, 0.35]
+    k.h = 60.0
+    ticks[k.y0, k.y1, k.h / 60.0] eq [0.2]
+    c = lory.audited[_still[], true]
+    held = c.held
+    held.size = 48.0
+    c.held = held
+    drawn = lory.audits[axes[c, k]]
+    '"0.2"' in drawn[0]
+
+test months_and_years_are_marked_on_their_first_day[]
+    k = _charted['years', _frame_of['[]', '[]'], 1420070400000.0, 1735689600000.0]
+    k.w = 1100.0
+    k = timed[k]
+    for v in x_ticks[k]
+        at = civil[int[v / 86400000.0]]
+        at[1] eq 1
+        at[2] eq 1
+    k = timed[_charted['months', _frame_of['[]', '[]'], 1735689600000.0, 1767225600000.0]]
+    k.w = 1300.0
+    len[x_ticks[k]] eq 5
+    for v in x_ticks[k]
+        civil[int[v / 86400000.0]][2] eq 1
+    --- (before 1970, and the leap day's month)
+    _month_starts[1969, 12] eq -31
+    _month_starts[2024, 3] eq _month_starts[2024, 2] + 29
+    civil[_month_starts[1900, 3]] eq [1900, 3, 1]
+
+test a_dot_half_past_the_edge_is_drawn_on_a_dense_screen[]
+    k = _charted['dense', _frame_of['[]', '[]'], 0.0, 10.0]
+    k.s = 2.0
+    c = scatter[_still[], k, [-0.15], [0.5], 4.0, lory.white[]]
+    len[c.verts] gt 0
