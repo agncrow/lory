@@ -729,17 +729,24 @@ fn _measure[p, n, room]
 
 fn _measured[p, n, room]
     t = n.tag
-    if t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text'
+    if _is_words[n]
         size = _size_of[n]
         face = _opt[n, 'face', '']
+        --- (asked to be a width, they are that wide whatever they say, so
+        --- what stands beside them lines up, and go on in lines within it)
+        within = room
+        if n.wide gt 0.0 and (room lte 0.0 or n.wide lt room)
+            within = n.wide
         w = _words_w[p, n.words, size, face = face]
         lines = 1.0
-        if (room gt 0.0 and not _fits[w, room]) or '\n' in n.words
-            broke = _wrap[p, n.words, size, room, face = face]
+        if (within gt 0.0 and not _fits[w, within]) or '\n' in n.words
+            broke = _wrap[p, n.words, size, within, face = face]
             lines = len[broke] + 0.0
             w = 0.0
             for one in broke
                 w = max[w, _words_w[p, one, size, face = face]]
+        if n.wide gt 0.0
+            w = within
         return Size[w, lines * size * 1.4]
     if t eq 'button'
         --- (as wide as its words ask, or as it was sized: `sized`; an icon
@@ -817,7 +824,7 @@ fn _measured[p, n, room]
             h = min[h, n.tall]
         return Size[w, h]
     if t eq 'overlay'
-        return _measure[p, n.kids[0], room]
+        return _base_size[p, n, room]
     if t eq 'grid'
         return _grid_size[p, n, room]
     if t eq 'item'
@@ -862,6 +869,7 @@ fn _measured[p, n, room]
     --- another)
     gap = _num[n, 'gap', _gap[]]
     pad = _num[n, 'pad', 0.0]
+    align = _opt[n, 'align', '']
     inner = 0.0
     if room gt 0.0
         inner = max[1.0, room - 2.0 * pad]
@@ -870,7 +878,7 @@ fn _measured[p, n, room]
     first = true
     for k in n.kids
         if k.tag ne 'layer'
-            m = _measure[p, k, inner]
+            m = _kid_size[p, k, inner, align]
             if not first
                 h = h + gap
             h = h + m.h
@@ -888,6 +896,33 @@ fn _measured[p, n, room]
         w = n.wide
     Size[w, h]
 
+--- the size of a control that stands as wide as it is (in a row, or in a
+--- column that sets its controls to a side): one asked to be a width is
+--- measured in it, as it is drawn in it and its words go on in lines
+--- there, and any other in its holder's room (0 where that has none)
+fn _own_size[p, k, room]
+    if k.wide gt 0.0 and not _is_words[k]
+        return _measure[p, k, k.wide]
+    _measure[p, k, room]
+
+--- the size of a column's control, or a grid's: one that is stretched, in
+--- the whole of its room
+fn _kid_size[p, k, room, align]
+    if room gt 0.0 and (align eq 'stretch' or (align eq '' and _stretches[k]))
+        return _measure[p, k, room]
+    _own_size[p, k, room]
+
+--- the size of what an overlay is drawn over, and its own
+fn _base_size[p, n, room]
+    if room gt 0.0 and _on[n, 'stretch']
+        return _measure[p, n.kids[0], room]
+    _own_size[p, n.kids[0], room]
+
+--- whether the control is words alone
+fn _is_words[n]
+    t = n.tag
+    t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text'
+
 --- whether the container lays its controls side by side
 fn _across[n]
     n.tag eq 'row' or n.tag eq 'header' or (n.tag eq 'roving' and _opt[n, 'along', 'column'] eq 'row')
@@ -900,7 +935,7 @@ fn _line_size[p, kids, gap]
     first = true
     for k in kids
         if k.tag ne 'layer'
-            m = _measure[p, k, 0.0]
+            m = _own_size[p, k, 0.0]
             if not first
                 w = w + gap
             w = w + m.w
@@ -952,7 +987,7 @@ fn _flow_size[p, k, room, left]
             return Size[left, fm.h]
         fm = _measure[p, k, room]
         return Size[room, fm.h]
-    m = _measure[p, k, 0.0]
+    m = _own_size[p, k, 0.0]
     if m.w gt room
         m = _measure[p, k, room]
         return Size[min[m.w, room], m.h]
@@ -1037,7 +1072,7 @@ fn _cell_w[p, n, room]
     --- (in a row, a grid's columns are as wide as its widest cell)
     w = 0.0
     for k in n.kids
-        w = max[w, _measure[p, k, 0.0].w]
+        w = max[w, _own_size[p, k, 0.0].w]
     w
 
 fn _grid_rows[p, n, cell]
@@ -1049,7 +1084,7 @@ fn _grid_rows[p, n, cell]
         rh = 0.0
         i = r * cols
         while i lt min[k, (r + 1) * cols]
-            rh = max[rh, _measure[p, n.kids[i], cell].h]
+            rh = max[rh, _kid_size[p, n.kids[i], cell, ''].h]
             i = i + 1
         heights = push[heights, rh]
         r = r + 1
@@ -1342,7 +1377,7 @@ fn _drawn_bare[p, n, x, y, w, mw, mh]
     p = _box[p, n.id, x, y, w, h]
     if not _shows[p, x, y - 2000.0 * s, w, h + 4000.0 * s]
         return p
-    if t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text'
+    if _is_words[n]
         size = _size_of[n]
         color = look.ink
         if t eq 'note'
@@ -1518,7 +1553,9 @@ fn _tone[look, tone]
 --- whether a control stands as wide as the column it is in
 fn _stretches[k]
     t = k.tag
-    if t eq 'column' or t eq 'panel' or t eq 'scroll' or t eq 'table' or t eq 'heading' or t eq 'label' or t eq 'note' or t eq 'text' or t eq 'grid' or t eq 'item' or t eq 'divider' or t eq 'header' or t eq 'details' or t eq 'tabs'
+    if _is_words[k]
+        return k.wide eq 0.0
+    if t eq 'column' or t eq 'panel' or t eq 'scroll' or t eq 'table' or t eq 'grid' or t eq 'item' or t eq 'divider' or t eq 'header' or t eq 'details' or t eq 'tabs'
         return true
     if t eq 'roving'
         return _opt[k, 'along', 'column'] eq 'column'
@@ -1582,7 +1619,7 @@ fn _stacked[p, n, x, y, w, h]
                 p = _place[p, wide, ix, iy, iw, mw = km.w, mh = km.h]
                 iy = iy + km.h * s + gap
             else
-                km = _measure[p, k, iw / s]
+                km = _kid_size[p, k, iw / s, align]
                 kw = km.w * s
                 kx = ix
                 if align eq '' and _stretches[k]
@@ -1659,7 +1696,7 @@ fn _lined[p, n, x, y, w, h]
     hs = slice[[0.0], 0, 0]
     for k in n.kids
         if k.tag ne 'layer'
-            km = _measure[p, k, 0.0]
+            km = _own_size[p, k, 0.0]
             ws = push[ws, km.w]
             hs = push[hs, km.h]
             used = used + km.w * s
@@ -1713,7 +1750,7 @@ fn _gridded[p, n, x, y, w]
         i = r * cols
         while i lt min[len[n.kids], (r + 1) * cols]
             k = n.kids[i]
-            km = _measure[p, k, cell]
+            km = _kid_size[p, k, cell, '']
             kw = km.w * s
             if _stretches[k]
                 kw = cell * s
@@ -1729,12 +1766,12 @@ fn _overlaid[p, n, x, y, w]
     s = p.s
     base = n.kids[0]
     top = n.kids[1]
-    bm = _measure[p, base, w / s]
+    bm = _base_size[p, n, w / s]
     bw = bm.w * s
     if _on[n, 'stretch']
         bw = w
     bh = bm.h * s
-    tm = _measure[p, top, 0.0]
+    tm = _own_size[p, top, 0.0]
     tw = tm.w * s
     th = tm.h * s
     anchor = _opt[n, 'anchor', 'top_right']
@@ -1814,7 +1851,7 @@ fn _item[p, n, x, y, w, h]
     i = 0
     while i lt len[n.kids]
         k = n.kids[i]
-        km = _measure[p, k, 0.0]
+        km = _own_size[p, k, 0.0]
         --- (its one control wider than the entry: given the entry's room)
         if len[n.kids] eq 1 and km.w * s gt w - 20.0 * s
             km = _measure[p, k, max[1.0, w / s - 20.0]]
@@ -2754,7 +2791,7 @@ fn _scrolled[p, n, x, y, w, h]
         if k.tag ne 'layer'
             if not first
                 inner = inner + _num[n, 'gap', _gap[]]
-            inner = inner + _measure[p, k, w / s].h
+            inner = inner + _kid_size[p, k, w / s, _opt[n, 'align', '']].h
             first = false
     most = max[0.0, inner - n.tall]
     p = _turned[p, n.id, x, y, w, h, most]
@@ -5699,6 +5736,36 @@ test a_hint_is_cut_at_the_last_letter_that_fits[]
         starts[more, slice[cut, 0, len[cut] - 1]]
         lory.measure[c, '`more`…', 15.0] gt wide - 20.0
     lory.audited[_narrow_frame[1.0], false]
+
+--- words asked to be a width are that wide whatever they say, so what
+--- stands beside them lines up, and go on in lines within it
+test words_given_a_width_take_it_and_go_on_in_lines[]
+    short = show[_still[], column[[row[[sized[text['9.'], 60.0], button['go', 'Go']], gap = 0.0], button['next', 'Next']]]]
+    long = show[_still[], column[[row[[sized[text['Bartholomew the Younger'], 60.0], button['go', 'Go']], gap = 0.0], button['next', 'Next']]]]
+    short.boxes['go'][0] eq 24.0 + 60.0
+    long.boxes['go'][0] eq short.boxes['go'][0]
+    --- (three lines of 21, and the next control under them)
+    long.boxes['next'][1] gte 24.0 + 3.0 * 21.0
+    --- (in a column too, and never wider than the column)
+    c = show[lory.audited[_narrow_frame[1.0], true], column[[sized[text['some words that go on in lines'], 100.0], sized[text['some words that go on in lines'], 9000.0]]]].canvas
+    lines = _words_drawn[c]
+    len[lines] gt 2
+    lines[len[lines] - 1] eq 'some words that go on in lines'
+    lory.audited[_narrow_frame[1.0], false]
+
+--- a container asked to be a width is as tall as its words are in that
+--- width, wherever it stands as wide as it is: what is under it is not
+--- drawn over them
+test what_is_asked_to_be_a_width_is_measured_in_it[]
+    said = 'a label of eleven words that runs over three lines here'
+    tall = show[_still[], column[[row[[sized[column[[text[said]]], 160.0]]], button['next', 'Next']]]].boxes['next'][1]
+    tall gte 24.0 + 3.0 * 21.0
+    for holds in [column[[text[said]]], column[[item['', [text[said]]]], pad = 0.0], panel[[text[said]], pad = 0.0]]
+        asked = sized[holds, 160.0]
+        show[_still[], column[[row[[asked]], button['next', 'Next']]]].boxes['next'][1] gte tall
+        show[_still[], column[[row[[asked], wrap = true], button['next', 'Next']]]].boxes['next'][1] gte tall
+        show[_still[], column[[asked, button['next', 'Next']], align = 'center']].boxes['next'][1] gte tall
+        show[_still[], column[[row[[overlay[asked, text['new']]]], button['next', 'Next']]]].boxes['next'][1] gte tall
 
 --- a table's columns are as wide as their widest cells, whatever its rows
 --- were the frame before
