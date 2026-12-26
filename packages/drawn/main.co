@@ -644,12 +644,17 @@ fn heard[s, c]
                 if what eq 'sent'
                     numbered = _sent[drawing.whole_of[tree._shown_of[j, 'seq'], -1]]
                 if what eq 'tree'
-                    h = _tree_read[tree_held[], j]
-                    _tree_kept[h]
+                    h = tree_held[]
+                    --- (another page's first: none of the one left is in it)
+                    if recall['drawn.left', Any[false]].yes
+                        h = tree.left[h]
+                        remember['drawn.left', Any[false]]
+                    h = _tree_read[h, j]
+                    s = _left_as[s, h]
                     if h.title ne ''
                         s.title = h.title
                 if what eq 'values'
-                    _tree_kept[_values_set[tree_held[], j]]
+                    s = _left_as[s, _values_set[tree_held[], j]]
                 if what eq 'changes'
                     h = tree_held[]
                     flags = widgets.quiet_flags[h, j]
@@ -665,11 +670,12 @@ fn heard[s, c]
                         _tree_kept[got]
                         widgets.quietly_taken[got.root, j]
                     else
-                        _tree_kept[_changes_made[h, j]]
+                        s = _left_as[s, _changes_made[h, j]]
                 if what eq 'host'
                     path = tree._shown_of[j, 'path']
                     if path ne s.path
                         s.scrolls = [0.0, s.scrolls[1], 0.0, 0.0, 0.0, 0.0, 0.0]
+                        remember['drawn.left', Any[true]]
                     s.path = path
                 if what eq 'url'
                     path = tree._shown_of[j, 'path']
@@ -694,6 +700,26 @@ fn heard[s, c]
     --- (a slider moved here let go once its send is answered)
     kept = _slid_kept[c]
     s
+
+--- the tree held as a message left it: what is held for the tables and the
+--- widgets gone from it forgotten, and the focus let go where its control
+--- is gone (the drawn keyboard with it), as is what was typed there and
+--- not sent: no field stands that it could be sent for
+fn _left_as[s, h]
+    for key in tree.gone_now[]
+        drawing.let_go[key]
+    if not _stands[h.root, gui.focused_id[]]
+        gui.unfocus[]
+    if not _stands[h.root, s.pend]
+        s.pend = ''
+    _tree_kept[h]
+    s
+
+--- whether a control's node is in the tree (an id that is no node's, the
+--- bar's or none, stands)
+fn _stands[root, id]
+    key = _key_in[id]
+    key lte 0 or tree.path_to[root, key].found
 
 --- a press the host aimed (`drawn_press`): where, and how far it is made
 --- (1: it goes down this frame, 2: it comes up, 0: none)
@@ -1021,7 +1047,7 @@ fn _stood_out[s, key]
     --- (laid anew at the panel's width)
     w = widgets.w_of[key]
     w.wide = 0.0
-    remember['drawn.w.`key`', w]
+    widgets.keep_w[key, w]
     _touched[key]
     s
 
@@ -1036,7 +1062,7 @@ fn _put_back[s, key]
         i = i + 1
     w = widgets.w_of[key]
     w.wide = 0.0
-    remember['drawn.w.`key`', w]
+    widgets.keep_w[key, w]
     _touched[key]
     s
 
@@ -1658,7 +1684,9 @@ fn found[s, c, under, again]
         if (ev.id eq 'bar:nearer' or ev.id eq 'bar:farther') and ev.act eq 'press'
             s.at = _stepped[s.at, xr.head[c], ev.id eq 'bar:nearer']
             s.stood = true
+        --- (what was typed is sent before its page is left)
         if ev.id eq 'bar:back' and ev.act eq 'press'
+            s = _flushed[s, root]
             s.lines = push[s.lines, '@back']
         if ev.id eq 'bar:again' and ev.act eq 'press'
             s.lines = push[s.lines, '@send {"event": "__resync"}']
@@ -2724,3 +2752,93 @@ test a_step_nearer_and_farther_keeps_the_line_and_its_ends[]
     names = for b in bar_names[]
         b[0]
     assert[names eq ['bar-move', 'bar-back', 'bar-nearer', 'bar-farther', 'bar-again', 'bar-centre'], join[names, ' ']]
+
+--- a page of fields, each a pair (its binding, its value), then a button
+--- Add, as the server tells it whole; `acked` as `_slider_tree_said`'s
+fn _fields_tree[pairs, acked]
+    kids = no_texts[]
+    for one in pairs
+        kids = push[kids, '{"node": "control", "kind": "field", "label": `encode[one[0]]`, "bind": `encode[one[0]]`, "value": `encode[one[1]]`, "type": "text", "lines": 1}']
+    kids = push[kids, '{"node": "element", "kind": "button", "options": {}, "events": [{"on": "click", "handler": "add", "value": "[]"}], "children": [{"node": "text", "text": "Add"}]}']
+    under = join[kids, ', ']
+    '{"type": "tree", `acked`"head": {"title": "Fields", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [`under`]}}'
+
+--- nothing held of the pages before
+fn _begun_anew[]
+    remember['drawn.state', fresh[]]
+    remember['drawn.tree', tree.fresh[]]
+    remember['drawn.tree.version', Version[0]]
+    remember['drawn.panel_sigs', PanelSigs['', '', '', '']]
+    remember['drawn.acked', Seq[0]]
+    remember['drawn.sent', Seq[0]]
+    remember['drawn.slid', _no_slid[]]
+    remember['drawn.left', Any[false]]
+    gui.unfocus[]
+
+fn _text_typed[words]
+    '{"type": "text", "text": `encode[words]`}'
+
+--- the lines of the frame just made that send
+fn _sent_lines[]
+    out = no_texts[]
+    for line in held[].lines
+        if starts[line, '@send']
+            out = push[out, line]
+    out
+
+--- the id of a page's field, by its place among the page's children
+fn _field_id[i]
+    'f:`tree_held[].root.kids[i].key`'
+
+--- what is typed in a field is that field's: a page told whole again with
+--- a field more above it (a server's own push) leaves the focus and the
+--- words where they were typed, and they are sent for it. Another page's
+--- field in its place is given neither, whatever was typed and not sent
+test words_typed_in_a_field_are_sent_for_no_other[]
+    _begun_anew[]
+    frame[_screen[0, _told['{"type": "host", "path": "/a"}']]]
+    frame[_screen[8, _told[_fields_tree[[['one', ''], ['two', '']], '']]]]
+    frame[_screen[16, '']]
+    two = _field_id[1]
+    t = _pressed_at[32, two]
+    frame[_screen[t, _text_typed['secret']]]
+    frame[_screen[t + 16, _told[_fields_tree[[['zero', ''], ['one', ''], ['two', '']], '']]]]
+    _field_id[2] eq two
+    gui.focused_id[] eq two
+    frame[_screen[t + 32, '']]
+    frame[_screen[t + 600, '']]
+    _sent_lines[] eq ['@send {"event": "__field:two", "value": "secret"}']
+    --- (typed on, and the page left before it was sent)
+    frame[_screen[t + 616, _text_typed['s']]]
+    held[].pend eq two
+    frame[_screen[t + 632, _told['{"type": "host", "path": "/b"}']]]
+    frame[_screen[t + 648, _told[_fields_tree[[['name', 'Ann'], ['mail', ''], ['phone', '555']], '']]]]
+    gui.focused_id[] eq ''
+    frame[_screen[t + 664, '']]
+    frame[_screen[t + 1300, _text_typed['9']]]
+    len[_sent_lines[]] eq 0
+    held[].pend eq ''
+    not (two in recall['drawn.did', _no_did[]].boxes)
+
+--- what was typed is sent before Back leaves the page
+test back_sends_what_was_typed_first[]
+    _begun_anew[]
+    frame[_screen[0, _told[_fields_tree[[['one', '']], '']]]]
+    frame[_screen[16, '']]
+    t = _pressed_at[32, _field_id[0]]
+    frame[_screen[t, _text_typed['hello']]]
+    b = recall['drawn.did', _no_did[]].boxes['bar:back']
+    frame[_screen[t + 16, _told['{"type": "press", "x": `b[0] + b[2] / 2.0`, "y": `b[1] + b[3] / 2.0`}']]]
+    first = held[].lines
+    frame[_screen[t + 32, '']]
+    said = concat[first, held[].lines]
+    sent = -1
+    went = -1
+    i = 0
+    for line in said
+        if line eq '@send {"event": "__field:one", "value": "hello"}'
+            sent = i
+        if line eq '@back'
+            went = i
+        i = i + 1
+    assert[sent gte 0 and went gt sent, join[said, '\n']]

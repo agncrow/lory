@@ -820,7 +820,9 @@ def stand_check(sw, base, page, a, args):
     sw.settle(10)
     c = sw.audit()
     left = [t for t in c['targets'] if panel_of(c, t['x']) >= 5]
-    again = [t for t in c['targets'] if t['id'] == tid]
+    # (by its name: the page come back to is read anew, and its nodes' keys
+    # are no page's before it)
+    again = [t for t in c['targets'] if t['id'].startswith('so:') and t['name'] == so[0]['name']]
     note(bool(ok and back and again) and not left, so[0]['name'], 'Put back: its panel %s, its Stand out in the page again%s' % ('gone' if back else 'NOT gone', '' if not left else ', but %d targets still on a stand panel' % len(left)))
     return out, done
 

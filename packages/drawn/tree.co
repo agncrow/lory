@@ -22,8 +22,9 @@ use memory
 --- (`ask`), a control's choices or a chart's lines (`items`), and a
 --- table's rows or a chart's frame (`rows`: one, or none), and its key: a
 --- number of its own the reader gives it, which stays while the node does
---- whatever is spliced in before it (what a control's id and a part gui
---- keeps are named by; 0 for a node not read from a tree)
+--- — whatever is spliced in before it, and where the page is told whole
+--- again (`_in_place`) — and is no other node's after it (what a
+--- control's id is made of; 0 for a node not read from a tree)
 struct D [node, tag, opts, evs, kids, binds, confirm, ask, items, rows, key]
 
 --- an event: when it is sent (`click`, `submit`, `input`, `change`, or a
@@ -56,7 +57,7 @@ struct Spot [path, child, option]
 struct Held [root, spots, title, version, marks]
 
 --- where the tree held last changed: how many whole trees have been read
---- (`gen`), and by a node's key the version that last changed the node
+--- (`gen`), and by a node's slot the version that last changed the node
 --- and all under it (`made`: replaced, its own fields or a binding of it
 --- set) or something under it (`under`: its children spliced, or a node
 --- under it changed). What the drawing makes of a node is kept while
@@ -68,7 +69,7 @@ fn no_marks[]
 
 --- the latest version that made the node of that key anew whole (0 none)
 fn made_of[m, key]
-    k = '`key`'
+    k = '`slot_of[key]`'
     if k in m.made
         return m.made[k]
     0
@@ -78,7 +79,7 @@ fn made_of[m, key]
 --- under it, or a node over it whole (`above`, which the drawing carries
 --- down as it goes, `made_of` each node's)
 fn stamp[m, key, above]
-    k = '`key`'
+    k = '`slot_of[key]`'
     most = above
     if k in m.made
         most = max[most, m.made[k]]
@@ -104,11 +105,11 @@ fn stamp_at[root, m, path]
 fn _marked[m, over, at, v]
     made = m.made
     if at ne 0
-        made['`at`'] = v
+        made['`slot_of[at]`'] = v
     m.made = made
     under = m.under
     for k in over
-        under['`k`'] = v
+        under['`slot_of[k]`'] = v
     m.under = under
     m
 
@@ -201,51 +202,203 @@ fn no_kids[]
 
 --- ---- keys ----
 
---- the keys given: the next never given, and those given back (a node
---- spliced out or replaced), given first, so that the names a part is
---- kept by stay as many as the nodes
-struct Keys [next, free]
+--- a node's key is the slot it stands in, and over it which reading gave
+--- it: a slot is given back when its node is gone and given again, so that
+--- the names a part is kept by (`slot_of`) stay as many as the nodes; a
+--- key never is, so that what the reader did to a control — what was
+--- typed in a field that has the focus, a disclosure opened, which Lory's
+--- gui holds by the control's id — is never another's, come to stand in
+--- the slot of one that is gone. (`next`: the next slot never given;
+--- `free`: its first `left`, those given back, given first; `reading`:
+--- how many messages have been read)
+struct Keys [next, free, left, reading]
 
 fn _no_keys[]
-    Keys[1, no_ints[]]
+    Keys[1, no_ints[], 0, 0]
+
+--- how many slots a key tells apart
+fn _slots[]
+    1048576
+
+--- the slot of a node's key (the key as a number, or in words)
+fn slot_of[key]
+    n = int[key]
+    if not n.ok
+        return 0
+    (0 + n) % _slots[]
 
 --- a key for a node read
 fn take_key[]
     k = recall['drawn.keys', _no_keys[]]
-    n = len[k.free]
-    if n gt 0
-        got = 0 + k.free[n - 1]
-        k.free = slice[k.free, 0, n - 1]
-        remember['drawn.keys', k]
-        return got
-    got = k.next
-    k.next = k.next + 1
+    slot = k.next
+    if k.left gt 0
+        k.left = k.left - 1
+        slot = 0 + k.free[k.left]
+    else
+        k.next = k.next + 1
     remember['drawn.keys', k]
-    got
+    slot + k.reading * _slots[]
 
---- the keys given anew from the first (a whole tree read)
-fn keys_restarted[]
-    remember['drawn.keys', _no_keys[]]
-    0
+--- a message read: the keys the next one gives are none of this one's
+fn _read_over[]
+    k = recall['drawn.keys', _no_keys[]]
+    k.reading = k.reading + 1
+    remember['drawn.keys', k]
+    k.reading
 
---- a node read, given its key
+--- whether a node is one that has a key: any but words
+fn _has_key[d]
+    d.node eq 'element' or d.node eq 'control' or d.node eq 'rows' or d.node eq 'chart' or d.node eq 'widget'
+
+--- a node read and all under it given their keys, those that have none
 fn _keyed[d]
-    d.key = take_key[]
+    if len[d.kids] gt 0
+        kids = no_kids[]
+        for k in d.kids
+            kids = push[kids, _keyed[k]]
+        d.kids = kids
+    if d.key eq 0 and _has_key[d]
+        d.key = take_key[]
     d
 
---- the keys of a node and all under it given back (the node itself kept
---- where `keep` is its key: a node replaced keeps its place's key)
-fn _given_back[d, keep]
-    k = recall['drawn.keys', _no_keys[]]
-    k.free = _keys_under[d, keep, k.free]
-    remember['drawn.keys', k]
-    d.key
+--- the keys of these nodes and of all under them
+fn _keys_in[ds, out]
+    for d in ds
+        if d.key gt 0
+            out = push[out, d.key]
+        out = _keys_in[d.kids, out]
+    out
 
-fn _keys_under[d, keep, out]
-    if d.key gt 0 and d.key ne keep
-        out = push[out, d.key]
-    for k in d.kids
-        out = _keys_under[k, keep, out]
+--- the keys that went, of the nodes the drawing holds something for by
+--- their slots (a table's chosen row, a widget's words: `gone_now`)
+struct Gone [keys]
+
+--- the keys of nodes that are gone (`were` stood, `stand` do) given back
+fn _let_go[were, stand]
+    still = map['' = true]
+    for key in _keys_in[stand, no_ints[]]
+        still['`key`'] = true
+    gone = no_ints[]
+    for key in _keys_in[were, no_ints[]]
+        if not ('`key`' in still)
+            gone = push[gone, slot_of[key]]
+    if len[gone] eq 0
+        return 0
+    k = recall['drawn.keys', _no_keys[]]
+    k.free = concat[slice[k.free, 0, k.left], gone]
+    k.left = len[k.free]
+    remember['drawn.keys', k]
+    held = _holders_in[were, still, recall['drawn.gone', Gone[no_ints[]]].keys]
+    remember['drawn.gone', Gone[held]]
+    len[gone]
+
+--- the keys of the tables and the widgets among these that no longer stand
+fn _holders_in[ds, still, out]
+    for d in ds
+        if d.node eq 'rows' or d.node eq 'widget' or d.tag eq 'table'
+            if not ('`d.key`' in still)
+                out = push[out, d.key]
+        out = _holders_in[d.kids, still, out]
+    out
+
+--- the keys of the tables and the widgets gone since it was last asked:
+--- what is held for them by their slots is forgotten, that a table or a
+--- widget come to stand there has none of it
+fn gone_now[]
+    gone = recall['drawn.gone', Gone[no_ints[]]].keys
+    if len[gone] gt 0
+        remember['drawn.gone', Gone[no_ints[]]]
+    gone
+
+--- ---- a node read again ----
+
+--- nodes read (`came`, no keys given them yet) in the place of those that
+--- stood there (`were`): one that is one of those keeps its key, and with
+--- it what the reader did to it here; any other is given a key of its own,
+--- and those gone give theirs back. Which is which is told as the HTML page
+--- tells it: a bound control by its binding, wherever it stands now; any
+--- other among the children of the node over it, by its `key` or its `id`,
+--- else by its turn among those of its kind
+fn _in_place[came, were]
+    stand = _kids_as[came, were, _still_bound[came, were]]
+    gone = _let_go[were, stand]
+    out = no_kids[]
+    for d in stand
+        out = push[out, _keyed[d]]
+    out
+
+--- what a node is told by among those beside it: what it is and its
+--- kind, a control's binding (a field that came where another stood is
+--- another field), and its own `key`, else its `id`
+fn _told_by[d]
+    own = opt[d, 'key', opt[d, 'id', '']]
+    bound = opt[d, 'bind', '']
+    '`d.node`|`d.tag`|`bound`|`own`'
+
+--- the bound controls among these nodes and under them, by what they are
+--- told by: each its key (-1 where two are bound alike, which their places
+--- then tell apart)
+fn _bound_in[ds, out]
+    for d in ds
+        if d.node eq 'control' and opt[d, 'bind', ''] ne ''
+            name = _told_by[d]
+            if name in out
+                out[name] = -1
+            else
+                out[name] = d.key
+        out = _bound_in[d.kids, out]
+    out
+
+--- the bound controls that stand in both, by what they are told by: the
+--- key each has
+fn _still_bound[came, were]
+    out = map['' = 0]
+    stood = _bound_in[were, map['' = 0]]
+    if len[keys[stood]] lt 2
+        return out
+    stands = _bound_in[came, map['' = 0]]
+    for name in keys[stood]
+        if name in stands and stood[name] gt 0 and stands[name] gte 0
+            out[name] = stood[name]
+    out
+
+--- the nodes read with the keys of those they are (`_in_place`; `by`: the
+--- bound controls', `_still_bound`), and so with all under them. Each
+--- takes its turn among those told by the same (`first`: whose turn is
+--- next, by its place; `after`: who comes after each)
+fn _kids_as[came, were, by]
+    if len[came] eq 0
+        return came
+    names = no_texts[]
+    for d in were
+        names = push[names, _told_by[d]]
+    first = map['' = -1]
+    after = no_ints[]
+    i = len[names] - 1
+    while i gte 0
+        name = names[i]
+        behind = -1
+        if name in first
+            behind = first[name]
+        after = push[after, behind]
+        first[name] = i
+        i = i - 1
+    out = no_kids[]
+    for d in came
+        name = _told_by[d]
+        at = -1
+        if name in by
+            d.key = by[name]
+        else if name in first and _has_key[d]
+            at = first[name]
+        if at gte 0
+            first[name] = after[len[names] - 1 - at]
+            old = were[at]
+            d.key = old.key
+            d.kids = _kids_as[d.kids, old.kids, by]
+        else
+            d.kids = _kids_as[d.kids, no_kids[], by]
+        out = push[out, d]
     out
 
 fn text_node[words]
@@ -359,15 +512,24 @@ fn _num_of[j, k, otherwise]
 --- the tree's root as the server sent it (`tree` of a `tree` message):
 --- each node but words given its key (`take_key`)
 fn read_node[j]
+    _keyed[_bare[j]]
+
+--- a node read so that it cannot fail: one that could not be read is
+--- drawn as a failure that says so
+fn node_sure[j]
+    _keyed[_bare_sure[j]]
+
+--- a node and all under it read, no keys given yet
+fn _bare[j]
     kind = '`j.node`'
     if kind eq 'element'
-        return _keyed[_element[j]]
+        return _element[j]
     if kind eq 'rows'
-        return _keyed[_rows_node[j]]
+        return _rows_node[j]
     if kind eq 'control'
-        return _keyed[_control[j]]
+        return _control[j]
     if kind eq 'chart'
-        return _keyed[_chart[j]]
+        return _chart[j]
     if kind eq 'widget'
         o = no_opts[]
         o['props'] = _encoded_of[j, 'props']
@@ -377,7 +539,7 @@ fn read_node[j]
             for k in keys[j.on]
                 evs = push[evs, Ev['`k`', _shown_of[j.on, k], '', false]]
         d.evs = evs
-        return _keyed[d]
+        return d
     if kind eq 'text'
         return text_node[_shown_of[j, 'text']]
     if kind eq 'markup'
@@ -389,10 +551,10 @@ fn read_node[j]
         if j.read.ok
             kids = no_kids[]
             for c in j.read
-                kids = push[kids, node_sure[c]]
+                kids = push[kids, _bare_sure[c]]
             d = leaf['element', 'div', no_opts[]]
             d.kids = kids
-            return _keyed[d]
+            return d
         return d
     if kind eq 'failed'
         o = no_opts[]
@@ -404,10 +566,8 @@ fn read_node[j]
     o['text'] = encode[j]
     leaf['unknown', kind, o]
 
---- a node read so that it cannot fail: one that could not be read is
---- drawn as a failure that says so
-fn node_sure[j]
-    d = read_node[j]
+fn _bare_sure[j]
+    d = _bare[j]
     if not d.ok
         o = no_opts[]
         o['text'] = 'a node that could not be read'
@@ -430,7 +590,7 @@ fn _element[j]
     kids = no_kids[]
     if j.children.ok
         for c in j.children
-            kids = push[kids, node_sure[c]]
+            kids = push[kids, _bare_sure[c]]
     bs = no_binds[]
     if j.binds.ok
         for b in j.binds
@@ -636,22 +796,35 @@ fn _spotted[d, path, found]
     found
 
 --- a `tree` message taken: the tree held whole, its bindings found, its
---- title kept when the message carries the head
+--- title kept when the message carries the head. It is the page held told
+--- again (a change to most of it, a socket made anew), so a node that
+--- stands where it stood is the one it was (`_in_place`); a page left for
+--- another is let go first (`left`)
 fn read_tree[h, m]
-    keys_restarted[]
-    h.root = node_sure[m.tree]
+    for d in _in_place[[_bare_sure[m.tree]], [h.root]]
+        h.root = d
     h.spots = spots_of[h.root]
     if m.head.ok and m.head.title.ok
         h.title = _shown_of[m.head, 'title']
     h.version = h.version + 1
     h.marks = Marks[h.marks.gen + 1, map['' = 0], map['' = 0]]
+    _read_over[]
+    h
+
+--- the tree held let go, its page left for another: what the reader did
+--- to its controls is done to none of the next page's
+fn left[h]
+    gone = _let_go[[h.root], no_kids[]]
+    h.root = fresh[].root
+    h.spots = fresh[].spots
     h
 
 --- a `changes` message taken: each change made to the tree held in turn
 --- (Crow's tree.rs `drawn_changes`: a node replaced, an element's own
 --- fields set, its children spliced), where it was made marked, and the
---- bindings found again. A change that leads nowhere is let go (the bar's
---- Again asks the whole tree)
+--- bindings found again. A node put where one stood is the one it was,
+--- where it is of its kind (`_in_place`). A change that leads nowhere is
+--- let go (the bar's Again asks the whole tree)
 fn with_changes[h, m]
     with_changes_marked[h, m, no_flags[]]
 
@@ -692,14 +865,15 @@ fn with_changes_marked[h, m, unmarked]
     h.spots = spots_of[root]
     h.marks = marks
     h.version = v
+    _read_over[]
     h
 
 --- each of those keys marked made anew at version `v` (the nodes a splice
---- put: a key given again must not find what was kept of its last node)
+--- put: a slot given again must not find what was kept of its last node)
 fn _made_too[m, ks, v]
     made = m.made
     for k in ks
-        made['`k`'] = v
+        made['`slot_of[k]`'] = v
     m.made = made
     m
 
@@ -718,28 +892,13 @@ fn _put_keys[root, path, ch]
         j = j + 1
     out
 
---- a node read in the place of another: the place's key kept (what was
---- kept of it is drawn anew, as its mark says), the rest of the old one's
---- given back
-fn _in_place_of[old, got]
-    gone = _given_back[old, old.key]
-    if old.key gt 0 and got.key gt 0 and gone gt 0
-        _key_back[got.key]
-        got.key = old.key
-    got
-
---- a key given back
-fn _key_back[key]
-    k = recall['drawn.keys', _no_keys[]]
-    k.free = push[k.free, key]
-    remember['drawn.keys', k]
-    key
-
 --- the change made at the node the path leads to
 fn _changed_at[d, path, i, ch]
     if i eq len[path]
         if ch.node.ok
-            return _in_place_of[d, node_sure[ch.node]]
+            for got in _in_place[[_bare_sure[ch.node]], [d]]
+                d = got
+            return d
         if ch.own.ok
             if d.node ne 'element' or _shown_of[ch.own, 'node'] ne 'element'
                 return d
@@ -751,26 +910,23 @@ fn _changed_at[d, path, i, ch]
         if ch.splice.ok
             from = _num_of[ch.splice, 0, 0]
             drop = _num_of[ch.splice, 1, 0]
-            kids = no_kids[]
-            --- (what is spliced out gives its keys back first, so that what
-            --- is put takes them again)
-            j = 0
-            for k in d.kids
-                if j gte from and j lt from + drop
-                    _given_back[k, 0]
-                j = j + 1
-            j = 0
-            for k in d.kids
-                if j eq from and ch.put.ok
-                    for n in ch.put
-                        kids = push[kids, node_sure[n]]
-                if j lt from or j gte from + drop
-                    kids = push[kids, k]
-                j = j + 1
-            if from gte len[d.kids] and ch.put.ok
+            put = no_kids[]
+            if ch.put.ok
                 for n in ch.put
-                    kids = push[kids, node_sure[n]]
-            d.kids = kids
+                    put = push[put, _bare_sure[n]]
+            before = no_kids[]
+            were = no_kids[]
+            after = no_kids[]
+            j = 0
+            for k in d.kids
+                if j lt from
+                    before = push[before, k]
+                else if j lt from + drop
+                    were = push[were, k]
+                else
+                    after = push[after, k]
+                j = j + 1
+            d.kids = concat[before, _in_place[put, were], after]
             return d
         return d
     at = nth_int[path, i]
@@ -802,7 +958,7 @@ fn with_values[h, m]
             for s in h.spots[key]
                 if s.child gte 0
                     if given
-                        root = _set_at[root, s.path, 0, s.child, '', node_sure[m.ids[k]], '', false]
+                        root = _set_at[root, s.path, 0, s.child, '', _bare_sure[m.ids[k]], '', false]
                         over = keys_along[root, push[s.path, s.child]]
                         marks = _marked[marks, over, nth_last[over], h.version + 1]
                 else
@@ -815,6 +971,7 @@ fn with_values[h, m]
     h.root = root
     h.marks = marks
     h.version = h.version + 1
+    _read_over[]
     h
 
 --- the tree with the child `child` of the element at `path` replaced by
@@ -827,7 +984,7 @@ fn _set_at[d, path, i, child, option, node, said, given]
             j = 0
             for k in d.kids
                 if j eq child
-                    kids = push[kids, _in_place_of[k, node]]
+                    kids = concat[kids, _in_place[[node], [k]]]
                 else
                     kids = push[kids, k]
                 j = j + 1
@@ -972,7 +1129,7 @@ test markup_is_read_as_the_server_read_it_back[]
 --- spliced; the bindings are found again, and what is marked changed is
 --- the node changed and those over it, not those beside it. A node keeps
 --- its key whatever is spliced in before it, so what was drawn of it is
---- kept; a node replaced keeps its place's key
+--- kept; a node replaced by one of its kind keeps its key
 test changes_are_made_where_they_are_said[]
     h = read_tree[fresh[], json['{"type": "tree", "tree": `_tree_json[]`, "head": {"title": "T", "meta": []}}']]
     table = h.root.kids[3].key
@@ -993,3 +1150,79 @@ test changes_are_made_where_they_are_said[]
     stamp_at[h.root, h.marks, [0]] ne paused
     stamp_at[h.root, h.marks, [4]] ne beside
     h.root.kids[4].key eq table
+
+fn _bound_field[bind, value]
+    '{"node": "control", "kind": "field", "label": "`bind`", "bind": "`bind`", "value": "`value`", "type": "text", "lines": 1}'
+
+fn _told_whole[kids]
+    held = join[kids, ', ']
+    json['{"type": "tree", "head": {"title": "T", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [`held`]}}']
+
+--- the keys of a node's children, in their order
+fn _kid_keys[d]
+    out = no_ints[]
+    for k in d.kids
+        out = push[out, k.key]
+    out
+
+--- a page told whole again is the page held: each node that stands where it
+--- stood keeps its key — a bound control wherever it stands now, a node
+--- with an id among those beside it, any other by its turn among its kind —
+--- and what is new has a key no node has had, so nothing typed in one
+--- field is another's
+test a_page_told_again_keeps_the_keys_of_its_nodes[]
+    more = '{"node": "element", "kind": "details", "options": {}, "events": [], "children": [{"node": "element", "kind": "summary", "options": {}, "events": [], "children": [{"node": "text", "text": "More"}]}]}'
+    named = '{"node": "element", "kind": "details", "options": {"id": "log"}, "events": [], "children": []}'
+    note = '{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Saved"}]}'
+    h = read_tree[fresh[], _told_whole[[_bound_field['one', ''], _bound_field['two', ''], more, named]]]
+    was = _kid_keys[h.root]
+    root = h.root.key
+    h = read_tree[h, _told_whole[[note, _bound_field['zero', ''], _bound_field['two', 'b'], _bound_field['one', 'a'], named, more]]]
+    h.root.key eq root
+    is = _kid_keys[h.root]
+    is[2] eq was[1]
+    is[3] eq was[0]
+    is[4] eq was[3]
+    is[5] eq was[2]
+    not (is[0] in was) and not (is[1] in was)
+    --- (the same by changes: a field put in another's place is another
+    --- field, and one taken out and put back beside others is the one it
+    --- was)
+    third = _bound_field['three', '']
+    first = _bound_field['one', 'c']
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [1], "node": `third`}, {"at": [], "splice": [2, 2], "put": [`note`, `first`]}]}']]
+    not (h.root.kids[1].key in is)
+    h.root.kids[3].key eq was[0]
+    h.root.kids[3].opts['value'] eq 'c'
+    --- (a slot is given again, and never its key: the names a part is kept
+    --- by stay as many as the nodes)
+    seen = [0]
+    most = 0
+    for n in range[40]
+        h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `named`}]}']]
+        h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `note`}]}']]
+        key = h.root.kids[0].key
+        assert[not (key in seen), 'a key given twice']
+        seen = push[seen, key]
+        most = max[most, slot_of[key]]
+    most lt 40
+    --- (a page left is let go: the next one's nodes are none of its own,
+    --- though all of them are alike)
+    h = read_tree[left[h], _told_whole[[_bound_field['one', '']]]]
+    h.root.key ne root
+    h.root.kids[0].key ne was[0]
+
+--- the tables and the widgets gone are told once, for what is held for
+--- them to be forgotten; one told again where it stood is not gone
+test a_table_gone_is_told_and_one_told_again_is_not[]
+    table = '{"node": "rows", "frame": {"columns": [{"name": "sym", "numeric": false}], "rows": [["A"]]}, "total": 1}'
+    note = '{"node": "element", "kind": "p", "options": {}, "events": [], "children": []}'
+    told = gone_now[]
+    h = read_tree[fresh[], _told_whole[[table, note]]]
+    key = h.root.kids[0].key
+    h = read_tree[h, _told_whole[[note, table]]]
+    h.root.kids[1].key eq key
+    len[gone_now[]] eq 0
+    h = read_tree[h, _told_whole[[note]]]
+    gone_now[] eq [key]
+    len[gone_now[]] eq 0
