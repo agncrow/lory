@@ -151,7 +151,10 @@ fn query_asked[conn, path, vals]
         return query[conn, sql]
     return query[conn, sql, vals]
 
---- how many rows a table's log holds (every version), 0 where it holds none
+--- how many rows have been written to a table's log (every version of a
+--- key), 0 where it is empty, not there or cannot be read. Its head is the
+--- position of its newest row, and the first row's position is 0: a log of
+--- one row has the head 0
 fn held_rows[dir]
     if not exists[dir]
         return 0
@@ -160,7 +163,7 @@ fn held_rows[dir]
         return 0
     if n lt 0
         return 0
-    return n
+    return n + 1
 
 --- a run of an import kept beside the schedules' runs (the data folder's
 --- `_schedule_runs`, as Myna's scheduler keeps them), so the designer's
@@ -265,6 +268,27 @@ test a_query_is_held_to_reading_whatever_its_line_ends_comments_and_quoted_names
     assert['more than one statement' in read_only_fault['SELECT "o\'clock" FROM t; DELETE FROM t'], 'a quote in a name opens nothing']
     assert['says INTO' in read_only_fault['SELECT *INTO b FROM t'], 'INTO after a star']
     assert['says INTO' in read_only_fault['SELECT a, (SELECT 1)INTO b FROM t'], 'INTO after a closing bracket']
+
+test a_tables_rows_are_counted_from_the_first_one[]
+    d = '.crow/imports_test/held'
+    stock = '`d`/stock'
+    gone = rm[d]
+    assert[held_rows[stock] eq 0, 'a table not there holds none']
+    made = mkdir[stock]
+    assert[magpie.head[stock] eq -1 and held_rows[stock] eq 0, 'an empty log, whose head is -1, holds none']
+    w1 = magpie.batch[stock, frame.new[item = ['pen'], amount = [3]], by = ['item']]
+    n1 = held_rows[stock]
+    assert[w1.ok and n1 eq 1, 'a log of one row holds `n1`']
+    w2 = magpie.batch[stock, frame.new[item = ['ink', 'pad'], amount = [1, 2]], by = ['item']]
+    n2 = held_rows[stock]
+    assert[w2.ok and n2 eq 3, 'a log of three rows holds `n2`']
+    --- (a key written twice is one row of the table, and two of its log)
+    twice = '`d`/twice'
+    w3 = magpie.batch[twice, frame.new[item = ['pen'], amount = [3]], by = ['item']]
+    w4 = magpie.batch[twice, frame.new[item = ['pen'], amount = [4]], by = ['item']]
+    n3 = held_rows[twice]
+    assert[w3.ok and w4.ok and len[magpie.latest[twice]] eq 1 and n3 eq 2, 'a log of a key written twice holds `n3`']
+    gone2 = rm[d]
 
 test an_imports_answer_is_said_and_a_table_kept_is_no_failure[]
     said_of[ran_with[3], 'stock'] eq '3 rows of stock imported'
