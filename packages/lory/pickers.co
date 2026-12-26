@@ -230,7 +230,8 @@ fn times_filtered[p, keep]
 
 --- the picker showing a control of the program's own instead of its
 --- field (a button with the date on it, say): pressed, it opens and
---- closes the calendar
+--- closes the calendar, which takes the focus as it opens and gives it
+--- back to the control
 fn custom[p, own]
     remember[_own_key[p], Own[own]]
     p.owned = true
@@ -754,6 +755,41 @@ fn _clear_id[p]
 fn _today_id[p]
     '`p.id`:today'
 
+--- the box round the field, or the program's own control
+fn _stand_id[p]
+    '`p.id`:stand'
+
+--- the control of the calendar that takes its keys: its days, its months,
+--- quarters or years, or its times
+fn _keyed_id[p]
+    u = _unit[p]
+    if u eq 'time'
+        return _times_id[p]
+    if u eq 'day' or u eq 'week'
+        return _days_id[p]
+    _tiles_id[p]
+
+--- whether an id is of a control in the picker's calendar
+fn _of_calendar[p, id]
+    id in [_days_id[p], _tiles_id[p], _times_id[p], _today_id[p]]
+
+--- the id of the program's own control ('' where it has none)
+fn _own_id[p]
+    recall[_own_key[p], Own[gui.space[0.0]]].node.id
+
+--- what the calendar hangs under: the program's own control, or the
+--- field. Tab comes to a layer's controls after the control it hangs
+--- under, so from the calendar it goes on to what follows the field; from
+--- the field itself, where Tab closes the calendar, it is to go there
+--- too, and the calendar then hangs under the box round the field, which
+--- is no stop of Tab
+fn _hangs_at[p]
+    if p.owned and _own_id[p] ne ''
+        return _own_id[p]
+    if p.owned or gui.focused_id[] eq p.id
+        return _stand_id[p]
+    p.id
+
 --- whether the picker's calendar is open (an inline one always is)
 fn is_open[p]
     p.inline or gui.layer_open[_popup_id[p]]
@@ -772,10 +808,10 @@ fn control[p, given]
         if p.off
             return gui.disabled[inside]
         return inside
-    parts = []
+    held = gui.space[0.0]
     if p.owned
         own = recall[_own_key[p], Own[gui.space[0.0]]]
-        parts = push[parts, gui.opens[own.node, _popup_id[p]]]
+        held = gui.opens[own.node, _popup_id[p]]
     else
         words = written[p, chosen]
         if seen.typing
@@ -783,13 +819,16 @@ fn control[p, given]
         f = gui.field[p.id, words, hint = p.hint]
         if p.off
             f = gui.disabled[f]
-        parts = push[parts, gui.sized[f, _field_wide[p]]]
+        held = gui.sized[f, _field_wide[p]]
+    stand = gui.row[[held]]
+    stand.id = _stand_id[p]
+    parts = [stand]
     if p.icon
         parts = push[parts, _off_if[gui.drawn[_icon_id[p], 0.0, 34.0, 34.0, _icon_painted], p.off]]
     if p.clears and len[chosen] gt 0 and not p.off and not p.read_only
         parts = push[parts, gui.drawn[_clear_id[p], 0.0, 34.0, 34.0, _clear_painted]]
     if not p.off and not p.read_only
-        parts = push[parts, gui.layer[_popup_id[p], [inside], at = p.id, side = 'bottom', align = 'start', held = true, pad = 10.0]]
+        parts = push[parts, gui.layer[_popup_id[p], [inside], at = _hangs_at[p], side = 'bottom', align = 'start', held = true, pad = 10.0]]
     gui.row[parts, gap = 4.0]
 
 fn _off_if[n, off]
@@ -1320,8 +1359,11 @@ fn _pressed_told[d]
 --- calendar: a day pressed is chosen, the arrows turn its months, its keys
 --- move by `calendar.key_moved`, Enter and space
 --- choose, Escape closes it; a choice that ends (a day, a range ended)
---- closes it and gives the focus back to the field. Tab from the field,
---- or from the calendar where nothing follows it, closes it.
+--- closes it and gives the focus back to the field, or to the program's
+--- own control. Tab from the field, or from the calendar where nothing
+--- follows it, closes it and goes on to what follows the field. Opened by
+--- its icon or by the program's own control, the calendar takes the
+--- focus: the keys are its own then, where there is no field for them.
 fn answered[p, given, shown]
     chosen = calendar.plain_days[given]
     seen = _seen[p, chosen]
@@ -1329,6 +1371,8 @@ fn answered[p, given, shown]
     --- `gui.opens` opens it: begun at what is chosen)
     if not p.inline and gui.layer_open[_popup_id[p]] and not seen.open
         seen = _opened_at[p, chosen, seen]
+        if p.owned
+            gui.focus_only[_keyed_id[p]]
     t = Turn[chosen, seen, false, false, false]
     if p.off
         return chosen
@@ -1363,6 +1407,8 @@ fn answered[p, given, shown]
         t.seen.typing = false
         if t.refocus and not p.owned
             gui.focus[p.id, written[p, t.chosen]]
+        if t.refocus and p.owned and _own_id[p] ne ''
+            gui.focus_only[_own_id[p]]
     t.seen.open = gui.layer_open[_popup_id[p]]
     --- (the calendar shut and the field left: words typed that chose
     --- nothing are let go, and the field shows what is chosen)
@@ -1428,11 +1474,19 @@ fn _applied[p, t, e]
             return _closed[p, t, false]
         if p.read_only or t.dismissed
             return t
+        gui.focus_only[_keyed_id[p]]
         return _opened[p, t]
     if e.id eq _clear_id[p] and e.act eq 'press'
         t.chosen = calendar.no_days[]
         t.seen.typing = false
         t.seen.typed = ''
+        --- (the cross goes with what it cleared: the focus goes to the
+        --- field)
+        if p.owned
+            if _own_id[p] ne ''
+                gui.focus_only[_own_id[p]]
+        else
+            gui.focus[p.id, '']
         return t
     if e.id eq _today_id[p] and e.act eq 'press'
         d = calendar.today[p.zone]
@@ -1631,13 +1685,15 @@ fn _time_stepped[p, chosen, up]
 
 --- a key typed into the field while the calendar is open: up and down a
 --- week (a time in a time's picker, by its minutes), Page Up and Page Down a month (with Shift a year); Tab
---- closes it
+--- closes it, unless it brought the focus to the calendar
 fn _field_key[p, t, k]
     shift = ends[k, '+'] and len[k] gt 1
     key = k
     if shift
         key = slice[k, 0, len[k] - 1]
     if key eq 'Tab'
+        if _of_calendar[p, gui.focused_id[]]
+            return t
         return _closed[p, t, false]
     u = _unit[p]
     if u eq 'time'
@@ -2065,6 +2121,85 @@ test words_that_choose_nothing_are_let_go_when_the_field_is_left[]
     chosen = answered[p, chosen, away]
     not recall[_key[p], _fresh_seen[]].typing
     _days_words[chosen] eq '2024-03-05'
+
+--- a picker with a field after it on the page
+fn _shown_before[p, chosen, frame]
+    gui.show[lory.begin[frame], gui.column[[control[p, chosen], gui.field['after', '']]]]
+
+test tab_from_an_open_picker_goes_on_to_what_follows_it[]
+    gui.unfocus[]
+    p = date_picker['tabbed']
+    chosen = [calendar.day[2024, 3, 5]]
+    first = _shown_before[p, chosen, _screen[_press_at[899.0, 699.0]]]
+    chosen = answered[p, chosen, first]
+    b = first.boxes['tabbed']
+    opened = _shown_before[p, chosen, _screen[_press_at[b[0] + 5.0, b[1] + 5.0]]]
+    chosen = answered[p, chosen, opened]
+    is_open[p]
+    left = _shown_before[p, chosen, _screen[_typed_keys[['Tab'], false]]]
+    chosen = answered[p, chosen, left]
+    not is_open[p] and gui.focused_id[] eq 'after'
+    typed = _shown_before[p, chosen, _screen[_typed_words['x']]]
+    typed.events[0].id eq 'after' and typed.events[0].words eq 'x'
+    --- (from the calendar, the focus in it by a press on its arrow, Tab
+    --- goes on past the field, and with Shift back to it)
+    opened = _shown_before[p, chosen, _screen[_press_at[b[0] + 5.0, b[1] + 5.0]]]
+    chosen = answered[p, chosen, opened]
+    again = _shown_before[p, chosen, _screen['[]']]
+    chosen = answered[p, chosen, again]
+    g = again.boxes['tabbed:days']
+    turned = _shown_before[p, chosen, _screen[_press_at[g[0] + 10.0, g[1] + 10.0]]]
+    chosen = answered[p, chosen, turned]
+    gui.focused_id[] eq 'tabbed:days'
+    left = _shown_before[p, chosen, _screen[_typed_keys[['Tab'], false]]]
+    chosen = answered[p, chosen, left]
+    not is_open[p] and gui.focused_id[] eq 'after'
+    gui.open_layer[_popup_id[p]]
+    gui.focus_only[_days_id[p]]
+    back = _shown_before[p, chosen, _screen[_typed_keys[['Tab'], true]]]
+    chosen = answered[p, chosen, back]
+    not is_open[p] and gui.focused_id[] eq 'tabbed'
+
+--- what is chosen from a picker's calendar by keys alone once it is
+--- opened from the control of that id: Down, then Enter
+fn _chosen_from[p, chosen, id]
+    gui.unfocus[]
+    first = _shown_before[p, chosen, _screen[_press_at[899.0, 699.0]]]
+    chosen = answered[p, chosen, first]
+    gui.focus_only[id]
+    opened = _shown_before[p, chosen, _screen[_typed_keys[['Enter'], false]]]
+    chosen = answered[p, chosen, opened]
+    moved = _shown_before[p, chosen, _screen[_typed_keys[['ArrowDown'], false]]]
+    chosen = answered[p, chosen, moved]
+    entered = _shown_before[p, chosen, _screen[_typed_keys[['Enter'], false]]]
+    answered[p, chosen, entered]
+
+test a_calendar_opened_by_its_icon_or_the_programs_own_control_is_chosen_from_by_keys[]
+    march = [calendar.day[2024, 3, 5]]
+    p = custom[date_picker['mine'], gui.button['mine-button', 'Pick a day']]
+    _days_words[_chosen_from[p, march, 'mine-button']] eq '2024-03-12'
+    not is_open[p] and gui.focused_id[] eq 'mine-button'
+    --- (it hangs under the control)
+    gui.open_layer[_popup_id[p]]
+    shown = _shown_before[p, march, _screen['[]']]
+    b = shown.boxes['mine-button']
+    hung = shown.boxes['mine:popup']
+    hung[0] eq b[0] and hung[1] gte b[1] + b[3]
+    gui.close_layer[_popup_id[p]]
+    q = with_icon[date_picker['iconed']]
+    _days_words[_chosen_from[q, march, 'iconed:icon']] eq '2024-03-12'
+    not is_open[q] and gui.focused_id[] eq 'iconed'
+
+test the_cross_gives_its_focus_to_the_field_it_cleared[]
+    gui.unfocus[]
+    p = clearable[date_picker['crossed']]
+    chosen = [calendar.day[2024, 3, 5]]
+    first = _shown_before[p, chosen, _screen[_press_at[899.0, 699.0]]]
+    chosen = answered[p, chosen, first]
+    gui.focus_only[_clear_id[p]]
+    cleared = _shown_before[p, chosen, _screen[_typed_keys[['Enter'], false]]]
+    chosen = answered[p, chosen, cleared]
+    len[chosen] eq 0 and gui.focused_id[] eq 'crossed'
 
 --- the first day of the months a picker's calendar shows
 fn _month_shown[p]
