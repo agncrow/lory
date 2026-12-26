@@ -1026,7 +1026,8 @@ function hook() {
     const s = await asks(want, init);
     session = s;
     tell({ t: 'mode', ar: want === 'immersive-ar' });
-    s.addEventListener('end', () => { session = null; tell({ t: 'mode', ar: false }); });
+    // (a session may end in the middle of a press, which nothing ends then)
+    s.addEventListener('end', () => { session = null; let_go(); tell({ t: 'mode', ar: false }); });
     return s;
   };
 }
@@ -1703,13 +1704,14 @@ Crow.start({ canvas, module: MODULE, said: heard }).then(async (page) => {
   if (await page.vr_supported()) {
     const vr = document.getElementById('vr');
     vr.style.display = 'block';
-    vr.onclick = () => { mixed = false; page.enter_vr(); };
+    const go = (through) => { mixed = through; page.enter_vr().catch((e) => fail('the headset could not be entered: ' + (e && e.message ? e.message : e))); };
+    vr.onclick = () => go(false);
     let own = false;
     try { own = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { own = false; }
     if (own) {
       const through = document.getElementById('mixed');
       through.style.display = 'block';
-      through.onclick = () => { mixed = true; page.enter_vr(); };
+      through.onclick = () => go(true);
     }
   }
 }).catch((e) => fail(String(e && e.message ? e.message : e)));
