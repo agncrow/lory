@@ -55,6 +55,9 @@ CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Conte
 ADB = os.environ.get('LORY_ADB') or shutil.which('adb') or '/opt/homebrew/bin/adb'
 PORT = 3990
 DEVTOOLS = 9333
+# (the most the helper takes in one request: a design's file is a few KB, its
+# samples a few MB)
+MOST_BODY = 64 << 20
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
          '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
          '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json'}
@@ -813,7 +816,10 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                 root, rel = build, path[1:]
             else:
                 return self.send(404, 'nothing is served at ' + path + ' (the Studio\'s page is at /studio/)')
-            full = os.path.realpath(os.path.join(root, urllib.parse.unquote(rel)))
+            try:
+                full = os.path.realpath(os.path.join(root, urllib.parse.unquote(rel)))
+            except ValueError:
+                return self.send(404, 'there is no ' + path)
             if os.path.isdir(full):
                 full = os.path.join(full, 'index.html')
             if not (full == os.path.realpath(root) or full.startswith(os.path.realpath(root) + os.sep)) or not os.path.isfile(full):
@@ -837,10 +843,30 @@ def handler(build, headset, spec=(), tools=None, projects=None):
 
         def do_POST(self):
             u = urllib.parse.urlparse(self.path)
-            n = int(self.headers.get('Content-Length') or 0)
-            raw = self.rfile.read(n) if n else b''
+            said = (self.headers.get('Content-Length') or '0').strip()
+            if not re.fullmatch('[0-9]{1,12}', said):
+                return self.send(400, 'the request does not say how long its body is', more={'Connection': 'close'})
+            left = int(said)
             if not any(u.path.startswith(x) for x in ('/device/', '/spec/', '/flow/', '/project/')):
-                return self.send(404, 'nothing takes a POST at ' + u.path)
+                refused = (404, 'nothing takes a POST at ' + u.path)
+            elif not self.allowed():
+                refused = (403, 'the helper answers the Studio\'s page of this Mac only')
+            elif left > MOST_BODY:
+                refused = (413, 'a request\'s body is %d MB at most' % (MOST_BODY >> 20))
+            else:
+                refused = None
+            # (a page of any site open in the browser can send a body here, of
+            # any size: one that is refused is let go a piece at a time, never
+            # held, and never left to be taken for the next request)
+            while refused and left:
+                got = self.rfile.read(min(left, 1 << 16))
+                if not got:
+                    self.close_connection = True
+                    return
+                left -= len(got)
+            if refused:
+                return self.send(*refused)
+            raw = self.rfile.read(left)
             try:
                 body = json.loads(raw.decode('utf-8')) if raw else {}
             except ValueError:
