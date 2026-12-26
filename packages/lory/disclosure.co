@@ -8,12 +8,57 @@
 --- holds which folds are open (it keeps what the events say); a tree's
 --- open folders, its ticks and where its keys are, Lory holds.
 
+use bits
 use memory
 use lory
 use gui
 use icons
 use motion
 use menus
+
+--- what a painter is handed of several words, in one: a separator between
+--- them no words hold
+fn _packed[words]
+    join[words, char[31]]
+
+fn _unpacked[words]
+    split[words, char[31]]
+
+--- how wide each accordion and collapsible stood the last time it was
+--- drawn
+struct Widths [by]
+
+fn _widths[]
+    recall['lory.disclosure.widths', Widths[map['' = 0.0]]]
+
+fn _width_kept[d, id]
+    menus._scaling_met[d]
+    held = _widths[]
+    held.by[id] = d.w / d.s
+    remember['lory.disclosure.widths', held]
+    id
+
+--- a trigger's words in lines that leave `taken` CSS pixels of its width
+--- to its mark and its edges, by the width it stood at the frame before
+--- (at first, the page's); as they are where it stands no wider than its
+--- mark, as in a row
+fn _in_lines[c, id, words, size, taken]
+    wide = menus._page[c][0]
+    held = _widths[]
+    if id in held.by
+        wide = held.by[id]
+    if wide - taken lt 60.0
+        return split[words, '\n']
+    menus._broken[c, words, size, wide - taken]
+
+--- the lines drawn one under another, `step` pixels apart, midway down
+--- the control
+fn _lines_drawn[c, d, lines, size, step, ink]
+    y = d.y + (d.h - lory.line_height[c, size] - step * (len[lines] - 1)) / 2.0
+    for one in lines
+        c = lory.text[c, d.x + 12.0 * d.s, y, one, size, ink]
+        y = y + step
+    c
 
 --- ---- folds coming and going ----
 
@@ -111,8 +156,9 @@ fn fold[id, words, kids, off = false]
 --- under it (growing in over 300 ms). `open` holds the folds open (the
 --- program keeps it: `folds_open`); one at a time, or as many as are
 --- opened where `multiple`; the one open is closed by its trigger only
---- where `collapsible`. A press on a trigger, Enter or space opens or
---- closes its fold; the arrows up and down move the focus between the
+--- where `collapsible`. A trigger's words go on under themselves where
+--- they are longer than it is wide. A press on a trigger, Enter or space
+--- opens or closes its fold; the arrows up and down move the focus between the
 --- triggers, round past the ends, Home and End to the ends (passing those
 --- set aside, as Tab does). Its event: `change` (the accordion's id; the folds open
 --- after it, a space between)
@@ -128,7 +174,9 @@ fn accordion[c, id, folds, open, multiple = false, collapsible = false]
     for f in folds
         is_open = f.id in open
         how = '`_one[multiple]``_one[collapsible]``_one[is_open]``_one[f.off]`'
-        trigger = gui.drawn['`id`:`f.id`', _one[is_open], 0.0, 44.0, _fold_trigger, words = '`id`\t`f.id`\t`f.words`\t`how`\t`words_open`\t`all_ids`']
+        lines = _in_lines[c, id, f.words, 15.0, 50.0]
+        packed = _packed[[id, f.id, join[lines, '\n'], how, words_open, all_ids]]
+        trigger = gui.drawn['`id`:`f.id`', _one[is_open], 0.0, 44.0 + 21.0 * (len[lines] - 1), _fold_trigger, words = packed]
         if f.off
             --- (gui draws what it sets aside at 0.45 of what it is asked: the
             --- words are in the quieter ink already)
@@ -185,8 +233,8 @@ fn folds_after[open, which, multiple, collapsible]
 --- pointer's press, Enter and space opening or closing it, the arrows
 --- moving the focus along the triggers
 fn _fold_trigger[d]
-    parts = split[d.words, '\t']
-    group = parts[0]
+    parts = _unpacked[d.words]
+    group = _width_kept[d, parts[0]]
     me = parts[1]
     how = split[parts[3], '']
     multiple = how[0] eq '1'
@@ -217,7 +265,7 @@ fn _fold_trigger[d]
     ink = look.ink
     if off
         ink = look.muted
-    c = lory.text[c, d.x + 12.0 * s, d.y + (d.h - lory.line_height[c, 15.0 * s]) / 2.0, parts[2], 15.0 * s, ink]
+    c = _lines_drawn[c, d, split[parts[2], '\n'], 15.0 * s, 21.0 * s, ink]
     turn = 0.0
     if d.num gt 0.5
         turn = 180.0
@@ -248,11 +296,13 @@ fn _along[ids, me, key]
 
 --- ---- a collapsible ----
 
---- a trigger of `words` and, `open`, its `kids` under it (growing in over
+--- a trigger of `words` (in lines where they are longer than it is wide)
+--- and, `open`, its `kids` under it (growing in over
 --- 300 ms): a press on the trigger, Enter or space tells `toggle` (its
 --- id; 1 to open, 0 to close), and the program keeps `open`
 fn collapsible[c, id, words, kids, open]
-    trigger = gui.drawn[id, _one[open], 0.0, 40.0, _collapse_trigger, words = words]
+    lines = _in_lines[c, id, words, 14.0, 48.0]
+    trigger = gui.drawn[id, _one[open], 0.0, 40.0 + 20.0 * (len[lines] - 1), _collapse_trigger, words = join[lines, '\n']]
     k = _fold_shown[c, id, open]
     if k eq 0.0 and not open
         return gui.column[[trigger], gap = 0.0]
@@ -267,6 +317,7 @@ fn toggled[shown, id, open]
     out
 
 fn _collapse_trigger[d]
+    _width_kept[d, d.id]
     hit = d.pressed
     for k in d.keys
         if k eq 'Enter' or k eq ' '
@@ -281,7 +332,7 @@ fn _collapse_trigger[d]
         ground = look.hover
     c = lory.round_rect[c, d.x, d.y, d.w, d.h, 6.0 * s, ground]
     c = lory.round_outline[c, d.x, d.y, d.w, d.h, 6.0 * s, 1.0 * s, look.edge]
-    c = lory.text[c, d.x + 12.0 * s, d.y + (d.h - lory.line_height[c, 14.0 * s]) / 2.0, d.words, 14.0 * s, look.ink]
+    c = _lines_drawn[c, d, split[d.words, '\n'], 14.0 * s, 20.0 * s, look.ink]
     mark = 'plus'
     if d.num gt 0.5
         mark = 'minus'
@@ -512,7 +563,8 @@ fn tree_indent[]
 --- press on a folder opens or closes it, on a leaf chooses it, on a
 --- checkbox (where `checks`) ticks it (and all under it); a double press on
 --- a leaf tells `fold` (the program makes it a folder; Lory opens it). A
---- press is the main button's, begun and let go on the same row.
+--- press is the main button's, begun and let go on the same row. Words
+--- longer than the tree is wide are cut, an ellipsis after them.
 --- With the focus: the arrows up and down move along the rows shown;
 --- right opens a closed folder, or goes to an open one's first twig;
 --- left closes an open folder, or goes to the twig's folder; Home and End
@@ -784,9 +836,24 @@ fn _tree_painted[d, grove, checks]
             if open
                 icon = 'folder-open'
         c = icons.draw[c, icon, ix, y + (rh - 15.0 * s) / 2.0, 15.0 * s, look.muted]
-        c = lory.text[c, ix + 22.0 * s, y + (rh - lory.line_height[c, 14.0 * s]) / 2.0, l.words, 14.0 * s, ink]
+        tx = ix + 22.0 * s
+        said = _cut[c, l.words, 14.0 * s, d.x + d.w - 6.0 * s - tx]
+        c = lory.text[c, tx, y + (rh - lory.line_height[c, 14.0 * s]) / 2.0, said, 14.0 * s, ink]
         y = y + rh
     c
+
+--- words no wider than `room` pixels: as they are, or as many of their
+--- letters as leave room for the ellipsis after them
+fn _cut[c, words, size, room]
+    if lory.measure[c, words, size] lte room
+        return words
+    kept = ''
+    for ch in split[words, '']
+        longer = '`kept``ch`'
+        if lory.measure[c, '`longer`…', size] gt room
+            return '`kept`…'
+        kept = longer
+    kept
 
 fn _inside[x, y, b]
     x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
@@ -837,6 +904,7 @@ fn _begun[]
     remember['lory.disclosure.focus', Moving['']]
     remember['lory.disclosure.heights', Heights[map['' = 0.0], map['' = 0.0]]]
     remember['lory.disclosure.seen', Seen[map['' = true]]]
+    forget['lory.disclosure.widths']
     ''
 
 fn _folds[]
@@ -952,6 +1020,39 @@ test a_fold_grows_in_over_300_ms_and_shrinks_out[]
     full = _accordion_page[1600.0, '[]', ['b'], false, true]
     full.boxes['after'][1] eq y0 + tall
     fold_time[] eq 300.0
+
+--- a frame of a phone's page
+fn _phone_at[t, given]
+    lory.begin[json['{"t": `t`, "width": 320, "height": 667, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 320, "height": 667, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+fn _asked_page[t, given]
+    c = _phone_at[t, given]
+    long = 'Can the report be sent to people who are not in the project, and what do they see of it?'
+    folds = [fold['a', long, [gui.text['Yes.']]], fold['b', 'A tab\there', [gui.text['Yes.']], off = true], fold['c', 'Short ю', [gui.text['Yes.']]]]
+    gui.show[c, gui.column[[accordion[c, 'faq', folds, slice[[''], 0, 0], multiple = true], collapsible[c, 'more', long, [gui.text['Yes.']], false], tree[c, 'files', [leaf['f', 'the-figures-of-the-last-three-quarters-by-region.csvж']]]]]]
+
+--- on a phone a trigger's words go on under themselves, clear of its
+--- mark, the trigger as tall as they need; a twig's are cut at the tree's
+--- edge; and words with a tab in them are words
+test words_longer_than_a_phone_is_wide_are_in_lines_or_cut[]
+    _begun[]
+    _asked_page[0.0, '[]']
+    shown = _asked_page[16.0, '[]']
+    b = shown.boxes
+    c = shown.canvas
+    long = 'Can the report be sent to people who are not in the project, and what do they see of it?'
+    --- (272 wide: 222 for the words of a fold, 224 for a collapsible's)
+    b['faq:a'][3] eq 44.0 + 21.0 * (len[menus._broken[c, long, 15.0, 222.0]] - 1)
+    b['faq:a'][3] eq 107.0
+    b['faq:b'][3] eq 44.0
+    b['faq:c'][3] eq 44.0
+    b['more'][3] eq 40.0 + 20.0 * (len[menus._broken[c, long, 14.0, 224.0]] - 1)
+    --- (a tree's 272 less 46 before a twig's words and 6 after them)
+    lory.measure[c, _cut[c, long, 14.0, 220.0], 14.0] lte 220.0
+    --- (with no atlas, Lory keeps each letter new to it as missing)
+    'ю' in c.missing
+    not ('ж' in c.missing)
+    _told_words[_asked_page[32.0, _press[b['faq:c'][0] + 20.0, b['faq:c'][1] + 20.0]]] eq 'faq/change/c/0'
 
 fn _collapsible_page[t, given, open]
     c = _frame_at[t, given]
