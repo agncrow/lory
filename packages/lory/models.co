@@ -970,7 +970,10 @@ fn _bytes_say[data, at, word]
 
 --- the model of an STL file (its bytes):
 --- binary where its length is what its count of triangles needs, or where
---- none of its first five bytes begins `solid`; text otherwise. Binary:
+--- none of its first five bytes begins `solid`; text otherwise (a binary
+--- file's own header may begin `solid`: it is binary still where it holds
+--- bytes past its triangles, for a text's letters read as a count ask for
+--- far more than any file has). Binary:
 --- each triangle's normal on its three corners, and where the header says
 --- `COLOR=`, each triangle's colour (five bits each of its 15, or the
 --- header's colour where its top bit is set) in linear light. Text: each
@@ -985,7 +988,7 @@ fn read_stl[data]
     if 84 + faces * 50 eq n
         return _stl_binary[data, faces]
     for off in range[5]
-        if _bytes_say[data, off, 'solid']
+        if _bytes_say[data, off, 'solid'] and 84 + faces * 50 gt n
             return _stl_text[_decoded[data]]
     _stl_binary[data, faces]
 
@@ -1072,9 +1075,14 @@ fn _after_word[t, word]
             rest = slice[rest, len[before] + len[whole], len[rest]]
     out
 
---- a text STL's solids
+--- a text STL's solids (a text that holds none, or that ends inside one,
+--- cannot be read)
 fn _stl_text[t]
-    cls = _space_class[]
+    after = split[t, 'endsolid']
+    if matches[after[len[after] - 1], '[\r\n][\t ]*facet']
+        return _failed['the STL file ends inside a solid: no endsolid follows its last facet']
+    if len[after] eq 1
+        return _failed['an STL file\'s text holds its triangles from solid to endsolid; this one holds no solid']
     positions = []
     normals = []
     groups = []
@@ -1085,7 +1093,8 @@ fn _stl_text[t]
     for i in range[len[solids]]
         s = solids[i]
         first = vertices
-        named = find[s, 'solid`cls`([^\n\r\x{2028}\x{2029}]+)']
+        --- (its name is what follows on its own line: one of none has none)
+        named = find[s, 'solid[\t ]([^\n\r\x{2028}\x{2029}]+)']
         name = ''
         if named.ok
             name = '`named.groups[1]`'
@@ -3541,6 +3550,26 @@ test compressed_points_are_unpacked_and_a_size_no_such_data_makes_is_refused[]
     cloud.parts[0].geometry.positions[6] eq 1.0
     'not LZF' in read_pcd[concat[concat[concat[head, packed], _whole_chunk[1000000, 4, true]], ones]].failure
     'not LZF' in read_pcd[concat[concat[concat[head, packed], _whole_chunk[16, 4, true]], ones]].failure
+
+test a_text_stl_that_is_cut_short_or_holds_no_solid_says_so[]
+    'holds no solid' in read_stl[sys.bytes['']].failure
+    'holds no solid' in read_stl[sys.bytes['hello']].failure
+    facet = 'facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n'
+    'ends inside a solid' in read_stl[sys.bytes['solid a\n`facet`']].failure
+    'ends inside a solid' in read_stl[sys.bytes['solid a\n`facet`endsolid a\nsolid b\n`facet`']].failure
+    --- (a name is its line's rest, whatever words it holds; none is none)
+    named = read_stl[sys.bytes['solid of one facet\n`facet`endsolid of one facet\nsolid\n`facet`endsolid\n']]
+    vertex_total[named] eq 6
+    named.parts[0].materials[0].name eq 'of one facet'
+    named.parts[0].materials[1].name eq ''
+    --- (a binary file whose own header begins `solid`, with two bytes past
+    --- its last triangle)
+    triangles = stl_bytes[named]
+    letters = sys.bytes['solid']
+    for k in range[5]
+        triangles = set[triangles, k, sys.byte[letters, k]]
+    vertex_total[read_stl[triangles]] eq 6
+    vertex_total[read_stl[concat[triangles, sys.bytes[2]]]] eq 6
 
 test a_short_stl_reads_as_text_and_a_short_vtk_reads[]
     --- (an STL file shorter than its 84-byte binary header is text; a VTK
