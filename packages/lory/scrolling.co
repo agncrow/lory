@@ -13,11 +13,11 @@
 ---   frame, a scroll to a place over a time: `smooth`, `smooth_wheel`,
 ---   `smooth_to`, `smooth_frame`.
 --- - A scroll area: a viewport the program holds, scrolled by the
----   wheel, the keys, a thumbstick and its own bar (shown over it, on hover
----   by default, hidden 600 ms after), a thumb to drag and a track to
----   press: `area_of`, `area_scrolled`, `area_view`, `area_heard`.
+---   wheel, the keys, a finger, a thumbstick and its own bar (shown over
+---   it, on hover by default, hidden 600 ms after), a thumb to drag and a
+---   track to press: `area_of`, `area_scrolled`, `area_view`, `area_heard`.
 --- - Full-page sections: sections moved one at a time at a speed and an
----   easing, the keyboard, the wheel's rule, navigation dots and anchors,
+---   easing, the keyboard, the wheel's rule, a finger, navigation dots and anchors,
 ---   loops and continuous scrolling, slides with arrows, fitting to a
 ---   section, the responsive fallback, lazy loading, sections taller than
 ---   the page, callbacks as events: `pages`, `paged`, `pages_view`,
@@ -883,7 +883,7 @@ fn page_options[speed = 700.0, easing = 'ease', loop_top = false, loop_bottom = 
 --- and `media_pause`), when (ms), the section (its place
 --- among the sections shown) and where to, the slide and where to (-1:
 --- none), the direction ('down', 'up', 'left', 'right', 'none', '' at the
---- start), what moved it (`trigger`: 'key', 'wheel', 'dots',
+--- start), what moved it (`trigger`: 'key', 'wheel', 'touch', 'dots',
 --- 'slide_dots', 'arrow', 'menu'; '' for none; the last one is kept for a move the program or the address asks for) and a number
 --- (a section's inner scroll, `after_responsive`'s 1 or 0)
 struct Told [name, t, section, to, slide, to_slide, direction, trigger, num]
@@ -914,8 +914,9 @@ struct Undo [at, slides_at, move, busy, order, top, hash, history, history_at, t
 --- is narrower or lower than its responsive bounds, the wrapper's CSS
 --- transition as it is written, what a refusal puts back, the time
 --- it was last brought to, its box on the page when last shown (CSS
---- pixels; none before it is shown), and what scrolled inside it then
-struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested]
+--- pixels; none before it is shown), what scrolled inside it then, and the
+--- finger drawn along it
+struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested, finger]
 
 fn _no_told[]
     slice[[Told['', 0.0, -1, -1, -1, -1, '', '', 0.0]], 0, 0]
@@ -948,7 +949,7 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
             order = push[order, i]
         i = i + 1
     history = push[push[_texts[], ''], address]
-    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[]]
+    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[], _no_finger[]]
     if len[order] gt 0
         p.at = order[0]
     if len[sections] eq 0
@@ -1530,6 +1531,20 @@ fn page_inner[p, y, t]
     if i lt 0
         return p
     was = p.inner[i]
+    p = _inner_to[p, y, t]
+    at = p.inner[i]
+    if at eq was or t lt p.busy
+        return p
+    if at gt was and at gte _inner_most[p, i]
+        return _down[p, t, p.trigger]
+    if at lt was and at lte 0.0
+        return _up[p, t, p.trigger]
+    p
+
+--- (and tells it, without moving on)
+fn _inner_to[p, y, t]
+    i = p.at
+    was = p.inner[i]
     at = _clamped[0.0, _inner_most[p, i], y]
     if at eq was
         return p
@@ -1542,14 +1557,7 @@ fn page_inner[p, y, t]
     slide = -1
     if p.sections[i].slides gt 0
         slide = p.slides_at[i]
-    p = _tell[p, 'on_scroll_overflow', t, _position[p, i], -1, slide, -1, direction, '', at]
-    if t lt p.busy
-        return p
-    if direction eq 'down' and at gte _inner_most[p, i]
-        return _down[p, t, p.trigger]
-    if direction eq 'up' and at lte 0.0
-        return _up[p, t, p.trigger]
-    p
+    _tell[p, 'on_scroll_overflow', t, _position[p, i], -1, slide, -1, direction, '', at]
 
 --- whether a section is scrolled inside as far as it goes that way
 fn _inner_at_edge[p, delta]
@@ -2018,12 +2026,20 @@ fn page_section_tall[p, i]
 --- What scrolls inside a section takes the wheel first, until it comes to
 --- its end; a swipe more across than down moves no section; a key typed in
 --- a field, under a dialog, or that the control with the focus takes for
---- itself (a slider's arrows, a button's space) is not the sections'
+--- itself (a slider's arrows, a button's space) is not the sections'. A
+--- finger drawn a twentieth of the page up or down moves them by one, to
+--- a side the slides
 fn paged[c, p]
     t = lory.time[c]
     s = lory.px[c]
     p = pages_at[p, t]
+    f = p.finger
+    f.fresh = false
+    p.finger = f
     for e in lory.events[c]
+        p.finger = _finger_after[c, p.finger, p.box, p.nested, e]
+        if e.on eq 'move' and e.device eq 'touch' and e.id eq p.finger.id
+            p = _pages_drawn_along[p, e.x / s, e.y / s, t]
         if e.on eq 'key' and _key_is_theirs[c, p, e.key]
             p = page_key[p, e.key, t, shift = e.shift]
         if e.on eq 'wheel' and (page_free[p] or abs[e.dy] gt abs[e.dx])
@@ -2031,6 +2047,54 @@ fn paged[c, p]
             y = e.y / s
             if _reaches[c, p.box, x, y] and not _turned_inside[p.nested, x, y, e.dy]
                 p = page_wheel[p, e.dy, t]
+    p
+
+--- the sections moved by the finger drawn along them to (x, y), CSS
+--- pixels: a page that scrolls freely and a section taller than the page
+--- follow it as far as they go; else it moves one on or back, once
+fn _pages_drawn_along[p, x, y, t]
+    f = p.finger
+    up = f.y - y
+    left = f.x - x
+    if p.at lt 0
+        return p
+    if abs[up] gte abs[left] and (page_free[p] or not _inner_at_edge[p, up])
+        if not _finger_scrolls[f, abs[up]]
+            return p
+        was = p.y
+        in_was = p.inner[p.at]
+        p.trigger = 'touch'
+        if page_free[p]
+            p = page_scrolled[p, p.y + up, t]
+            f.y = f.y + was - p.y
+        else
+            --- (at its foot the next section waits for another swipe)
+            p = _inner_to[p, in_was + up, t]
+            f.y = f.y + in_was - p.inner[p.at]
+        f.going = true
+        p.finger = f
+        return p
+    if f.going or t lt p.busy
+        return p
+    if abs[left] gt abs[up]
+        if f.on_side
+            --- (a swipe of the carousel it stands on)
+            if abs[left] gte 8.0
+                p.finger = _no_finger[]
+            return p
+        if page_slide[p] gte 0 and abs[left] gte p.view_w / 20.0 and _finger_scrolls[f, abs[left]]
+            p.finger = _no_finger[]
+            p.trigger = 'touch'
+            if left gt 0.0
+                return page_slide_right[p, t]
+            return page_slide_left[p, t]
+        return p
+    if abs[up] gte p.view_h / 20.0 and _finger_scrolls[f, abs[up]]
+        p.finger = _no_finger[]
+        p.trigger = 'touch'
+        if up gt 0.0
+            return page_down[p, t]
+        return page_up[p, t]
     p
 
 fn _over_box[box, x, y]
@@ -2118,6 +2182,81 @@ fn _turned_inside[windows, x, y, dy]
         if _over_box[w, x, y] and ((dy gt 0.0 and w[5] - w[4] gt 0.5) or (dy lt 0.0 and w[4] gt 0.5))
             return true
     false
+
+--- a finger set down on what scrolls: its id ('': none), where it was when
+--- what it scrolls last followed it (CSS pixels), whether it scrolls it,
+--- the controls there that keep a finger to themselves, those that keep one
+--- drawn to a side (a carousel), whether it stands on one of these, and
+--- whether it was set down this frame (what it pressed is known in the next)
+struct Finger [id, x, y, going, keeps, sides, on_side, fresh]
+
+fn _no_finger[]
+    Finger['', 0.0, 0.0, false, _texts[], _texts[], false, false]
+
+--- the finger after an event of the frame's: set down in `box`, where
+--- nothing lies over it and nothing inside it (`windows`) scrolls; lifted
+fn _finger_after[c, f, box, windows, e]
+    if e.device ne 'touch'
+        return f
+    if e.on eq 'up' and e.id eq f.id
+        return _no_finger[]
+    if e.on ne 'down'
+        return f
+    x = e.x / lory.px[c]
+    y = e.y / lory.px[c]
+    if not _reaches[c, box, x, y]
+        return f
+    for w in windows
+        if w[5] gt 0.5 and _over_box[w, x, y]
+            return f
+    Finger[e.id, x, y, false, _texts[], _texts[], false, true]
+
+--- whether what it was set down on scrolls by the finger, `gone` CSS
+--- pixels from there: from its eighth pixel on, but where it moves
+--- something itself (a slider, a control the program draws, an item it
+--- drags). What it had pressed is let go
+fn _finger_scrolls[f, gone]
+    if f.going
+        return true
+    if f.fresh or gone lt 8.0
+        return false
+    held = recall['lory.gui', gui._fresh[]]
+    drags = split[recall['lory.fingers', gui.Event['', '', '', 0.0]].words, ' ']
+    if held.drag ne '' or held.press in f.keeps or f.id in drags
+        return false
+    held.press = ''
+    remember['lory.gui', held]
+    true
+
+--- the controls in `n` that keep a finger to themselves: a slider, and
+--- what the program draws; one of these marked `pans` keeps it only where
+--- it is drawn to a side, as a carousel does
+fn _finger_keepers[f, n]
+    if n.id ne '' and (n.tag eq 'slider' or n.tag eq 'drawn')
+        if 'pans' in n.opts
+            f.sides = push[f.sides, n.id]
+        else
+            f.keeps = push[f.keeps, n.id]
+    for k in n.kids
+        f = _finger_keepers[f, k]
+    f
+
+--- (known as what scrolls is drawn in the frame the finger is set down,
+--- and where they stand once it is shown)
+fn _finger_noted[f, id, n]
+    if f.fresh
+        remember['lory.scrolling.finger:`id`', _finger_keepers[f, n]]
+    n
+
+fn _finger_known[f, id, boxes]
+    if not f.fresh
+        return f
+    known = recall['lory.scrolling.finger:`id`', f]
+    f.keeps = known.keeps
+    for one in known.sides
+        if one in boxes and _over_box[boxes[one], f.x, f.y]
+            f.on_side = true
+    f
 
 --- the control of the section shown that has the focus, and the keys it
 --- takes for itself
@@ -2227,7 +2366,7 @@ fn pages_view[p, faces, id = 'pages', fading = false]
         if p.o.nav_side eq 'left'
             side = 'left'
         body = gui.overlay[body, dots, anchor = side]
-    body
+    _finger_noted[p.finger, id, body]
 
 --- the fading effect's sections at `t`: the one left, the one come to,
 --- and how far the one come to has faded in (the move's own share, eased
@@ -2366,6 +2505,7 @@ fn pages_heard[p, shown, id = 'pages']
     if id in shown.boxes
         p.box = shown.boxes[id]
     p.nested = _scrollers_in[shown, id]
+    p.finger = _finger_known[p.finger, id, shown.boxes]
     for e in shown.events
         if e.id eq '`id`:dots' and e.act eq 'dot'
             p = page_dot[p, int[e.num], p.now]
@@ -2385,11 +2525,12 @@ fn pages_heard[p, shown, id = 'pages']
 --- whether the pointer is over it, when it last left or last
 --- scrolled, the frame's time, its box on the page, the smooth scroll
 --- it runs where asked (`glide`: a smooth scroll; none: false), whether its
---- thumb is held, and what scrolled inside it as last shown
-struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding, held, nested]
+--- thumb is held, what scrolled inside it as last shown, and the finger
+--- drawn along it
+struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding, held, nested, finger]
 
 fn area_of[bar = 'hover', delay = 600.0, glide = false]
-    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0], false, _no_windows[]]
+    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0], false, _no_windows[], _no_finger[]]
 
 --- how far it can scroll
 fn area_most[a]
@@ -2482,12 +2623,13 @@ fn area_at[a, t]
 
 --- the frame taken by the area: its time, the pointer over it or gone,
 --- the wheel over it (a thumbstick's too, in a headset), but for what an
---- area inside it takes first, until it comes to its end
+--- area inside it takes first, until it comes to its end; and a finger
+--- drawn along it
 fn area_scrolled[c, a]
     _area_taken[c, a, true]
 
 --- (`shifted`: a wheel turned with Shift held scrolls it too; a grid goes
---- across by it)
+--- across by it, and by a finger drawn to a side)
 fn _area_taken[c, a, shifted]
     t = lory.time[c]
     s = lory.px[c]
@@ -2497,7 +2639,14 @@ fn _area_taken[c, a, shifted]
     over = a.over
     if c.there
         over = _over_box[a.box, lory.pointer_x[c] / s, lory.pointer_y[c] / s]
+    f = a.finger
+    f.fresh = false
+    a.finger = f
     for e in lory.events[c]
+        if area_most[a] gt 0.0 or not shifted
+            a.finger = _finger_after[c, a.finger, a.box, a.nested, e]
+        if e.on eq 'move' and e.device eq 'touch' and e.id eq a.finger.id
+            a = _area_drawn_along[a, e.x / s, e.y / s, not shifted, t]
         if e.on eq 'move' or e.on eq 'down' or e.on eq 'up'
             over = _over_box[a.box, e.x / s, e.y / s]
         if e.on eq 'leave'
@@ -2510,6 +2659,31 @@ fn _area_taken[c, a, shifted]
     if a.over and not over
         a.left_t = t
     a.over = over
+    a
+
+--- the area scrolled by the finger drawn along it to (x, y), CSS pixels,
+--- up or down (`across`: it goes to a side too)
+fn _area_drawn_along[a, x, y, across, t]
+    f = a.finger
+    gone = abs[y - f.y]
+    aside = abs[x - f.x]
+    if f.on_side and not f.going and aside gt gone
+        --- (a swipe of the carousel it stands on)
+        if aside gte 8.0
+            a.finger = _no_finger[]
+        return a
+    if across
+        gone = max[gone, aside]
+    if not _finger_scrolls[f, gone]
+        return a
+    was = a.top
+    a = area_to[a, a.top + f.y - y, t]
+    if a.smooth
+        a.gliding = smooth_to[smooth_limit[a.gliding, area_most[a]], a.top, immediate = true]
+    f.going = true
+    --- (at its end it waits there for the finger to come back)
+    f.y = f.y + was - a.top
+    a.finger = f
     a
 
 --- the area drawn: its content (`kids`, a column as wide as the area once
@@ -2526,7 +2700,7 @@ fn area_view[a, id, tall, kids]
     --- (laid over room its own height, so that gui's scroll only clips it)
     body = gui.scroll[id, tall, [gui.overlay[_ground[0.0, tall, ''], inner, anchor = 'top_left']]]
     if area_most[a] lte 0.0 or a.tall lte 0.0
-        return body
+        return _finger_noted[a.finger, id, body]
     --- (a bar that is hidden is laid too, of no height, where no pointer
     --- reaches it: Tab comes to it all the same, and it shows for as long
     --- as it has the focus)
@@ -2536,7 +2710,7 @@ fn area_view[a, id, tall, kids]
     words = '`a.content` `a.tall`'
     bar = gui.drawn['`id`:bar', a.top, 10.0, high, _area_bar_painted, lo = 0.0, hi = area_most[a], words = words]
     bar.opts['scrolls'] = id
-    gui.overlay[body, bar, anchor = 'top_right']
+    _finger_noted[a.finger, id, gui.overlay[body, bar, anchor = 'top_right']]
 
 --- the bar: a track 10 wide, its thumb; a press on the thumb grabs it
 --- where pressed, one on the track centres the thumb there; dragged, it
@@ -2601,6 +2775,7 @@ fn _area_told[a, shown, id]
     if top_id in shown.boxes and end_id in shown.boxes
         a.content = shown.boxes[end_id][1] - shown.boxes[top_id][1]
     a.nested = _scrollers_in[shown, id]
+    a.finger = _finger_known[a.finger, id, shown.boxes]
     for e in shown.events
         if e.id eq '`id`:bar' and e.act eq 'change'
             a = area_to[a, e.num, a.now]
@@ -2871,7 +3046,7 @@ fn grid_left[g, left]
 
 --- the frame taken by the grid: its rows' scroll, and the wheel across
 --- over it moving it across, or turned down with Shift held (which a Mac's
---- browser tells as a wheel across already)
+--- browser tells as a wheel across already), or a finger drawn to a side
 fn grid_scrolled[c, g]
     s = lory.px[c]
     rows = g.rows
@@ -2883,6 +3058,16 @@ fn grid_scrolled[c, g]
             if by eq 0.0 and e.shift
                 by = e.dy
             g = grid_left[g, g.left + by]
+        if e.on eq 'move' and e.device eq 'touch' and e.id eq g.rows.area.finger.id and g.rows.area.finger.going
+            rows = g.rows
+            a = rows.area
+            f = a.finger
+            was = g.left
+            g = grid_left[g, g.left + f.x - e.x / s]
+            f.x = f.x + was - g.left
+            a.finger = f
+            rows.area = a
+            g.rows = rows
     g
 
 --- the grid drawn: for each row drawn, room before the first column
@@ -4161,3 +4346,190 @@ test with_the_fading_effect_a_section_fades_in_over_the_one_left[]
     shown.boxes['pages:1'][1] eq 0.0
     p = pages_at[p, 1000.0]
     page_fading[p, 1000.0] eq Fade[1, 1, 1.0]
+
+--- ---- a finger drawn along what scrolls ----
+
+fn _touch[on, id, x, y]
+    '{"type": "`on`", "device": "touch", "id": `id`, "x": `x`, "y": `y`, "button": 0}'
+
+--- an area 200 high shown in a frame: twenty buttons, a slider before
+--- them; a layer over it where one is given
+struct Shown [a, told, boxes]
+
+fn _buttons_framed[a, c, over]
+    a = area_scrolled[c, a]
+    kids = [gui.slider['loud', 5.0, 0.0, 10.0]]
+    i = 0
+    while i lt 20
+        kids = push[kids, gui.button['b`i`', 'Button `i`']]
+        i = i + 1
+    tree = gui.column[concat[[gui.sized[area_view[a, 'list', 200.0, kids], 300.0]], over], gap = 0.0]
+    shown = gui.show_at[c, tree, 0.0, 0.0, 900.0, gui.dark[]]
+    ended = lory.end[shown.canvas]
+    a.now = a.now + 0.0 * ended
+    told = _texts[]
+    for e in shown.events
+        told = push[told, '`e.id` `e.act`']
+    Shown[area_heard[a, shown, 'list'], told, shown.boxes]
+
+--- a finger's events, one a frame
+fn _drawn_in[a, t, over, points, id = 1]
+    one = _buttons_framed[a, _frame_of[t, []], over]
+    told = _texts[]
+    i = 0
+    while i lt len[points]
+        on = 'move'
+        if i eq 0
+            on = 'down'
+        if i eq len[points] - 1
+            on = 'up'
+        t = t + 16.0
+        one = _buttons_framed[one.a, _frame_of[t, [_touch[on, id, points[i][0], points[i][1]]]], over]
+        told = concat[told, one.told]
+        i = i + 1
+    one.told = told
+    one
+
+test a_finger_drawn_along_a_scroll_area_scrolls_it_and_presses_nothing[]
+    none = slice[[gui.space[0.0]], 0, 0]
+    one = _drawn_in[area_of[], 0.0, none, [[60.0, 100.0]]]
+    one = _drawn_in[one.a, 100.0, none, [[60.0, 100.0], [60.0, 95.0], [60.0, 95.0]]]
+    --- (5 pixels are a tap's)
+    one.a.top eq 0.0 and len[one.told] eq 1
+    one = _drawn_in[one.a, 200.0, none, [[60.0, 100.0], [60.0, 80.0], [60.0, 40.0], [60.0, 40.0]], id = 2]
+    one.a.top eq 60.0 and len[one.told] eq 0
+    --- (at its top it waits for the finger to come back)
+    one = _drawn_in[one.a, 300.0, none, [[60.0, 20.0], [60.0, 80.0], [60.0, 120.0], [60.0, 90.0], [60.0, 50.0], [60.0, 50.0]], id = 3]
+    one.a.top eq 30.0
+    one = _drawn_in[one.a, 500.0, none, [[60.0, 190.0], [60.0, 180.0], [60.0, -100000.0], [60.0, -100000.0]], id = 4]
+    one.a.top eq area_most[one.a]
+
+--- a slider, what the program draws, and an item dragged keep it; and
+--- what lies under a dialog is not reached
+test a_finger_that_moves_a_control_scrolls_nothing_round_it[]
+    none = slice[[gui.space[0.0]], 0, 0]
+    first = _drawn_in[area_of[], 0.0, none, [[60.0, 100.0]]]
+    b = first.boxes['loud']
+    on = [[b[0] + 60.0, b[1] + b[3] / 2.0], [b[0] + 80.0, b[1] - 20.0], [b[0] + 100.0, b[1] - 40.0], [b[0] + 100.0, b[1] - 40.0]]
+    one = _drawn_in[first.a, 100.0, none, on]
+    one.a.top eq 0.0 and 'loud change' in one.told
+    remember['lory.fingers', gui.Event['', 'drag', '6 7', 0.0]]
+    one = _drawn_in[first.a, 200.0, none, [[60.0, 100.0], [60.0, 60.0], [60.0, 60.0]], id = 7]
+    one.a.top eq 0.0
+    remember['lory.fingers', gui.Event['', 'drag', '', 0.0]]
+    one = _drawn_in[first.a, 300.0, none, [[60.0, 100.0], [60.0, 60.0], [60.0, 60.0]], id = 7]
+    one.a.top eq 40.0
+    ask = [gui.layer['ask', [gui.text['Sure?'], gui.button['yes', 'Yes']], place = 'center', modal = true]]
+    one = _drawn_in[first.a, 400.0, ask, [[60.0, 100.0]]]
+    one = _drawn_in[one.a, 500.0, ask, [[60.0, 100.0], [60.0, 60.0], [60.0, 60.0]], id = 8]
+    one.a.top eq 0.0
+
+--- (`marked`: the control drawn leaves a finger drawn up or down, as a
+--- carousel's does)
+fn _over_drawn[marked, points]
+    a = area_of[]
+    own = gui.drawn['own', 0.0, 200.0, 60.0, _ground_painted]
+    if marked
+        own.opts['pans'] = 'y'
+    t = 0.0
+    frames = [_texts[], [_touch['down', 9, 40.0, 40.0]]]
+    for at in points
+        frames = push[frames, [_touch['move', 9, at[0], at[1]]]]
+    for given in push[frames, [_touch['up', 9, 40.0, 40.0]]]
+        c = _frame_of[t, given]
+        a = area_scrolled[c, a]
+        shown = gui.show_at[c, gui.sized[area_view[a, 'list', 200.0, concat[[own], _rows[40]]], 300.0], 0.0, 0.0, 900.0, gui.dark[]]
+        ended = lory.end[shown.canvas]
+        a.now = a.now + 0.0 * ended
+        a = area_heard[a, shown, 'list']
+        t = t + 16.0
+    a.top
+
+test a_control_that_goes_across_leaves_a_finger_drawn_up_to_what_scrolls[]
+    _over_drawn[false, [[40.0, 10.0]]] eq 0.0
+    _over_drawn[true, [[40.0, 10.0]]] eq 30.0
+    --- (drawn to a side, it is the control's until it is lifted)
+    _over_drawn[true, [[100.0, 30.0], [100.0, -60.0]]] eq 0.0
+    --- (and so in a section that has slides)
+    p = pages[[section[name = 'one', slides = 2], section[name = 'two']], 900.0, 700.0, page_options[], t = 0.0]
+    own = gui.drawn['own', 0.0, 200.0, 60.0, _ground_painted]
+    own.opts['pans'] = 'y'
+    ats = _ints[]
+    for y in [30.0, 300.0]
+        t = 1000.0 + y
+        for given in [_texts[], [_touch['down', 9, 180.0, y]], [_touch['move', 9, 60.0, y]], [_touch['up', 9, 60.0, y]]]
+            c = _frame_of[t, given]
+            p = paged[c, p]
+            shown = gui.show_at[c, pages_view[p, [own, gui.text['one b'], gui.text['two']]], 0.0, 0.0, 900.0, gui.dark[]]
+            ended = lory.end[shown.canvas]
+            p.now = p.now + 0.0 * ended
+            p = pages_heard[p, shown]
+            t = t + 16.0
+        ats = push[ats, page_slide[p]]
+    ats eq [0, 1]
+
+test a_finger_in_an_area_in_an_area_scrolls_the_one_it_is_on[]
+    none = slice[[gui.space[0.0]], 0, 0]
+    both = _nested_framed[area_of[], area_of[], _frame_of[0.0, []], none]
+    both = _nested_framed[both[0], both[1], _frame_of[16.0, []], none]
+    both = _nested_framed[both[0], both[1], _frame_of[32.0, [_touch['down', 1, 100.0, 100.0]]], none]
+    both = _nested_framed[both[0], both[1], _frame_of[48.0, [_touch['move', 1, 100.0, 70.0]]], none]
+    both = _nested_framed[both[0], both[1], _frame_of[64.0, [_touch['up', 1, 100.0, 70.0]]], none]
+    both[0].top eq 0.0 and both[1].top eq 30.0
+    both = _nested_framed[both[0], both[1], _frame_of[80.0, [_touch['down', 2, 100.0, 250.0]]], none]
+    both = _nested_framed[both[0], both[1], _frame_of[96.0, [_touch['move', 2, 100.0, 210.0]]], none]
+    both[0].top eq 40.0 and both[1].top eq 30.0
+
+test a_finger_moves_a_grid_both_ways[]
+    g = _grid_framed[grid_of[1000, 100, 21.0, 100.0], _frame_of[0.0, []]]
+    g = _grid_framed[g, _frame_of[16.0, [_touch['down', 1, 200.0, 200.0]]]]
+    g = _grid_framed[g, _frame_of[32.0, [_touch['move', 1, 160.0, 197.0]]]]
+    g.left eq 40.0
+    g = _grid_framed[g, _frame_of[48.0, [_touch['move', 1, 150.0, 150.0]]]]
+    g.left eq 50.0 and g.rows.area.top gt 30.0
+    g = _grid_framed[g, _frame_of[64.0, [_touch['up', 1, 150.0, 150.0]]]]
+    g = _grid_framed[g, _frame_of[80.0, [_touch['move', 1, 10.0, 10.0]]]]
+    g.left eq 50.0
+
+fn _fingered[p, t, points, id = 1]
+    i = 0
+    while i lt len[points]
+        on = 'move'
+        if i eq 0
+            on = 'down'
+        if i eq len[points] - 1
+            on = 'up'
+        p = _framed[p, _frame_of[t, [_touch[on, id, points[i][0], points[i][1]]]]]
+        t = t + 16.0
+        i = i + 1
+    p
+
+--- drawn a twentieth of the page (35 of 700, 45 of 900) it moves them by
+--- one, and by no more however far it goes on
+test a_finger_drawn_along_the_sections_moves_them_by_one[]
+    p = _framed[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []]]
+    p = _fingered[p, 16.0, [[300.0, 500.0], [300.0, 470.0], [300.0, 470.0]]]
+    p.at eq 0
+    p = _fingered[p, 100.0, [[300.0, 500.0], [300.0, 460.0], [300.0, 300.0], [300.0, 100.0], [300.0, 100.0]], id = 2]
+    p.at eq 1 and p.move.trigger eq 'touch'
+    p = _framed[p, _frame_of[2000.0, []]]
+    p = _fingered[p, 2016.0, [[300.0, 500.0], [300.0, 400.0], [300.0, 400.0]], id = 3]
+    p = _framed[p, _frame_of[4000.0, []]]
+    p.at eq 2 and page_slide[p] eq 0
+    p = _fingered[p, 4016.0, [[500.0, 500.0], [440.0, 510.0], [440.0, 510.0]], id = 4]
+    p = _framed[p, _frame_of[6000.0, []]]
+    p.at eq 2 and page_slide[p] eq 1
+    p = _fingered[p, 6016.0, [[300.0, 100.0], [310.0, 160.0], [310.0, 160.0]], id = 5]
+    p = _framed[p, _frame_of[8000.0, []]]
+    p.at eq 1
+
+test a_finger_scrolls_a_tall_section_and_a_free_page_as_far_as_it_goes[]
+    tall = [section[name = 'one', content = 1000.0], section[name = 'two']]
+    p = _framed[pages[tall, 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []]]
+    p = _fingered[p, 16.0, [[300.0, 600.0], [300.0, 500.0], [300.0, 100.0], [300.0, 0.0], [300.0, 0.0]]]
+    p.at eq 0 and p.inner[0] eq 300.0
+    p = _fingered[p, 100.0, [[300.0, 600.0], [300.0, 500.0], [300.0, 500.0]], id = 2]
+    p.at eq 1
+    p = _framed[pages[_three[], 900.0, 700.0, page_options[auto = false], t = 0.0], _frame_of[0.0, []]]
+    p = _fingered[p, 16.0, [[300.0, 600.0], [300.0, 500.0], [300.0, 480.0], [300.0, 480.0]]]
+    page_offset[p] eq 120.0
