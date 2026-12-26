@@ -189,9 +189,9 @@ fn _opened_rows[t, rows]
 fn _places_of_rows[rows]
     at = _no_places[]
     i = 0
-    while i lt len[rows]
-        if not (rows[i].id in at)
-            at = set[at, rows[i].id, i]
+    for r in rows
+        if not (r.id in at)
+            at = set[at, r.id, i]
         i = i + 1
     at
 
@@ -208,11 +208,12 @@ fn laid_with[t, m, sel, spans_by]
     columns = dt.drawn_columns[t]
     places = _no_places[]
     i = 0
-    while i lt len[columns]
-        places = set[places, columns[i].id, i]
+    for c in columns
+        places = set[places, c.id, i]
         i = i + 1
     sp = span_index[t, m, spans_by]
-    k = Laid[t, m, display, at, m.page.rows, columns, places, sel, sp, _no_bounds[]]
+    page = m.page.rows
+    k = Laid[t, m, display, at, page, columns, places, sel, sp, _no_bounds[]]
     k.merges = merge_bounds[k]
     k
 
@@ -485,16 +486,16 @@ fn _column_delta[way]
 
 fn _page_place[k, id]
     i = 0
-    while i lt len[k.page]
-        if k.page[i].id eq id
+    for r in k.page
+        if r.id eq id
             return i
         i = i + 1
     -1
 
 fn _page_place_of_display[k, d]
     i = 0
-    while i lt len[k.page]
-        if _row_place[k, k.page[i].id] eq d
+    for r in k.page
+        if _row_place[k, r.id] eq d
             return i
         i = i + 1
     -1
@@ -752,11 +753,27 @@ fn _wide_of[sp, column, row]
         return sp.columns[column]
     0.0
 
---- the rows drawn, in order, and where the pinned parts begin
+fn _rows_pinned[t]
+    len[t.state.top] gt 0 or len[t.state.bottom] gt 0
+
+--- the rows drawn, in order: the pinned top rows, the page's, the pinned
+--- bottom rows
 fn _rendered[t, m]
-    if len[t.state.top] eq 0 and len[t.state.bottom] eq 0
-        return [m.page.rows, _no_rows[], _no_rows[]]
-    [dt.top_rows[t, m], dt.center_rows[t, m], dt.bottom_rows[t, m]]
+    if not _rows_pinned[t]
+        return m.page.rows
+    concat[dt.top_rows[t, m], dt.center_rows[t, m], dt.bottom_rows[t, m]]
+
+--- whether a map holds anything, by its keys: these maps each hold an
+--- entry of no name besides, which tells their kind
+fn _any_named[ids]
+    for id in ids
+        if id ne ''
+            return true
+    false
+
+--- whether any cell is asked to merge
+fn _merges_asked[sp]
+    len[sp.rows] gt 0 or _any_named[keys[sp.columns]] or _any_named[keys[sp.wide]]
 
 --- whether JavaScript's Object.is holds two values the same (the
 --- equality a run of merged cells is kept by): NaN is NaN, 0 is not -0,
@@ -784,41 +801,46 @@ fn _same_object[a, b]
 --- pinned part begins, where the rows' depth or parent changes and at a
 --- group's row. A grouped column does not merge.
 fn span_index[t, m, sp]
-    parts = _rendered[t, m]
-    rows = concat[parts[0], parts[1], parts[2]]
-    sections = [len[parts[0]], len[parts[0]] + len[parts[1]]]
-    none = Spans[rows, _places_of_rows[rows], _no_texts[], _no_places[], _no_spans_by[], _no_spans_by[]]
-    if len[rows] eq 0 or not sp.on
-        return none
-    cols = dt.drawn_columns[t]
-    n = len[cols]
-    if n eq 0
-        return none
+    rows = _rendered[t, m]
+    at = _places_of_rows[rows]
     ids = _no_texts[]
     places = _no_places[]
+    cols = dt.drawn_columns[t]
+    n = len[cols]
+    if len[rows] eq 0 or not sp.on or n eq 0
+        return Spans[rows, at, ids, places, _no_spans_by[], _no_spans_by[]]
     i = 0
-    while i lt n
-        ids = push[ids, cols[i].id]
-        places = set[places, cols[i].id, i]
+    for col in cols
+        ids = push[ids, col.id]
+        places = set[places, col.id, i]
         i = i + 1
+    if not _merges_asked[sp]
+        return Spans[rows, at, ids, places, _no_spans_by[], _no_spans_by[]]
     center_start = 0
     while center_start lt n and cols[center_start].id in t.state.start
         center_start = center_start + 1
     center_end = n
     while center_end gt center_start and cols[center_end - 1].id in t.state.end
         center_end = center_end - 1
+    --- (where the page's rows begin, and the pinned bottom ones)
+    center_top = -1
+    bottom_top = -1
+    if _rows_pinned[t]
+        center_top = len[dt.top_rows[t, m]]
+        bottom_top = len[rows] - len[dt.bottom_rows[t, m]]
+    row_ids = _no_texts[]
     breaks = []
+    depth = 0
+    parent = ''
     r = 0
-    while r lt len[rows]
-        broken = false
-        if len[t.state.top] + len[t.state.bottom] gt 0 and (r eq sections[0] or r eq sections[1])
+    for row in rows
+        broken = dt.is_group[row] or r eq center_top or r eq bottom_top
+        if r gt 0 and (row.depth ne depth or row.parent ne parent)
             broken = true
-        if r gt 0
-            if rows[r].depth ne rows[r - 1].depth or rows[r].parent ne rows[r - 1].parent
-                broken = true
-        if dt.is_group[rows[r]]
-            broken = true
+        row_ids = push[row_ids, row.id]
         breaks = push[breaks, broken]
+        depth = row.depth
+        parent = row.parent
         r = r + 1
     --- (across)
     across = _no_spans_by[]
@@ -841,7 +863,7 @@ fn span_index[t, m, sp]
                 held = key in across
                 skip = held and across[key][c] eq 0
                 if not skip
-                    asked = _wide_of[sp, col.id, rows[r].id]
+                    asked = _wide_of[sp, col.id, row_ids[r]]
                     if asked gt 1.0
                         span = region_end - c
                         if asked lt 0.0 + span
@@ -870,7 +892,7 @@ fn span_index[t, m, sp]
             anchor_value = dt.missing[]
             anchor_wide = 1
             r = 0
-            while r lt len[rows]
+            for row in rows
                 wide = 1
                 key = '`r`'
                 if key in across
@@ -878,7 +900,7 @@ fn span_index[t, m, sp]
                 if wide eq 0
                     anchor = -1
                 else
-                    v = dt.value_of[rows[r], col]
+                    v = dt.value_of[row, col]
                     joins = anchor ne -1 and not breaks[r] and wide eq anchor_wide and v.is ne 'missing' and v.is ne 'null' and _same_object[v, anchor_value]
                     if joins
                         spans[r] = 0
@@ -892,7 +914,7 @@ fn span_index[t, m, sp]
             if any_run
                 down = set[down, col.id, spans]
         c = c + 1
-    Spans[rows, _places_of_rows[rows], ids, places, down, across]
+    Spans[rows, at, ids, places, down, across]
 
 --- how many rows a cell spans: 1, or 0 where a cell above covers it
 fn row_span[sp, row, column]
@@ -924,44 +946,49 @@ fn covered[sp, row, column]
 --- first cell's span across), then each span across a row that is not in
 --- a run. A merge whose rows are not together before paging is passed over.
 fn merge_bounds[k]
-    sp = k.spans
     out = _no_bounds[]
-    if len[sp.rows] eq 0
+    any_across = _any_named[keys[k.spans.across]]
+    if not any_across and not _any_named[keys[k.spans.down]]
         return out
-    for id in sp.columns
-        if id in sp.down
+    row_ids = _no_texts[]
+    for row in k.spans.rows
+        row_ids = push[row_ids, row.id]
+    for id in k.spans.columns
+        if id in k.spans.down
             ci = _place_of[k.places, id]
             if ci gte 0
-                spans = sp.down[id]
-                sc = sp.places[id]
+                spans = k.spans.down[id]
+                sc = k.spans.places[id]
                 r = 0
                 while r lt len[spans]
                     span = spans[r]
                     if span gt 1
-                        first = _row_place[k, sp.rows[r].id]
-                        last = _row_place[k, sp.rows[r + span - 1].id]
+                        first = _row_place[k, row_ids[r]]
+                        last = _row_place[k, row_ids[r + span - 1]]
                         if first gte 0 and last - first eq span - 1
                             wide = 1
                             key = '`r`'
-                            if key in sp.across
-                                wide = max[sp.across[key][sc], 1]
+                            if key in k.spans.across
+                                wide = max[k.spans.across[key][sc], 1]
                             out = push[out, Bounds[first, last, ci, ci + wide - 1]]
                     r = r + 1
+    if not any_across
+        return out
     r = 0
-    while r lt len[sp.rows]
+    for row_id in row_ids
         key = '`r`'
-        if key in sp.across
-            row_spans = sp.across[key]
-            d = _row_place[k, sp.rows[r].id]
+        if key in k.spans.across
+            row_spans = k.spans.across[key]
+            d = _row_place[k, row_id]
             if d gte 0
                 c = 0
                 while c lt len[row_spans]
                     span = row_spans[c]
                     if span gt 1
-                        id = sp.columns[c]
+                        id = k.spans.columns[c]
                         vertical = 1
-                        if id in sp.down
-                            vertical = sp.down[id][r]
+                        if id in k.spans.down
+                            vertical = k.spans.down[id][r]
                         ci = _place_of[k.places, id]
                         if vertical eq 1 and ci gte 0
                             out = push[out, Bounds[d, d, ci, ci + span - 1]]
@@ -1062,6 +1089,9 @@ struct Flash [at, way]
 fn _no_edits[]
     Edits[map['' = dt.missing[]], map['' = ''], map['' = false], _no_texts[]]
 
+fn _no_changes[]
+    slice[[Change['', '', dt.missing[]]], 0, 0]
+
 fn _no_flashes[]
     map['' = Flash[0.0, 0]]
 
@@ -1109,6 +1139,13 @@ fn _held_in[g, r, c]
         return g.edits.drafts[key]
     dt.value_of[r, c]
 
+--- the same, of each of these rows
+fn _all_held_in[g, rows, c]
+    vs = _no_values[]
+    for r in rows
+        vs = push[vs, _held_in[g, r, c]]
+    vs
+
 --- whether a column has a draft in one of these rows
 fn _drafted[g, rows, column]
     for key in keys[g.edits.drafts]
@@ -1126,7 +1163,7 @@ fn _group_value[g, k, row, column]
         return dt.missing[]
     c = k.columns[k.places[column]]
     name = dt.aggregate_name[c, k.models.core]
-    if name ne '' and not dt.is_grouped[g.table, column] and _drafted[g, r.leaves, column]
+    if name ne '' and not dt.is_grouped[k.table, column] and _drafted[g, r.leaves, column]
         vs = _no_values[]
         for id in r.leaves
             vs = push[vs, cell_value[g, k, id, column]]
@@ -1341,7 +1378,7 @@ fn _column_key[t, id]
 fn _drafts_written[g, made]
     if len[made] eq 0
         return g
-    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
+    changes = _no_changes[]
     for key in made
         parts = split[key, '\t']
         changes = push[changes, change[parts[0], _column_key[g.table, parts[1]], g.edits.drafts[key]]]
@@ -1808,7 +1845,7 @@ fn pasted[g, k, t]
         return g
     er = len[data] + sr - 1
     ec = min[len[data[0]] + sc, len[k.columns]] - 1
-    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
+    changes = _no_changes[]
     r = 0
     while r + sr lte er and r + sr lt len[k.page]
         c = 0
@@ -1832,7 +1869,7 @@ fn cleared[g, k]
     b = _acted_on[g, k]
     if b.top lt 0 or b.left lt 0
         return g
-    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
+    changes = _no_changes[]
     r = b.top
     while r lte b.bottom
         c = b.left
@@ -1887,11 +1924,14 @@ fn keyed[g, k, key, shift = false, ctrl = false]
             return edit_cancelled[g]
         if key eq 'Enter'
             return edit_finished[g, k]
-        if key eq 'Tab'
-            g = edit_finished[g, k]
-            k = grid_laid[g]
-        else
+        if key ne 'Tab'
             return g
+        g = edit_finished[g, k]
+        return _keyed_on[g, grid_laid[g], key, shift, ctrl]
+    _keyed_on[g, k, key, shift, ctrl]
+
+--- the same, for a grid none of whose cells is being edited
+fn _keyed_on[g, k, key, shift, ctrl]
     cmd = grid_command[key, shift, ctrl]
     kind = cmd[0]
     what = cmd[1]
@@ -2474,9 +2514,9 @@ fn change[row, column, value]
 
 --- changes by the row each is of
 fn _by_row[changes]
-    by_row = map['' = slice[[Change['', '', dt.missing[]]], 0, 0]]
+    by_row = map['' = _no_changes[]]
     for ch in changes
-        list = slice[[Change['', '', dt.missing[]]], 0, 0]
+        list = _no_changes[]
         if ch.row in by_row
             list = by_row[ch.row]
         by_row = set[by_row, ch.row, push[list, ch]]
@@ -2736,11 +2776,10 @@ fn _sort_at[t, id]
 --- size of its merge, its tones, the selection and focus, its flashes, a
 --- tree's indent and toggles, and the summary's footer.
 fn painting[g, wide, tall]
-    _painting_on[g, grid_laid[g], wide, tall]
+    _painting_on[g, grid_laid[g], wide, tall, g.scroll]
 
---- the same, on a layout already worked out
-fn _painting_on[g, k, wide, tall]
-    sp = k.spans
+--- the same, on a layout already worked out, scrolled so far
+fn _painting_on[g, k, wide, tall, scroll]
     widths = _widths[g, k, wide]
     xs = []
     x = 0.0
@@ -2756,10 +2795,9 @@ fn _painting_on[g, k, wide, tall]
     none = Edges[false, false, false, false]
     bounds = selection_bounds[k, g.sel]
     chosen_some = g.selected or g.whole
-    rows = sp.rows
-    first = max[0, int[g.scroll / row_tall[]]]
+    first = max[0, int[scroll / row_tall[]]]
     i = first
-    while i lt len[rows] and top + i * row_tall[] - g.scroll lt bottom
+    while i lt len[k.spans.rows] and top + i * row_tall[] - scroll lt bottom
         c = 0
         while c lt len[k.columns]
             col = k.columns[c].id
@@ -2767,11 +2805,11 @@ fn _painting_on[g, k, wide, tall]
             --- drawn from there, what shows of it)
             at = i
             if i eq first
-                at = _run_begins[sp, col, i]
-            r = rows[at]
-            y = top + at * row_tall[] - g.scroll
-            down = _span_down[sp, r.id, col]
-            across = _span_across[sp, r.id, col]
+                at = _run_begins[k.spans, col, i]
+            r = k.spans.rows[at]
+            y = top + at * row_tall[] - scroll
+            down = _span_down[k.spans, r.id, col]
+            across = _span_across[k.spans, r.id, col]
             if down gt 0 and across gt 0
                 w = 0.0
                 j = c
@@ -2780,8 +2818,6 @@ fn _painting_on[g, k, wide, tall]
                     j = j + 1
                 v = cell_value[g, k, r.id, col]
                 words = cell_words[v]
-                if g.sheet.columns gt 0
-                    words = cell_words[v]
                 chosen = false
                 edges = none
                 if chosen_some
@@ -2812,9 +2848,7 @@ fn _painting_on[g, k, wide, tall]
             if s.summary ne ''
                 --- (over every row the filters keep, whether its group is
                 --- open or closed, as lory.datatable's footer)
-                vs = _no_values[]
-                for r in k.models.filtered.rows
-                    vs = push[vs, _held_in[g, r, k.columns[c]]]
+                vs = _all_held_in[g, k.models.filtered.rows, k.columns[c]]
                 words = '`s.summary` `cell_words[dt.aggregated[s.summary, vs]]`'
             boxes = push[boxes, Box['foot', '', id, _width_at[xs, c], bottom, _width_at[widths, c], foot, words, 1, 0, false, none, false, 0.0, 0, false, false, '', false]]
             c = c + 1
@@ -2861,8 +2895,7 @@ fn editor_id[g]
 --- turn in CSS pixels) and `key` (`words` the key, `num` its flags).
 fn grid_view[g, wide, tall]
     k = grid_laid[g]
-    g.scroll = _scroll_shown[g, k, tall]
-    remember['lory.datagrid:`g.id`', _painting_on[g, k, wide, tall]]
+    remember['lory.datagrid:`g.id`', _painting_on[g, k, wide, tall, _scroll_shown[g, k, tall]]]
     bar = gui.row[[gui.sized[gui.text[focus_label[g], 13.0, 'muted'], 90.0], gui.sized[gui.field[editor_id[g], _bar_words_on[g, k], hint = 'Edit the cell'], wide - 100.0]], gap = 10.0]
     gui.column[[bar, gui.drawn[g.id, 0.0, wide, tall, _grid_painted]], gap = 8.0]
 
@@ -3235,23 +3268,28 @@ fn _shown_tall[g, shown]
             return b[3]
     300.0
 
+--- the grid after a press on a cell (a press on the focused one, alone,
+--- edits it)
+fn _cell_pressed[g, k, at, with_shift, multi]
+    again = not with_shift and not multi and not g.selected and g.focus.row eq at.row and g.focus.column eq at.column
+    g.sel = pressed[k, g.sel, at.row, at.column, with_shift, multi]
+    g.focus = focused_cell[g.sel]
+    g.selected = with_shift or multi or len[g.sel] gt 1
+    g.whole = false
+    g.dragging = drags[k]
+    if again
+        g = _editing_begun[g, k]
+    g
+
 fn _grid_event[g, k, e, tall]
     if e.act eq 'cell'
         at = _spot_words[e.words]
         with_shift = e.num eq 1.0 or e.num eq 3.0
         multi = e.num gte 2.0
-        again = not with_shift and not multi and not g.selected and g.focus.row eq at.row and g.focus.column eq at.column
         if g.editing.row ne ''
             g = edit_finished[g, k]
-            k = grid_laid[g]
-        g.sel = pressed[k, g.sel, at.row, at.column, with_shift, multi]
-        g.focus = focused_cell[g.sel]
-        g.selected = with_shift or multi or len[g.sel] gt 1
-        g.whole = false
-        g.dragging = drags[k]
-        if again
-            g = _editing_begun[g, k]
-        return g
+            return _cell_pressed[g, grid_laid[g], at, with_shift, multi]
+        return _cell_pressed[g, k, at, with_shift, multi]
     if e.act eq 'reach'
         if g.dragging
             at = _spot_words[e.words]
@@ -3297,28 +3335,23 @@ fn _grid_event[g, k, e, tall]
                 took = gui.focus[editor_id[g], key]
             return g
         before = g.editing.row
+        kind = grid_command[key, with_shift, ctrl][0]
         g = keyed[g, k, key, with_shift, ctrl]
         if g.editing.row ne '' and before eq ''
             took = gui.focus[editor_id[g], g.draft]
         if key eq 'Tab'
             g = _grid_refocused[g]
+        --- (a move leaves the rows where they were laid out)
+        if before eq '' and (kind eq 'move' or kind eq 'select')
+            return focus_shown[g, k, tall]
         return focus_shown[g, grid_laid[g], tall]
     g
 
---- The grid after a frame: what its body and its edit bar told applied,
---- in order (a press chooses and focuses, a drag reaches, a press on the
---- focused cell or a double press edits it in the edit bar, a key acts
---- as the keymap has it, a header sorts, a toggle opens a
---- tree's row, the wheel scrolls), Enter in the edit bar making the edit
---- and Escape letting it go (the grid focused again after either), and
---- Tab in the edit bar making the edit and moving on. What was copied is
---- in `copied` until the next frame.
-fn handled[g, shown]
-    g.copied = ''
+--- the grid after what its body and its edit bar told, in order
+fn _told_handled[g, shown]
+    editor = editor_id[g]
     tall = _shown_tall[g, shown]
     k = grid_laid[g]
-    editor = editor_id[g]
-    keys_told = false
     --- (what the edit bar holds is taken first: a frame that typed and
     --- pressed Enter makes the edit typed)
     typed = false
@@ -3332,18 +3365,42 @@ fn handled[g, shown]
             g = edit_started[g, k]
         if g.editing.row ne ''
             g.draft = words
+    --- (whether the rows are to be laid out again before what comes next)
+    stale = false
     for e in shown.events
-        if e.id eq g.id
-            if e.act eq 'key'
-                keys_told = true
-            g = _grid_event[g, k, e, tall]
-            if e.act ne 'reach' and e.act ne 'release' and e.act ne 'scroll'
+        if e.id eq g.id or (e.id eq editor and e.act eq 'submit')
+            if stale
                 k = grid_laid[g]
-        else if e.id eq editor
-            if e.act eq 'submit'
+            if e.id eq editor
                 g = edit_finished[g, k]
                 g = _grid_refocused[g]
-                k = grid_laid[g]
+                stale = true
+            else
+                g = _grid_event[g, k, e, tall]
+                stale = e.act ne 'reach' and e.act ne 'release' and e.act ne 'scroll'
+    g
+
+--- The grid after a frame: what its body and its edit bar told applied,
+--- in order (a press chooses and focuses, a drag reaches, a press on the
+--- focused cell or a double press edits it in the edit bar, a key acts
+--- as the keymap has it, a header sorts, a toggle opens a
+--- tree's row, the wheel scrolls), Enter in the edit bar making the edit
+--- and Escape letting it go (the grid focused again after either), and
+--- Tab in the edit bar making the edit and moving on. What was copied is
+--- in `copied` until the next frame.
+fn handled[g, shown]
+    g.copied = ''
+    editor = editor_id[g]
+    told = false
+    keys_told = false
+    for e in shown.events
+        if e.id eq g.id or e.id eq editor
+            told = true
+        if e.id eq g.id and e.act eq 'key'
+            keys_told = true
+    --- (a frame that told the grid nothing lays nothing out)
+    if told
+        g = _told_handled[g, shown]
     if g.editing.row ne '' and not keys_told
         evs = lory.events[shown.canvas]
         if evs.ok
@@ -3352,7 +3409,7 @@ fn handled[g, shown]
                     g = edit_cancelled[g]
                     g = _grid_refocused[g]
                 else if ev.on eq 'key' and ev.key eq 'Tab' and g.editing.row ne ''
-                    g = keyed[g, k, 'Tab', ev.shift, false]
+                    g = keyed[g, grid_laid[g], 'Tab', ev.shift, false]
                     g = _grid_refocused[g]
     g
 
@@ -3895,6 +3952,22 @@ test a_press_focuses_a_cell_a_drag_chooses_and_keys_move_and_edit[]
     --- (a header's press sorts by its column)
     g = _framed[g, _input[[_mouse['down', b[0] + 340.0, b[1] + 10.0], _mouse['up', b[0] + 340.0, b[1] + 10.0]]]]
     dt.sort_of[g.table, 'hours'] ne ''
+
+test what_one_frame_tells_is_done_in_turn[]
+    gui.unfocus[]
+    t = dt.grouping_set[_sample[], ['team']]
+    g = focused_on[grid['tree', t], 'team:red', 'team']
+    told = slice[[gui.Event['', '', '', 0.0]], 0, 0]
+    for key in ['Enter', 'ArrowDown', 'ArrowRight', 'x']
+        told = push[told, gui.Event['tree', 'key', key, 0.0]]
+    boxes = map['tree' = [0.0, 0.0, 450.0, 240.0]]
+    --- (the group opens, and the next key goes to a row it opened)
+    g = handled[g, gui.Shown[lory.begin[_screen['[]']], told, boxes]]
+    g.focus.row eq 'r0' and g.focus.column eq 'name'
+    g.editing.row eq 'r0' and g.draft eq 'x'
+    --- (a frame that tells the grid nothing leaves it as it was)
+    h = handled[g, gui.Shown[lory.begin[_screen['[]']], slice[told, 0, 0], boxes]]
+    h.editing.row eq 'r0' and h.draft eq 'x' and h.table.state.expanded eq g.table.state.expanded
 
 test copying_a_selection_leaves_its_text_for_the_clipboard[]
     gui.unfocus[]
