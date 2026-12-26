@@ -11,7 +11,17 @@ kind of thing, leaves nothing behind that names or says the old one.
 2. COMMENTS: one thing of a flow changed, taken out or moved changes its own
    lines and no other's, and so does one value the tests enter; a comment
    stands with what is under it.
-3. The helper and Chrome are stopped; the copy is kept, and its place said.
+3. ELEMENTS: a dialog, a switch a timer runs on, a table whose row is picked
+   and an input are each given another id in Details. The flows, their steps
+   and what the tests enter follow, the numbered parts of the dialog with it;
+   an id that is no id, or is another thing's, is not taken and is said.
+4. OUTPUTS: a question's id changed in the flow view is followed by the flows
+   that take its output from there and those of its page that ask it again,
+   and by no other flow that has an output of that name.
+5. FLOWS: a flow given another name is followed by the flow that starts after
+   it and by the journey. Each time, the reader finds nothing wrong after
+   Save, and nothing of the design says the old id.
+6. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -145,6 +155,54 @@ def comments(me, ck):
     after('a new one', 'o.gives.push({ id: "more", shape: "rows", reach: "flow" })', ('    - { id: priced, shape: rows, reach: flow }\n', '    - { id: priced, shape: rows, reach: flow }\n    - { id: more, shape: rows, reach: flow }\n'))
 
 
+def elements(me, ck):
+    inputs = me.on_disk('samples/inputs.yaml')
+    # (the row each is said by elsewhere: a dialog's parts are numbered after it)
+    for page, was, now in [('things', 'things-recount-dialog', 'things-left'), ('clock', 'clock-on', 'clock-runs'), ('things', 'things-list', 'things-rows'), ('counts', 'counts-shop', 'counts-at')]:
+        me.rename(page, was, now)
+        ck.that(*me.saved('the element %s made %s' % (was, now)))
+        left = me.saying(was) + (me.saying(was + '-1') if was.endswith('dialog') else [])
+        ck.that(not left, '%s: nothing says the old id (%s)' % (was, ', '.join(left) or 'no file'))
+    wanted = inputs.replace('things-recount-dialog-1', 'things-left-1').replace('clock-on', 'clock-runs').replace('things-list', 'things-rows').replace('counts-shop', 'counts-at')
+    ck.that(me.on_disk('samples/inputs.yaml') == wanted, 'what the tests enter is as it was but for the four ids%s' % differs(wanted, me.on_disk('samples/inputs.yaml')))
+    for typed, why in [('a thing', 'a letter, then letters'), ('2-things', 'a letter, then letters'), ('things-name', 'used already')]:
+        me.rename('things', 'things-add', typed)
+        said = me.js('(document.querySelector(\'[data-k="prop.id.said"]\') || {}).textContent || ""')
+        ck.that('things-add' in said and why in said, 'the id %r is not taken, and why is said (%s)' % (typed, said))
+        ck.that(me.js('design.ix.by.has("%s.things-add")' % APP) and typed not in me.text('flows/add-thing.yaml').replace('things-name', '', 5 if typed == 'things-name' else 0), 'and nothing follows it')
+    me.save()
+
+
+def outputs(me, ck):
+    me.flow('add-thing')
+    me.press('card.ask:all-things')
+    me.wait('!!document.querySelector(\'[data-k="q.id"]\')', 20, 'the question\'s panel')
+    me.type('q.id', 'every-thing')
+    me.settle()
+    ck.that(*me.saved('the output all-things made every-thing'))
+    ck.that(not me.saying('all-things'), 'and nothing says all-things (%s)' % (', '.join(me.saying('all-things')) or 'no file'))
+    # (an output of the same name in a flow of another page is another output)
+    me.flow('list-things')
+    me.press('card.ask:things')
+    me.wait('!!document.querySelector(\'[data-k="q.id"]\')', 20, 'the question\'s panel')
+    me.type('q.id', 'heavy')
+    me.settle()
+    weigh = me.on_disk('flows/weigh-things.yaml')
+    me.type('q.id', 'looked-at')
+    ck.that(*me.saved('the output things made heavy and then looked-at'))
+    ck.that(me.on_disk('flows/weigh-things.yaml') == weigh, 'another flow\'s output heavy keeps its name')
+
+
+def flows(me, ck):
+    me.flow('count-things')
+    me.press('flow.about')
+    me.type('fa.name', 'Count them all')
+    me.press('fa.keep')
+    ck.that(*me.saved('the flow count-things made count-them-all'))
+    ck.that('  after: count-them-all\n' in me.on_disk('flows/weigh-things.yaml'), 'the flow that starts after it names it so')
+    ck.that(me.on_disk('journeys/count-and-weigh.yaml') == JOURNEY.replace('count-things ', 'count-them-all '), 'and so does the journey, the rest of its file as it was')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scratch', required=True, help='the folder the working copies are made in (a new folder in it)')
@@ -176,7 +234,7 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments)]:
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows)]:
             try:
                 part(me, ck)
             except (Failed, studio.Refused) as e:

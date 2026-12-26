@@ -352,7 +352,8 @@
   // the order `value` has. One that stood on one line stands on one line again, what did not change
   // in it as it was written. The comments and blank lines above an entry stand with it: they go
   // where it goes, and a comment right above one taken out goes with it; the comment at the end of
-  // a line that changed stays there. The line ends are the file's own.
+  // a line that changed stays there. A key in the place of one taken out, its value as it was, is
+  // that one renamed, and keeps its lines. The line ends are the file's own.
   // A file read and given back unchanged is the same text, byte for byte. A text that cannot be
   // read is not written over (it throws, as `parse`; null where the lines are written by `custom`).
   function rewrite(text, value, custom) {
@@ -391,24 +392,38 @@
       if (!t || !alike(o, v)) return flat(v);
       const from = t.items ? found(o, v, (x) => flows.has(x)) : null;
       const each = from ? v.map((x, i) => (from[i] < 0 ? flat(x) : same(o[from[i]], x) ? t.items[from[i]] : over(o[from[i]], x)))
-        : keys_of(v).map((k) => (has(o, k) && same(o[k], v[k]) ? t.keys.get(k) : flat_key(k) + ': ' + (has(o, k) ? over(o[k], v[k]) : flat(v[k]))));
+        : [...keyed([...t.keys.keys()], o, v)].map(([k, g]) => (g === undefined ? flat_key(k) + ': ' + flat(v[k]) : g !== k ? flat_key(k) + t.keys.get(g).slice(written_key(g, t.keys.get(g))) : same(o[k], v[k]) ? t.keys.get(k) : flat_key(k) + ': ' + over(o[k], v[k])));
       const [open, shut] = from ? ['[', ']'] : ['{', '}'], in_by = t.tight ? '' : ' ';
       return open + in_by + each.join(', ') + in_by + shut;
     }
+    // (which key of a map each one now was, undefined for a new one: itself, or the one taken out of the
+    // place it stands in, where its value is as it was: that one renamed)
+    function keyed(was, o, v) {
+      const from = new Map();
+      let last = -1;
+      for (const k of keys_of(v)) {
+        const next = was[last + 1], g = was.includes(k) ? k : last !== null && next !== undefined && v[next] === undefined && same(o[next], v[k]) ? next : undefined;
+        from.set(k, g);
+        last = g === undefined ? null : was.indexOf(g);
+      }
+      return from;
+    }
+    const written_key = (k, text) => (text.startsWith(k) ? k.length : text.indexOf(text[0], 1) + 1); // (its length: plain, or in quotes)
     // (a map or a list that changed, under `lead`, the dash of the item it is, where it is one)
     function again(o, v, lead) {
       const at = sp.get(o);
       if (Array.isArray(v)) return again_list(o, v, at);
-      const was = [...at.keys.keys()], up = tops([...at.keys.values()], (n) => has(v, was[n]) && v[was[n]] !== undefined);
+      const was = [...at.keys.keys()], from = keyed(was, o, v), kept = [...from.values()], up = tops([...at.keys.values()], (n) => kept.includes(was[n]));
       keys_of(v).forEach((k, i) => {
-        const span = at.keys.get(k), first = lead !== undefined && i === 0;
+        const g = from.get(k), span = at.keys.get(g), first = lead !== undefined && i === 0;
         if (!span) return w.entry(k, v[k], pad(at.at), first ? lead : undefined);
-        out.push(...up.by[was.indexOf(k)]);
+        out.push(...up.by[was.indexOf(g)]);
         // (its line, and the one its dash stands on where it is the item's first)
         const dashed = lead !== undefined && span[0] === at.first;
         const start = (l) => (first === dashed ? l.slice(0, at.at) : first ? lead : pad(at.at)) + l.slice(at.at);
         const inner = alike(o[k], v[k]) ? sp.get(o[k]) : undefined;
-        if (same(o[k], v[k])) { const ls = own(span); out.push(start(ls[0]), ...ls.slice(1)); }
+        if (g !== k) { const ls = own(span); out.push(start(ls[0].slice(0, at.at) + k + ls[0].slice(at.at + g.length)), ...ls.slice(1)); }
+        else if (same(o[k], v[k])) { const ls = own(span); out.push(start(ls[0]), ...ls.slice(1)); }
         else if (inner) { out.push(start(raw[line(span[0])]), ...above(inner.first)); again(o[k], v[k]); }
         else {
           const made = [], l = raw[line(span[0])];
@@ -604,6 +619,113 @@
   const on_of = (it) => (it && Array.isArray(it.on) && it.on.length ? it.on : SURFACES);
   const act_of = (step) => (step && typeof step === 'object' ? Object.keys(step).find((k) => k !== 'value') : undefined);
 
+  // ---- an id changed: every place of a definition that names it ----
+
+  // (`was` made `now` at one key of a map, or in the list that stands there; true where it was there)
+  function swapped(m, k, was, now) {
+    if (!m || typeof m !== 'object' || !has(m, k)) return false;
+    if (m[k] === was) { m[k] = now; return true; }
+    if (!Array.isArray(m[k]) || !m[k].includes(was)) return false;
+    m[k] = m[k].map((x) => (x === was ? now : x));
+    return true;
+  }
+  const maps = (xs) => (Array.isArray(xs) ? xs.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []);
+  // (the names a take gives the flow: an element's, a press's, the tables' whose rows are picked)
+  const TAKEN = ['element', 'press', 'row', 'rows', 'one-of'];
+
+  // what a dialog's or a drawer's element holds is numbered after it, what it asks first, then its
+  // buttons: the numbered names of an element, where a flow opens it, each with its new one
+  function numbered(o, was, now) {
+    const d = maps(o.does).find((x) => x.dialog === was || x.drawer === was);
+    return d ? maps(d.asks).concat(maps(d.buttons)).map((x, i) => [was + '-' + (i + 1), now + '-' + (i + 1)]) : [];
+  }
+
+  // An element's id changed in a flow (`flow:` of its file), wherever the flow names it. True where it did.
+  function element_renamed(o, was, now) {
+    let hit = false;
+    const swap = (m, ...ks) => { for (const k of ks) hit = swapped(m, k, was, now) || hit; };
+    const taken = maps(o.takes).some((t) => TAKEN.some((k) => t[k] === was)), picked = maps(o.takes).some((t) => [t.row, t.rows, t['one-of']].includes(was));
+    // (a list of what is handed, emptied or set may hold an output's name too: one the flow gives
+    // itself, and takes no element of, is that output's)
+    const mine = taken || !maps(o.gives).concat(maps(o.asks)).some((x) => x.id === was);
+    for (const t of maps(o.takes)) swap(t, ...TAKEN, 'lets-go');
+    for (const a of maps(o.asks)) {
+      for (const w of maps((a.query || {}).where)) swap(w, 'is');
+      for (const p of maps(a.again)) swap(p, 'press');
+      if (mine) swap(a, 'with');
+    }
+    for (const d of maps(o.does)) {
+      swap(d.trigger, 'press', 'change');
+      swap(d, 'row', 'is', 'dialog', 'drawer');
+      if (mine) swap(d, 'with', 'set', 'clears');
+      for (const x of maps(d.with)) swap(x, 'input', 'is');
+      for (const x of maps(d.fills)) swap(x, 'input');
+      for (const x of maps(d.columns)) swap(x, 'is');
+    }
+    for (const s of maps(o.shows)) {
+      swap(s, 'element');
+      if (picked) swap(s, 'reads');
+      swap(s.while, 'picked', 'unpicked', 'holds');
+      swap((s.tiles || {}).drawn, 'bars', 'number', 'table');
+      swap(s.cells, 'editor');
+      swap((s.cells || {}).drawn, 'status', 'editing', 'source', 'output');
+    }
+    for (const s of maps(o.steps)) swap(s, act_of(s));
+    swap(o.starts, 'while');
+    return hit;
+  }
+
+  // An output's id changed in a flow that names it: the one that gives it (`gives`), one that takes it
+  // from that flow, or one of its page that asks it again.
+  function output_renamed(o, was, now, giver) {
+    let hit = false;
+    const swap = (m, ...ks) => { for (const k of ks) hit = swapped(m, k, was, now) || hit; };
+    const picked = maps(o.takes).some((t) => [t.row, t.rows, t['one-of']].includes(was)), element = maps(o.takes).some((t) => t.element === was || t.press === was);
+    for (const t of maps(o.takes)) if (t.flow === giver) swap(t, 'output');
+    if (o.id === giver) for (const x of maps(o.asks).concat(maps(o.gives))) swap(x, 'id');
+    for (const a of maps(o.asks)) {
+      swap(a.query, 'output');
+      swap(a.combine, 'of');
+      for (const x of maps((a.combine || {})['same-name'])) swap(x, 'from');
+      if (!element) swap(a, 'with');
+    }
+    for (const d of maps(o.does)) {
+      swap(d, 'gives', 'again');
+      swap(d.at, 'reads');
+      for (const x of maps(d.with)) swap(x, 'reads');
+      if (!element && !picked) swap(d, 'with', 'set', 'clears');
+    }
+    for (const s of maps(o.shows)) {
+      if (!picked) swap(s, 'reads');
+      swap(s.while, 'rows', 'no-rows');
+      swap(s.ends, 'reads');
+      swap(s.chart, 'marks');
+      swap(s.tiles, 'bars', 'cells');
+    }
+    return hit;
+  }
+
+  // An element's or an output's id changed on a page (`page:` of its file): a group shown while
+  // something holds, one with its columns read from an output, a button of a toolbar, the buttons a
+  // code editor's keys press.
+  function page_renamed(body, kind, was, now) {
+    let hit = false;
+    const swap = (m, ...ks) => { for (const k of ks) hit = swapped(m, k, was, now) || hit; };
+    for (const g of maps((body || {}).groups)) {
+      if (kind === 'element') swap(g.while, 'picked', 'unpicked', 'holds');
+      else { swap(g.while, 'rows', 'no-rows'); swap(g.across, 'reads'); }
+    }
+    if (kind === 'element') for (const e of page_elements({ body: body || {} })) { swap(e, 'group'); if (e && e.type === 'code-editor') swap(e.look, 'save', 'run', 'whole'); }
+    return hit;
+  }
+
+  // An element's id changed where app.yaml's pages name it: the link a page is reached by, and what
+  // is picked and pressed on the way.
+  function entry_renamed(meta, was, now) {
+    const a = swapped(meta, 'from', was, now), b = swapped((meta || {}).reach, 'pick', was, now), c = swapped((meta || {}).reach, 'press', was, now);
+    return a || b || c;
+  }
+
   // ---- checking ----
 
   const DEVICE_TYPES = ['web', 'phone', 'vr', 'ar'];
@@ -767,7 +889,7 @@
     return bad;
   }
 
-  const api = { parse, emit, rewrite, headed, found, build, index, find, check, parts_of, part_drawing, types_of, on_of, act_of, app_of, host_of, shell_elements, page_elements, page_groups, group_of, SURFACES, KINDS, UNKITTED };
+  const api = { parse, emit, rewrite, headed, found, build, index, find, check, numbered, element_renamed, output_renamed, page_renamed, entry_renamed, parts_of, part_drawing, types_of, on_of, act_of, app_of, host_of, shell_elements, page_elements, page_groups, group_of, SURFACES, KINDS, UNKITTED };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else window.LorySpec = api;
 })();

@@ -1248,18 +1248,61 @@ function surfaces_input(it, done) {
   return row;
 }
 
-// (an id renamed wherever a flow in the old form speaks of it: bare in its own app, `app.id` in another)
-function renamed(row, now) {
-  const was = row.id;
-  if (!now || now === was || st.ix.by.has(row.app.id + '.' + now)) return false;
-  for (const a of st.model.apps) for (const f of a.flows) {
-    const w = f.value.workflow, mine = a === row.app;
-    const swap = (v) => (mine && v === was ? now : v === row.app.id + '.' + was ? row.app.id + '.' + now : v);
-    let hit = false;
-    for (const s of w.steps || []) { const k = S.act_of(s); if (k && swap(s[k]) !== s[k]) { s[k] = swap(s[k]); hit = true; } }
-    if (hit) st.dirty.add(a.id + '::' + f.file);
+// An element's or an output's id changed (`giver` the flow that gives the output), followed to every
+// place that names it: the flows, the pages, app.yaml and the values the tests enter, and the flows
+// in the old form of every app (bare in its own app, `app.id` in another). Each file it changes is
+// marked to be saved. (A flow kept by hand is left as it is, and the reader says what it names.)
+function follow(app, kind, was, now, giver) {
+  const A = (LoryFlow.state.apps || {})[app.id], flows = A ? A.flows.filter((fl) => !fl.kept) : [];
+  const mark = (file) => st.dirty.add(app.id + '::' + file);
+  if (kind === 'output') {
+    const gives = (o) => (o.gives || []).concat(o.asks || []).some((x) => x && x.id === was), takes = (o, from) => (o.takes || []).some((t) => t && t.output === was && (!from || t.flow === from));
+    const by = flows.find((fl) => fl.o.id === giver);
+    // (the flow that gives it, those that take it from there, and those of its page, where no other
+    // output of that name is meant)
+    const named = flows.filter((fl) => fl === by || takes(fl.o, giver) || (by && fl.o.page === by.o.page && !gives(fl.o) && !takes(fl.o)));
+    const others = flows.filter((fl) => !named.includes(fl) && (gives(fl.o) || takes(fl.o)));
+    for (const p of app.pages) if (named.some((fl) => fl.o.page === p.id) && !others.some((fl) => fl.o.page === p.id) && S.page_renamed(p.body, 'output', was, now)) mark(p.file);
+    for (const fl of named) if (S.output_renamed(fl.o, was, now, giver)) mark(fl.file);
+    return;
   }
+  // (with it what a dialog or a drawer of it holds, numbered after it)
+  for (const [w, n] of [[was, now]].concat(flows.flatMap((fl) => S.numbered(fl.o, was, now)))) {
+    for (const fl of flows) if (S.element_renamed(fl.o, w, n)) mark(fl.file);
+    for (const p of app.pages) {
+      if (S.page_renamed(p.body, 'element', w, n)) mark(p.file);
+      if (S.entry_renamed(p.meta, w, n)) mark('app.yaml');
+    }
+    if (S.page_renamed({ elements: S.shell_elements(app) }, 'element', w, n)) mark('app.yaml');
+    if (A && Object.prototype.hasOwnProperty.call(A.inputs || {}, w)) {
+      A.inputs = Object.fromEntries(Object.entries(A.inputs).map(([k, v]) => [k === w ? n : k, v]));
+      mark('samples/inputs.yaml');
+    }
+    for (const a of st.model.apps) for (const f of a.flows) {
+      let hit = false;
+      for (const s of f.value.workflow.steps || []) { const k = S.act_of(s), v = k && s[k]; if ((a === app && v === w) || v === app.id + '.' + w) { s[k] = v === w ? n : app.id + '.' + n; hit = true; } }
+      if (hit) st.dirty.add(a.id + '::' + f.file);
+    }
+  }
+}
+
+// An element's or a group's id changed in Details. False where it stays: what is typed is no id, or
+// another thing's, which the card then says.
+function renamed(row, now) {
+  const was = row.id, at = row.app.id + '.' + was;
+  st.id_said = null;
+  if (!now || now === was) return false;
+  const why = !/^[A-Za-z][A-Za-z0-9_-]*$/.test(now) ? 'an id is a letter, then letters, digits, - or _' : st.ix.by.has(row.app.id + '.' + now) ? now + ' is used already in this app' : '';
+  if (why) { st.id_said = { at, words: 'Its id stays ' + was + ': ' + why + '.' }; return false; }
+  if (row.kind === 'element') follow(row.app, 'element', was, now);
   return true;
+}
+// (what is wrong with the id just typed for the thing picked, in its card)
+function id_said(box) {
+  if (!st.id_said || st.id_said.at !== st.sel) return;
+  const p = h('p', 'fv-said bad', st.id_said.words);
+  p.dataset.k = 'prop.id.said'; p.setAttribute('role', 'status');
+  box.append(p);
 }
 
 function draw_details() {
@@ -1317,7 +1360,8 @@ function draw_details() {
     const up = g.in && S.group_of(row.page, g.in);
     box.append(h('p', 'hint', g.layer ? 'Drawn over the page, open while any of its parts is shown: each of them shown while something holds (an output an action gives, a row picked), shut by an action that empties it.' : up && up.layer ? 'Drawn in the layer ' + g.in + ', with what it holds.' : g.in ? 'Drawn inside ' + ((up && up.label) || g.in) + '\'s card, a card of its own after what that one holds; hidden with it.' : 'Drawn in the page\'s body, where it stands.'));
     // (what the checker says of the group, at its controls)
-    const mine = new RegExp('(^|[^A-Za-z0-9_-])' + g.id.replace(/[-]/g, '\\-') + '($|[^A-Za-z0-9_-])');
+    id_said(box);
+    const mine = new RegExp('(^|[^A-Za-z0-9_-])' + g.id.replace(/[^A-Za-z0-9_]/g, '\\$&') + '($|[^A-Za-z0-9_-])');
     for (const x of LoryFlow.problems().filter((y) => y.app === row.app.id && mine.test(y.says))) { const p = h('p', 'fv-said bad', x.says); p.dataset.k = 'prop.group.fault'; p.setAttribute('role', 'status'); box.append(p); }
   }
   if (e) {
@@ -1349,6 +1393,7 @@ function draw_details() {
       l.append(c, document.createTextNode(words));
       flags.append(l);
     }
+    id_said(box);
     box.append(flags, h('p', 'hint', 'On which surfaces it is:'), surfaces_input(e, done));
     component_props(box, row, e, done);
     const acts = h('div', 'row');

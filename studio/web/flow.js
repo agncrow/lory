@@ -1020,7 +1020,7 @@
       for (const k of order) if (k in (desc.inputs || {})) inputs[k] = kept_as(k, desc.inputs[k]);
       for (const [k, v] of Object.entries(desc.inputs || {})) if (!(k in inputs)) inputs[k] = kept_as(k, v);
       F.apps[a.id] = {
-        at: a.at, desc, lead, inputs, has_inputs: 'samples/inputs.yaml' in f.files,
+        at: a.at, desc, lead, inputs, has_inputs: 'samples/inputs.yaml' in f.files, journeys: {},
         flows: (desc.flows || []).map((fl) => {
           // (a key of the reader's this page does not know: the flow kept by hand, and said so)
           const strange = unknown_keys(fl);
@@ -1059,6 +1059,7 @@
     // (a page read from its file is written over the text it was read from: an element that did not
     // change keeps its lines and its quoting, as the file had them; a new page as this writer writes it)
     if (file.startsWith('pages/')) { const p = app.pages.find((x) => x.file === file); return !p ? null : (typeof p.text === 'string' && S.rewrite(p.text, { page: tidy_page(p.body) }, entry_lines)) || yaml({ page: tidy_page(p.body) }, false, lead); }
+    if (A.journeys[file]) return A.journeys[file];
     if (file === 'samples/inputs.yaml') return inputs_text((st.texts[app.at] || {})[file], A.inputs, lead);
     const fl = A.flows.find((x) => x.file === file);
     if (fl) return fl.kept ? fl.kept.text : parts_kept(fl, yaml(flow_file(fl.o, fl.order), true, lead));
@@ -1381,46 +1382,9 @@
   const used_elsewhere = (app, fl, id) => F.apps[app].flows.some((x) => x !== fl && JSON.stringify(flow_file(x.o)).includes('"' + id + '"'));
 
   // an id changed wherever the app's flows, its page and its samples speak of it
-  function rename(app, kind, was, now) {
+  function rename(app, kind, was, now, giver) {
     if (!was || was === now) return;
-    const A = F.apps[app];
-    for (const fl of A.flows) {
-      const o = fl.o;
-      let hit = false;
-      const swap = (obj, k) => { if (obj && obj[k] === was) { obj[k] = now; hit = true; } };
-      const swap_all = (obj, k) => { if (obj && Array.isArray(obj[k])) obj[k] = obj[k].map((x) => (x === was ? ((hit = true), now) : x)); };
-      if (kind === 'element') {
-        for (const t of o.takes || []) { swap(t, 'element'); swap(t, 'press'); swap(t, 'row'); }
-        for (const a of o.asks || []) { for (const w of (a.query || {}).where || []) swap(w, 'is'); for (const p of a.again || []) swap(p, 'press'); if (a.custom !== undefined) swap_all(a, 'with'); }
-        for (const d of o.does || []) {
-          for (const f of verb_of(d) === 'custom' ? d.fills || [] : []) swap(f, 'input');
-          swap(d.trigger, 'press');
-          if (verb_of(d) === 'custom') swap_all(d, 'with');
-          else for (const h of verb_of(d) === 'go' ? d.with || [] : []) swap(h, 'is');
-          for (const c of d.columns || []) swap(c, 'is');
-          swap(d, 'row'); swap(d, 'is'); swap(d, 'set'); swap_all(d, 'clears');
-        }
-        for (const s of o.shows || []) { swap(s, 'element'); if (takes_row(o, now) || takes_row(o, was)) swap(s, 'reads'); }
-        for (const s of o.steps || []) { const v = Object.keys(s)[0]; swap(s, v); }
-      } else if (kind === 'output') {
-        for (const t of o.takes || []) if ('output' in t) swap(t, 'output');
-        for (const d of o.does || []) if (verb_of(d) === 'custom') swap_all(d, 'with');
-        for (const a of o.asks || []) if (a.custom !== undefined) swap_all(a, 'with');
-        for (const a of o.asks || []) swap(a, 'id');
-        // (what a combine combines, and the side a column of two is kept from)
-        for (const a of o.asks || []) if (a.combine) { swap_all(a.combine, 'of'); for (const x of a.combine['same-name'] || []) swap(x, 'from'); }
-        for (const d of o.does || []) { swap(d, 'gives'); swap_all(d, 'again'); }
-        for (const g of o.gives || []) swap(g, 'id');
-        for (const s of o.shows || []) swap(s, 'reads');
-      }
-      if (hit) mark(app, fl.file);
-    }
-    if (kind === 'element' && was in A.inputs) {
-      const next = {};
-      for (const [k, v] of Object.entries(A.inputs)) next[k === was ? now : k] = v;
-      A.inputs = next;
-      mark(app, 'samples/inputs.yaml');
-    }
+    follow(S.app_of(st.model, app), kind, was, now, giver); // (page.js)
     if (F.sel && F.sel.endsWith(':' + was)) F.sel = F.sel.slice(0, -was.length) + now;
   }
 
@@ -2442,6 +2406,9 @@
       st.dirty.add(app + '::' + was);
       // (a flow whose output another takes: the take names it by its new name)
       for (const x of A.flows) for (const t of x.o.takes || []) if ('output' in t && t.flow === fl.o.id) { t.flow = id; mark(app, x.file); }
+      // (so do a flow that starts after it and the journeys that play it)
+      for (const x of A.flows) if (x.o.after === fl.o.id) { x.o.after = id; mark(app, x.file); }
+      journeys_renamed(app, fl.o.id, id);
       fl.o.id = id; fl.id = id; fl.file = 'flows/' + id + '.yaml';
       F.gone.delete(app + '::' + fl.file);
       if (A.lead[was] && !A.lead[fl.file]) A.lead[fl.file] = A.lead[was];
@@ -2451,6 +2418,22 @@
     F.about = null;
     mark(app, fl.file);
     later();
+  }
+
+  // (a flow's id changed in the journeys' files, which this page does not draw: each one's new text)
+  function journeys_renamed(app, was, now) {
+    const A = F.apps[app];
+    for (const [file, read] of Object.entries(st.texts[A.at] || {})) {
+      if (!/^journeys\/[^/]+\.yaml$/.test(file)) continue;
+      const text = A.journeys[file] || read;
+      let o = null;
+      try { o = S.parse(text); } catch (e) { continue; } // (one that cannot be read is said by the reader)
+      const j = o && o.journey;
+      if (!j || !Array.isArray(j.flows) || !j.flows.includes(was)) continue;
+      j.flows = j.flows.map((x) => (x === was ? now : x));
+      A.journeys[file] = S.rewrite(text, o);
+      mark(app, file);
+    }
   }
 
   // (the elements only this flow uses: they go with it)
@@ -3336,7 +3319,7 @@
     else {
       const i = asks.findIndex((x) => x.id === was);
       if (i >= 0) asks[i] = carried(asks[i], a, OWN_CASK);
-      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id); a.id = d.id; }
+      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
     }
     mark(app, fl.file);
     return '';
@@ -3599,7 +3582,7 @@
     else {
       const i = asks.findIndex((x) => x.id === was);
       if (i >= 0) asks[i] = carried(asks[i], a, OWN_MIX);
-      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id); a.id = d.id; }
+      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
     }
     mark(app, fl.file);
     return '';
@@ -3784,7 +3767,7 @@
     else {
       const i = asks.findIndex((x) => x.id === was);
       if (i >= 0) asks[i] = carried(asks[i], a, OWN_OVER);
-      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id); a.id = d.id; }
+      if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
     }
     mark(app, fl.file);
     return '';
@@ -4798,7 +4781,7 @@
       else {
         const i = asks.findIndex((x) => x.id === was);
         if (i >= 0) asks[i] = carried(asks[i], a, OWN_ASK);
-        if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id); a.id = d.id; }
+        if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
       }
       mark(app, file);
       return '';
@@ -4980,7 +4963,7 @@
       g.shape = d.shape; g.reach = d.reach;
       // (its columns, said for rows too where its file says them: Myna's outputs of rows name theirs)
       if (cols.length) g.columns = cols; else delete g.columns;
-      if (d.id !== was) rename(app, 'output', was, d.id);
+      if (d.id !== was) rename(app, 'output', was, d.id, fl.o.id);
       if (d.id !== was || JSON.stringify(g) !== before) mark(app, file);
       return '';
     }
