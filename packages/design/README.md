@@ -2028,7 +2028,8 @@ crow run -i generate.co <design folder> <app folder> [<kit folder>]
     be made is said (`fault: …`) and ends Build there with 1, the files
     before it written. Build takes no file away: the code of a page, a
     schedule or an import taken out of the definition stays, and the app no
-    longer serves or runs it.
+    longer serves or runs it; a flow left on a page app.yaml does not list
+    is said (`left out: …`)
 
 crow run -i describe.co <design folder> [<kit folder>] [--among <design folder>...]
     the definition as one JSON answer, for the designer: the app, its pages

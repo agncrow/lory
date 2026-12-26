@@ -171,7 +171,8 @@ else
   echo "   NOT kept by a rebuild:"; diff -u "$work/saved.json" "$work/app/myna.json" | head -30; status=1
 fi
 cp -R tests/trial/design "$work/moved"
-rm -f "$work/moved/flows/"*.yaml "$work/moved/pages/sim-trial.yaml"
+# (one of its two flows is left behind)
+rm -f "$work/moved/flows/start-a-session.yaml" "$work/moved/pages/sim-trial.yaml"
 printf 'page:\n  id: other\n  groups: []\n  elements: []\n' > "$work/moved/pages/other.yaml"
 python3 -I - "$work/moved/app.yaml" <<'MOVED'
 import sys
@@ -189,6 +190,11 @@ if grep -q '^kept: the dashboard Simulation (generated) is no longer in app.yaml
   echo "   a page taken out of app.yaml took its dashboard, tiles, refresh and parameters, and nothing else, said"
 else
   echo "   NOT the page's saved things alone taken out:"; cat "$work/moved.txt" "$work/app/myna.json" | tail -40; status=1
+fi
+if grep -q '^left out: the flow past-sessions is on the page sim-trial, which the app does not list$' "$work/moved.txt"; then
+  echo "   and the flow it left behind is said to be left out"
+else
+  echo "   NOT said to be left out: the flow of a page taken out"; cat "$work/moved.txt"; status=1
 fi
 
 echo "== the samples put back (seed.co)"
