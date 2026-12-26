@@ -122,6 +122,76 @@ class WhoMayAsk(Served):
             studio.MOST_BODY = was
 
 
+class DesignFiles(Served):
+    def test_a_file_is_written_whole_and_nothing_is_left_beside_it(self):
+        code, got = self.ask('/spec/write', {'at': 0, 'name': 'pages/new/one.yaml', 'text': 'page:\n  id: één\n'})
+        self.assertEqual((code, got), (200, {'written': 'pages/new/one.yaml'}))
+        self.assertEqual(studio.read(os.path.join(self.design, 'pages', 'new', 'one.yaml')), 'page:\n  id: één\n')
+        self.assertEqual(os.listdir(os.path.join(self.design, 'pages', 'new')), ['one.yaml'])
+
+    def test_saves_of_one_file_at_once_all_succeed_and_leave_one_of_the_texts(self):
+        texts = ['# %s\n' % k + ('%s: a line of text\n' % k) * n for k, n in (('a', 3000), ('b', 1200), ('c', 5000), ('d', 200))]
+        for path, name, file in (('/spec/write', 'pages/home.yaml', os.path.join(self.design, 'pages', 'home.yaml')), ('/spec/query', 'queries/one.sql', os.path.join(self.folder, 'app', 'queries', 'one.sql'))):
+            for _ in range(15):
+                codes = []
+                asked = [threading.Thread(target=lambda t=t: codes.append(self.ask(path, {'at': 0, 'name': name, 'text': t})[0])) for t in texts]
+                for t in asked:
+                    t.start()
+                for t in asked:
+                    t.join()
+                self.assertEqual(codes, [200] * 4)
+                self.assertIn(studio.read(file), texts)
+            self.assertEqual([n for n in os.listdir(os.path.dirname(file)) if n.endswith('.part')], [])
+
+    def test_a_save_that_fails_leaves_the_file_as_it_was(self):
+        # (half of a surrogate pair is no text a file can hold: the write stops part way)
+        code, _ = self.ask('/spec/write', {'at': 0, 'name': 'pages/home.yaml', 'text': 'page: ' + 'x' * 100000 + '\ud800'})
+        self.assertEqual(code, 500)
+        self.assertEqual(studio.read(os.path.join(self.design, 'pages', 'home.yaml')), 'page:\n  id: home\n')
+        self.assertEqual(os.listdir(os.path.join(self.design, 'pages')), ['home.yaml'])
+
+    def test_a_file_outside_the_design_is_neither_read_nor_written(self):
+        outside = os.path.join(self.folder, 'outside.yaml')
+        with open(outside, 'w', encoding='utf-8') as f:
+            f.write('kept')
+        os.symlink(outside, os.path.join(self.design, 'linked.yaml'))
+        for name in ('../../outside.yaml', outside, 'pages/../../../outside.yaml', 'linked.yaml', 'app.txt', ''):
+            self.assertEqual(self.ask('/spec/write', {'at': 0, 'name': name, 'text': 'x'})[0], 409, name)
+            self.assertEqual(self.ask('/spec/remove', {'at': 0, 'name': name})[0], 409, name)
+        self.assertEqual(self.ask('/spec/read?at=0&name=..%2F..%2Foutside.yaml')[0], 409)
+        self.assertEqual(self.ask('/spec/read?at=0&name=linked.yaml')[0], 409)
+        self.assertEqual(self.ask('/spec/query', {'at': 0, 'name': 'queries/../x.sql', 'text': 'x'})[0], 409)
+        self.assertEqual(studio.read(outside), 'kept')
+
+    def test_a_hidden_file_is_none_of_the_designs(self):
+        # (an editor's lock is a link to nowhere, macOS's own `._` file is not text)
+        os.symlink('someone@a.mac.1766', os.path.join(self.design, 'pages', '.#home.yaml'))
+        with open(os.path.join(self.design, 'pages', '._home.yaml'), 'wb') as f:
+            f.write(b'\x00\x05\x16\x07\xb0\xff')
+        self.put('.removed/20260101-000000-old.yaml', 'x')
+        self.assertEqual(self.ask('/spec/list')[1]['folders'][0]['files'], ['app.yaml', 'pages/home.yaml'])
+        code, got = self.ask('/spec/all?at=0')
+        self.assertEqual(code, 200, got)
+        self.assertEqual(sorted(got['files']), ['app.yaml', 'pages/home.yaml'])
+
+    def test_two_files_removed_at_once_are_both_kept(self):
+        # (within a second, and of names that come to one: `pages/a.yaml` and `pages-a.yaml`)
+        kept = {}
+        for text in ('first', 'second', 'third'):
+            self.put('pages/a.yaml', text)
+            kept[self.ask('/spec/remove', {'at': 0, 'name': 'pages/a.yaml'})[1]['kept']] = text
+        self.put('pages-a.yaml', 'another')
+        kept[self.ask('/spec/remove', {'at': 0, 'name': 'pages-a.yaml'})[1]['kept']] = 'another'
+        self.assertEqual({name: studio.read(os.path.join(self.design, name)) for name in kept}, kept)
+        self.assertEqual(len(kept), 4)
+
+    def test_a_project_that_is_gone_is_not_made_again_by_a_save(self):
+        os.rename(os.path.join(self.folder, 'app'), os.path.join(self.folder, 'thrown away'))
+        self.assertEqual(self.ask('/spec/write', {'at': 0, 'name': 'pages/home.yaml', 'text': 'x'})[0], 409)
+        self.assertEqual(self.ask('/spec/query', {'at': 0, 'name': 'queries/one.sql', 'text': 'x'})[0], 409)
+        self.assertFalse(os.path.exists(os.path.join(self.folder, 'app')))
+
+
 class Pages(Served):
     def test_a_file_of_the_studio_is_served_and_nothing_beside_it(self):
         self.assertEqual(self.ask('/studio/', headers={})[0], 200)

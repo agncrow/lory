@@ -68,6 +68,33 @@ def read(path):
         return f.read()
 
 
+def write_whole(path, text):
+    """A file's text written beside its place, then put there in one step:
+    who reads it finds the text it had or the new one, never a part of
+    either. Of two saves of it at once each writes a file of its own, so
+    the later one stands whole."""
+    part = '%s.%d-%d.part' % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(part, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(part, path)
+    except BaseException:
+        if os.path.isfile(part):
+            os.remove(part)
+        raise
+
+
+def yaml_files(folder):
+    """A design's files, named from its folder: every .yaml in it, but the
+    hidden ones (an editor's lock on a file it has open, macOS's own `._`
+    beside one, what .removed/ keeps), which are none of the design's."""
+    names = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
+        names += [os.path.relpath(os.path.join(root, f), folder) for f in sorted(files) if f.endswith('.yaml') and not f.startswith('.')]
+    return names
+
+
 class Refused(Exception):
     """Something that could not be done, said in a line."""
 
@@ -94,7 +121,7 @@ def kit_files(design):
     if kit:
         folder = os.path.join(kit, 'manifests')
         for name in sorted(os.listdir(folder)):
-            if name.endswith('.yaml'):
+            if name.endswith('.yaml') and not name.startswith('.'):
                 files[name] = read(os.path.join(folder, name))
     return {'folder': kit, 'files': files}
 
@@ -546,6 +573,7 @@ class Projects:
 def handler(build, headset, spec=(), tools=None, projects=None):
     projects = projects or Projects(list(spec))
     spec = projects.spec
+    removing = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = 'LoryStudio'
@@ -619,31 +647,31 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                 return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
             if not spec and path != '/spec/list':
                 return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application), or a project made or opened')
-            def inside(at, name):
+            def folder_of(at):
                 try:
                     root = os.path.realpath(spec[int(at)])
                 except (ValueError, IndexError):
                     raise Refused('there is no design folder ' + str(at))
+                # (a project moved or thrown away while a page still shows
+                # it: a Save would make its folder again, with one file in it)
+                if not os.path.isdir(root):
+                    raise Refused('there is no design at %s any more' % root)
+                return root
+            def inside(at, name):
+                root = folder_of(at)
                 full = os.path.realpath(os.path.join(root, name))
                 if not full.startswith(root + os.sep) or not full.endswith('.yaml'):
                     raise Refused('a design\'s file is a .yaml inside ' + root)
                 return root, full
             def queries_of(at):
                 # (the app's queries/ folder: beside the design folder)
-                try:
-                    root = os.path.realpath(spec[int(at)])
-                except (ValueError, IndexError):
-                    raise Refused('there is no design folder ' + str(at))
+                root = folder_of(at)
                 return root, os.path.join(os.path.dirname(root), 'queries')
             try:
                 if path == '/spec/list':
                     out = {'folders': []}
                     for one in spec:
-                        names = []
-                        for root, dirs, files in os.walk(one):
-                            dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
-                            names += [os.path.relpath(os.path.join(root, f), one) for f in sorted(files) if f.endswith('.yaml')]
-                        out['folders'].append({'folder': one, 'files': names})
+                        out['folders'].append({'folder': one, 'files': yaml_files(one)})
                 elif path == '/spec/read':
                     return self.send(200, read(inside(query.get('at', ['0'])[0], query.get('name', [''])[0])[1]))
                 elif path == '/spec/all':
@@ -654,13 +682,7 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                         one = spec[int(at)]
                     except (ValueError, IndexError):
                         raise Refused('there is no design folder ' + str(at))
-                    out = {'folder': one, 'files': {}}
-                    for root, dirs, files in os.walk(one):
-                        dirs[:] = sorted(d for d in dirs if not d.startswith('.'))
-                        for f in sorted(files):
-                            if f.endswith('.yaml'):
-                                name = os.path.relpath(os.path.join(root, f), one)
-                                out['files'][name] = read(inside(at, name)[1])
+                    out = {'folder': one, 'files': {name: read(inside(at, name)[1]) for name in yaml_files(one)}}
                     # (and the kit's manifests: what the page's palette and
                     # property panel offer, read from them, never listed in
                     # the page's own code)
@@ -691,10 +713,7 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                     if not leaf.endswith('.sql') or '/' in leaf or leaf.startswith('.') or len(leaf) < 5:
                         raise Refused('a query is a file queries/NAME.sql of the app')
                     os.makedirs(folder, exist_ok=True)
-                    full = os.path.join(folder, leaf)
-                    with open(full + '.part', 'w', encoding='utf-8') as f:
-                        f.write(str(body.get('text', '')))
-                    os.replace(full + '.part', full)
+                    write_whole(os.path.join(folder, leaf), str(body.get('text', '')))
                     out = {'written': name}
                 elif path == '/spec/remove':
                     # (one .yaml of a design taken out: a flow removed or
@@ -707,14 +726,20 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                     rel = os.path.relpath(full, root)
                     kept = os.path.join(root, '.removed', time.strftime('%Y%m%d-%H%M%S') + '-' + rel.replace(os.sep, '-'))
                     os.makedirs(os.path.dirname(kept), exist_ok=True)
-                    os.replace(full, kept)
-                    out = {'removed': rel, 'kept': os.path.relpath(kept, root)}
+                    # (a name taken already, of the same file removed again
+                    # within the second or of `a-b.yaml` beside `a/b.yaml`,
+                    # is let stand: what was kept is never written over)
+                    with removing:
+                        n, free = 1, kept
+                        while os.path.lexists(free):
+                            n += 1
+                            free = '%s-%d.yaml' % (kept[:-len('.yaml')], n)
+                        os.replace(full, free)
+                    out = {'removed': rel, 'kept': os.path.relpath(free, root)}
                 elif path == '/spec/write':
                     root, full = inside(body.get('at', 0), str(body.get('name', '')))
                     os.makedirs(os.path.dirname(full), exist_ok=True)
-                    with open(full + '.part', 'w', encoding='utf-8') as f:
-                        f.write(str(body.get('text', '')))
-                    os.replace(full + '.part', full)
+                    write_whole(full, str(body.get('text', '')))
                     out = {'written': os.path.relpath(full, root)}
                 else:
                     return self.send(404, 'the helper has no ' + path)
