@@ -10,8 +10,8 @@ Ctrl-press (Cmd on a Mac) to add or take away cells. The keys are a
 spreadsheet's: the arrows, Home and End, Page Up and Page Down, Ctrl+Home and
 Ctrl+End, Shift with each to extend the choice, Ctrl+A for every cell, Tab
 to move on, Enter or Space to edit, Escape to let an edit go, Delete and
-Backspace to clear, and Ctrl+C and Ctrl+V to copy and paste text a
-spreadsheet reads.
+Backspace to clear, and Ctrl+C, Ctrl+X and Ctrl+V to copy, cut and paste
+text a spreadsheet reads.
 
 ## Components
 
