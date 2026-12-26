@@ -21,7 +21,9 @@
 ---
 --- While an item is dragged the lists show the drag's order; the program
 --- takes the change into its own data at `end` (`drag.after` does it for
---- lists of ids) and the next frame's tree shows it.
+--- lists of ids) and the next frame's tree shows it. What the program puts
+--- into its lists, or takes off them, while the drag lasts is shown in the
+--- drag's order too, and `after` keeps it.
 ---
 --- A press reaches a list, or another thing dragged, where gui's own
 --- controls would get it: not where a scroll column has it scrolled out of
@@ -1032,6 +1034,13 @@ fn _clone_hidden[k]
         k.clone_shown = false
     k
 
+--- the items the drag carries: the one dragged, or all the selected with
+--- it, in the order they stood in
+fn _carried[k]
+    if k.multi_on and len[k.selected] gt 1
+        return k.selected
+    [k.item]
+
 --- the copy shown in the source while the item is over a list it was
 --- pulled into as a clone
 fn _clone_shown[k, el]
@@ -1724,7 +1733,8 @@ fn _let_go[k, sensed, e, t]
                 k = _slid[k, _spec_of[specs, holder], caught, t].k
     --- (Swap: the item and the one it was let go over trade places)
     if src.swaps and k.swap_with ne '' and k.swap_with ne k.item
-        k = _swapped[k, sensed, k.item, k.swap_with, t]
+        if _list_holding[k, specs, k.item] ne '' and _list_holding[k, specs, k.swap_with] ne ''
+            k = _swapped[k, sensed, k.item, k.swap_with, t]
     --- (several dragged: the selected put in after the item, in their order)
     if src.multi and k.multi_on
         k = _gathered[k, sensed, t]
@@ -1978,16 +1988,24 @@ fn _deselected_on_up[k, sensed, e, t]
 --- ---- each frame ----
 
 --- the orders taken from the tree while nothing is dragged (the
---- program's own), and the selection kept to what is still there
+--- program's own), and the selection kept to what is still there; while an
+--- item is dragged, what the program changed in its lists meanwhile taken
+--- into the drag's orders
 fn _synced[k, sensed]
+    if k.stage ne '' and k.stage ne 'dragging'
+        k = _still_pressed[k, sensed]
+    if k.stage eq 'dragging'
+        k = _merged[k, sensed]
+    given = map['' = ['']]
+    if k.stage eq 'dragging'
+        given = k.given
+    i = 0
+    while i lt len[sensed.specs]
+        given[sensed.specs[i].id] = sensed.specs[i].items
+        i = i + 1
+    k.given = given
     if k.stage eq ''
-        orders = map['' = ['']]
-        i = 0
-        while i lt len[sensed.specs]
-            sp = sensed.specs[i]
-            orders[sp.id] = sp.items
-            i = i + 1
-        k.orders = orders
+        k = _orders_given[k, sensed]
         kept = _no_texts[]
         i = 0
         while i lt len[k.selected]
@@ -1997,13 +2015,168 @@ fn _synced[k, sensed]
         k.selected = kept
         if len[kept] eq 0
             k.sel_list = ''
-        return k
-    --- (a list the tree brings in while the drag lasts joins with its own)
+    k
+
+--- the lists' orders as the program's tree gives them
+fn _orders_given[k, sensed]
+    orders = map['' = ['']]
     i = 0
     while i lt len[sensed.specs]
         sp = sensed.specs[i]
+        orders[sp.id] = sp.items
+        i = i + 1
+    k.orders = orders
+    k
+
+--- an item pressed and not yet dragged: nothing has moved, so the orders
+--- are the program's, and where the item stands is read again. One the
+--- program has taken off is pressed no more
+fn _still_pressed[k, sensed]
+    k = _orders_given[k, sensed]
+    order = _order[k, k.source]
+    if _pos_in[order, k.item] lt 0
+        return _item_gone[k, sensed]
+    k.old_index = _index_in[order, k.item]
+    k.next_id = _next_in[order, k.item]
+    k
+
+--- the item the drag holds taken off by the program: the drag is over,
+--- its list told so, and every list left as the program has it
+fn _item_gone[k, sensed]
+    dragged = k.stage eq 'dragging'
+    chosen = dragged or k.stage eq 'chosen'
+    k.new_index = k.old_index
+    if chosen
+        k = _tell[k, sensed, 'unchoose', k.source, k.item, k.source, k.source, k.old_index, -1]
+    if dragged
+        k = _told_drag[k, sensed, 'end', k.source, k.source]
+    k = _orders_given[k, sensed]
+    k = _finished_now[k]
+    _ended[k]
+
+--- what the program changed in its own lists since the last frame, made in
+--- the drag's orders too: an item it took off gone from them (they are what
+--- `after` gives the program back), one it put in, or moved to another of
+--- its lists, put where the program has it. The items the drag carries stay
+--- where the drag has them
+fn _merged[k, sensed]
+    specs = sensed.specs
+    changed = false
+    i = 0
+    while i lt len[specs]
+        sp = specs[i]
+        --- (a list the tree brings in while the drag lasts joins with its own)
         if not (sp.id in k.orders)
             k.orders[sp.id] = sp.items
+        if sp.id in k.given
+            if not _same_texts[k.given[sp.id], sp.items]
+                changed = true
+        i = i + 1
+    if changed
+        every = _all_items[specs]
+        if not _in_texts[every, k.item] and _has_spec[specs, k.source]
+            return _item_gone[k, sensed]
+        i = 0
+        while i lt len[specs]
+            sp = specs[i]
+            was = sp.items
+            if sp.id in k.given
+                was = k.given[sp.id]
+            j = 0
+            while j lt len[was]
+                if not _in_texts[sp.items, was[j]]
+                    k = _taken_off[k, sp, was[j], _in_texts[every, was[j]]]
+                j = j + 1
+            j = 0
+            while j lt len[sp.items]
+                if not _in_texts[was, sp.items[j]] and not _in_texts[_carried[k], sp.items[j]]
+                    k = _put_where_given[k, sp, sp.items[j]]
+                j = j + 1
+            i = i + 1
+        k = _indexed_again[k, specs]
+    --- (the list the item was over has left the tree: it is back in its own)
+    if _list_holding[k, specs, k.item] eq '' and _has_spec[specs, k.source]
+        k = _clone_hidden[k]
+        k = _put_where_given[k, _spec_of[specs, k.source], k.item]
+        k.parent = k.source
+        k.put_list = ''
+        k.last_target = ''
+    k
+
+--- every item of the tree's lists
+fn _all_items[specs]
+    out = _no_texts[]
+    i = 0
+    while i lt len[specs]
+        j = 0
+        while j lt len[specs[i].items]
+            out = push[out, specs[i].items[j]]
+            j = j + 1
+        i = i + 1
+    out
+
+fn _same_texts[a, b]
+    if len[a] ne len[b]
+        return false
+    i = 0
+    while i lt len[a]
+        if a[i] ne b[i]
+            return false
+        i = i + 1
+    true
+
+--- an item the program took off the list, off the drag's order of it; one
+--- it holds in none of its lists now (not `elsewhere` in them) is carried
+--- no more either. (The items carried are the drag's while the program
+--- holds them)
+fn _taken_off[k, sp, id, elsewhere]
+    if id eq k.item or (elsewhere and _in_texts[_carried[k], id])
+        return k
+    order = _order[k, sp.id]
+    if id eq k.next_id
+        k.next_id = _next_in[order, id]
+        if k.next_id eq k.item
+            k.next_id = _next_in[order, k.item]
+    k.orders[sp.id] = _without[order, id]
+    if not elsewhere
+        k.orders[sp.id] = _without[_order[k, sp.id], _copy_of[id]]
+        k.selected = _without[k.selected, id]
+    k
+
+--- the item put into the drag's order of the list where the program's has
+--- it: after the nearest of those before it there that stands in the order
+--- (the item dragged counted only while it is where it came from)
+fn _put_where_given[k, sp, id]
+    order = _without[_order[k, sp.id], id]
+    unmoved = k.parent eq k.source and _next_in[order, k.item] eq k.next_id
+    before = ''
+    if len[order] gt 0
+        before = order[0]
+    j = _pos_in[sp.items, id] - 1
+    while j gte 0
+        x = sp.items[j]
+        if _pos_in[order, x] gte 0 and (x ne k.item or unmoved)
+            before = _next_in[order, x]
+            j = -1
+        j = j - 1
+    k.orders[sp.id] = _put_before[order, id, before]
+    k
+
+--- where the items the drag carries stand in the program's lists now that
+--- it has changed them
+fn _indexed_again[k, specs]
+    ids = _carried[k]
+    i = 0
+    while i lt len[ids]
+        j = 0
+        while j lt len[specs]
+            at = _index_in[specs[j].items, ids[i]]
+            if at gte 0
+                k.sorted_index[ids[i]] = at
+                if ids[i] eq k.item and specs[j].id eq k.source
+                    k.old_index = at
+                    k.start_index = at
+            j = j + 1
         i = i + 1
     k
 
@@ -3694,3 +3867,82 @@ test lists_shown_at_a_scale_slide_from_where_they_stood[]
     turned = show_at[_frame[150, _ev['move', x, a2[1] + 50.0]], _spaced[], 24.0, 24.0, 400.0, look, scale = 2.0]
     shown_order['a'] eq ['a1', 'a2', 'a0', 'a3']
     turned.boxes['a2'][1] eq a2[1]
+
+--- ---- the program's changes while something is held ----
+
+fn _listed[ids]
+    kids = slice[[gui.space[0.0]], 0, 0]
+    for id in ids
+        kids = push[kids, gui.item[id, [gui.space[28.0]]]]
+    gui.sized[list['a', kids, gap = 0.0], 300.0]
+
+--- an item put into the list and one taken off it while another is
+--- dragged are so in the order the drop gives back
+test a_list_changed_during_a_drag_keeps_its_changes[]
+    _forgotten[]
+    held = ['a0', 'a1', 'a2', 'a3']
+    changed = ['early', 'a0', 'a1', 'a2', 'new']
+    first = show[_frame[0, '[]'], _listed[held]]
+    a0 = first.boxes['a0']
+    x = a0[0] + 100.0
+    y = a0[1] + 20.0
+    show[_frame[50, _ev['down', x, y]], _listed[held]]
+    show[_frame[100, _ev['move', x, y + 2.0]], _listed[held]]
+    show[_frame[150, _ev['move', x, y + 50.0]], _listed[held]]
+    show[_frame[200, '[]'], _listed[held]]
+    shown_order['a'] eq ['a1', 'a0', 'a2', 'a3']
+    show[_frame[250, '[]'], _listed[changed]]
+    shown_order['a'] eq ['early', 'a1', 'a0', 'a2', 'new']
+    up = show[_frame[300, _ev['up', x, y + 50.0]], _listed[changed]]
+    lists = map['a' = changed]
+    for td in up.told
+        lists = after[lists, td]
+    lists['a'] eq ['early', 'a1', 'a0', 'a2', 'new']
+
+--- the item dragged taken off by the program ends the drag, told so
+test an_item_taken_off_while_it_is_dragged_ends_the_drag[]
+    _forgotten[]
+    held = ['a0', 'a1', 'a2']
+    first = show[_frame[0, '[]'], _listed[held]]
+    a0 = first.boxes['a0']
+    x = a0[0] + 100.0
+    y = a0[1] + 20.0
+    show[_frame[50, _ev['down', x, y]], _listed[held]]
+    show[_frame[100, _ev['move', x, y + 2.0]], _listed[held]]
+    show[_frame[150, _ev['move', x, y + 50.0]], _listed[held]]
+    left = ['a1', 'a2']
+    gone = show[_frame[200, '[]'], _listed[left]]
+    _acts[gone] eq ['unchoose a a0 0 -1', 'end a a0 0 0']
+    shown_order['a'] eq left
+    c = _frame[216, _ev['up', x, y + 50.0]]
+    up = show[c, _listed[left]]
+    len[up.told] eq 0
+    not busy[c]
+
+fn _swaps[both]
+    a = swapping[grouped[list['a', _rows_of['a', 3], gap = 0.0], 'g']]
+    b = swapping[grouped[list['b', _rows_of['b', 3], gap = 0.0], 'g']]
+    if both
+        return gui.row[[gui.sized[a, 300.0], gui.sized[b, 300.0]], gap = 20.0]
+    gui.row[[gui.sized[a, 300.0]], gap = 20.0]
+
+--- the list an item is over leaves the tree: the item is still its own
+--- list's, and nothing of the one that left is put into it
+test an_item_over_a_list_that_leaves_goes_back_to_its_own[]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _swaps[true]]
+    a0 = first.boxes['a0']
+    b1 = first.boxes['b1']
+    x = b1[0] + 100.0
+    y = b1[1] + 20.0
+    show[_frame[50, _ev['down', a0[0] + 100.0, a0[1] + 20.0]], _swaps[true]]
+    show[_frame[100, _ev['move', a0[0] + 100.0, a0[1] + 23.0]], _swaps[true]]
+    show[_frame[150, _ev['move', x, y]], _swaps[true]]
+    show[_frame[200, _ev['move', x, y + 1.0]], _swaps[true]]
+    show[_frame[250, '[]'], _swaps[false]]
+    up = show[_frame[300, _ev['up', x, y]], _swaps[false]]
+    lists = map['a' = ['a0', 'a1', 'a2'], 'b' = ['b0', 'b1', 'b2']]
+    for td in up.told
+        lists = after[lists, td]
+    lists['a'] eq ['a0', 'a1', 'a2']
+    lists['b'] eq ['b0', 'b1', 'b2']
