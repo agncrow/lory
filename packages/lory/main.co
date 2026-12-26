@@ -820,25 +820,54 @@ fn path[c, xs, ys, w, color]
 --- a dashed line from (x0, y0) to (x1, y1): `on` pixels drawn, `off`
 --- left, from `into` pixels into the pattern; where the next line
 --- starts from is `dash_phase[…]` of the same numbers, so a dashed path
---- keeps its rhythm round its corners
+--- keeps its rhythm round its corners. A line that runs far past the page
+--- (a route on a map seen close) has only its dashes by the page laid: a
+--- hundred kilometres of them at a street's zoom are a million
 fn dashed[c, x0, y0, x1, y1, w, color, on, off, into]
     dx = x1 - x0
     dy = y1 - y0
     long = sqrt[dx * dx + dy * dy]
-    if long lt 0.0001 or on lte 0.0
+    --- (one to no place — a point at infinity, or none — has no dashes)
+    if long lt 0.0001 or on lte 0.0 or not (long lt 1000000000000000.0)
         return c
     period = on + max[0.0, off]
     ux = dx / long
     uy = dy / long
     --- (where in the pattern the line starts, and so the first dash's end)
     at = 0.0 - _mod[into, period]
-    while at lt long
+    upto = long
+    if long gt 4.0 * (c.width + c.height)
+        part = _part_near[c, x0, y0, ux, uy, long, w]
+        upto = part[1]
+        if part[0] gt at + period
+            at = at + floor[(part[0] - at) / period] * period
+    while at lt upto
         a = max[0.0, at]
         b = min[long, at + on]
         if b gt a
             c = line[c, x0 + ux * a, y0 + uy * a, x0 + ux * b, y0 + uy * b, w, color]
         at = at + period
     c
+
+--- the part of a line that may show, from how far along it to how far: in
+--- the clip, and within a page's size of the page (what is kept may be put
+--- back a little moved)
+fn _part_near[c, x, y, ux, uy, long, w]
+    k = c.clip
+    across = _part_between[x, ux, max[k[0], 0.0 - c.width] - w, min[k[2], 2.0 * c.width] + w, long]
+    down = _part_between[y, uy, max[k[1], 0.0 - c.height] - w, min[k[3], 2.0 * c.height] + w, long]
+    [max[across[0], down[0]], min[across[1], down[1]]]
+
+--- the part of a run of `long` from `from`, `by` a pixel, between `lo` and
+--- `hi` (none: from 0 to 0)
+fn _part_between[from, by, lo, hi, long]
+    if abs[by] lt 0.000000001
+        if from lt lo or from gt hi
+            return [0.0, 0.0]
+        return [0.0, long]
+    a = (lo - from) / by
+    b = (hi - from) / by
+    [max[0.0, min[a, b]], min[long, max[a, b]]]
 
 --- where in its pattern a dash is after a line `long` pixels from `into`
 fn dash_phase[into, long, on, off]
@@ -1953,3 +1982,20 @@ test a_wide_ring_keeps_its_width[]
         mode lt 4.5
         abs[(mode - 4.0) * _line_of_mode[] - wide] lt 0.001
     '* `_line_of_mode[]`' in _shaders[][1]
+
+--- a dashed line that runs far past the page has only its dashes near the
+--- page laid, where its pattern puts them; one to no place has none; one
+--- within the page is dashed as it was
+test a_dashed_line_far_past_the_page_is_dashed_only_near_it[]
+    c = _a_frame[]
+    far = dashed[c, -40000.0, 50.0, 40000.0, 50.0, 2.0, white[], 6.0, 4.0, 0.0]
+    n = len[far.verts] / 96
+    n gt 40
+    n lt 200
+    --- (each dash begins a whole number of periods from the line's start)
+    begins = far.verts[0] + 40000.0
+    abs[begins - round[begins / 10.0] * 10.0] lt 0.001
+    len[dashed[c, 0.0, 0.0, 1.0 / 0.0, 0.0, 2.0, white[], 6.0, 4.0, 0.0].verts] eq 0
+    len[dashed[c, 0.0, 50.0, 400.0, 50.0, 2.0, white[], 6.0, 4.0, 0.0].verts] eq 40 * 96
+    --- (one that passes the page by has none)
+    len[dashed[c, -40000.0, 9000.0, 40000.0, 9000.0, 2.0, white[], 6.0, 4.0, 0.0].verts] eq 0
