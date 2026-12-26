@@ -2627,11 +2627,13 @@ fn _area_told[a, shown, id]
 --- the rows' count, their estimated size, the sizes measured so far (rows
 --- `measured` in order, `sizes` theirs), the gap between rows, rows drawn
 --- past the view each way, room before the first and after the last, the
---- scroll area it scrolls in, and the scroll its last measuring asked
-struct Virtual [count, estimate, measured, sizes, gap, overscan, pad_start, pad_end, area, adjust]
+--- scroll area it scrolls in, the scroll its last measuring asked, and the
+--- row a jump is still on its way to (-1: none) with the side of the view
+--- it goes to
+struct Virtual [count, estimate, measured, sizes, gap, overscan, pad_start, pad_end, area, adjust, aim, aim_at]
 
 fn virtual_of[count, estimate, overscan = 1, gap = 0.0, pad_start = 0.0, pad_end = 0.0, bar = 'hover']
-    Virtual[count, estimate, _ints[], _nums[], gap, overscan, pad_start, pad_end, area_of[bar = bar], 0.0]
+    Virtual[count, estimate, _ints[], _nums[], gap, overscan, pad_start, pad_end, area_of[bar = bar], 0.0, -1, '']
 
 --- the size of row `i`: measured, or the estimate
 fn virtual_size[v, i]
@@ -2733,22 +2735,37 @@ fn virtual_scroll_for[v, i, align = 'auto']
     start = virtual_start[v, i]
     size = virtual_size[v, i]
     to = start
-    side = align
-    if align eq 'auto'
-        if start + size gte a.top + a.tall
-            side = 'end'
-        else if start lte a.top
-            side = 'start'
-        else
-            return a.top
+    side = _side_for[v, i, align]
+    if side eq ''
+        return a.top
     if side eq 'end'
         to = start + size - a.tall
     if side eq 'center'
         to = start + size / 2.0 - a.tall / 2.0
     _clamped[0.0, max[0.0, virtual_total[v] - a.tall], to]
 
+--- (the side of the view a row is brought to; '': it is in view)
+fn _side_for[v, i, align]
+    if align ne 'auto'
+        return align
+    a = v.area
+    start = virtual_start[v, i]
+    if start + virtual_size[v, i] gte a.top + a.tall
+        return 'end'
+    if start lte a.top
+        return 'start'
+    ''
+
+--- the list scrolled at `t` for row `i` to show. The rows it comes to are
+--- measured only as they are drawn, so the jump goes on over the next
+--- frames until the row stands where it was asked (or the reader scrolls)
 fn virtual_scroll_to[v, i, t, align = 'auto']
+    side = _side_for[v, i, align]
     v.area = area_to[v.area, virtual_scroll_for[v, i, align = align], t]
+    v.aim = -1
+    if side ne ''
+        v.aim = i
+        v.aim_at = side
     v
 
 --- whether the scroll is within `within` pixels of the list's end (where
@@ -2763,7 +2780,13 @@ fn virtual_count[v, count]
 
 --- the frame taken by the list (its scroll area's)
 fn virtual_scrolled[c, v]
-    v.area = area_scrolled[c, v.area]
+    _virtual_taken[c, v, true]
+
+fn _virtual_taken[c, v, shifted]
+    was = v.area.top
+    v.area = _area_taken[c, v.area, shifted]
+    if v.area.top ne was
+        v.aim = -1
     v
 
 --- the list drawn in its scroll area: room before, the rows drawn
@@ -2789,10 +2812,11 @@ fn virtual_view[v, id, tall, faces]
     area_view[v.area, id, tall, [gui.column[kids, gap = 0.0]]]
 
 --- the list's controls heard: its scroll area's, the rows drawn measured
---- (the scroll moved as their changes ask)
+--- (the scroll moved as their changes ask, and only then kept within the
+--- list they make: at its end, it stays there)
 fn virtual_heard[v, shown, id]
     r = virtual_rows[v]
-    v.area = area_heard[v.area, shown, id]
+    v.area = _area_told[v.area, shown, id]
     v.adjust = 0.0
     i = r[0]
     while i lte r[1] and r[1] gte r[0]
@@ -2806,10 +2830,22 @@ fn virtual_heard[v, shown, id]
                 size = size - v.gap
             v = virtual_measured[v, i, size]
         i = i + 1
-    if v.adjust ne 0.0
-        a = v.area
-        a.top = a.top + v.adjust
+    a = v.area
+    a.top = _clamped[0.0, area_most[a], a.top + v.adjust]
+    v.area = a
+    for e in shown.events
+        if e.id eq '`id`:bar' and e.act eq 'change'
+            v.aim = -1
+    if v.aim gte v.count
+        v.aim = -1
+    if v.aim gte 0 and id in shown.boxes
+        to = virtual_scroll_for[v, v.aim, align = v.aim_at]
+        there = to eq a.top
+        a.top = to
         v.area = a
+        --- (it is there once every row that shows was drawn, and measured)
+        if there and virtual_rows[v] eq r
+            v.aim = -1
     v
 
 --- ---- virtual grids: rows and columns ----
@@ -3811,14 +3847,14 @@ test a_virtual_list_scrolls_to_a_row_by_its_alignment[]
     virtual_scroll_for[v, 100] eq 3135.0
     virtual_scroll_for[v, 3] eq 0.0
 
-fn _list_framed[v, c]
+fn _list_framed[v, c, size = 15.0]
     v = virtual_scrolled[c, v]
     faces = [gui.space[0.0]]
     faces = slice[faces, 0, 0]
     r = virtual_rows[v]
     i = r[0]
     while i lte r[1]
-        faces = push[faces, gui.text['row `i`']]
+        faces = push[faces, gui.text['row `i`', size = size]]
         i = i + 1
     shown = gui.show_at[c, virtual_view[v, 'rows', 300.0, faces], 0.0, 0.0, lory.width[c] / lory.px[c], gui.dark[]]
     ended = lory.end[shown.canvas]
@@ -3834,6 +3870,46 @@ test a_virtual_list_shown_measures_its_rows_and_the_wheel_scrolls_it[]
     --- (the rows drawn above the scroll measured, the scroll keeps them)
     v.area.top eq 400.0 + v.adjust and v.adjust lt 0.0
     virtual_rows[v][0] gt 2
+
+--- where a row of a list of 1000, thought 36 high and drawn 56, stands in
+--- its view of 300 once it is jumped to
+fn _jumped[i, align]
+    v = _list_framed[virtual_of[1000, 36.0], _frame_of[0.0, []], size = 40.0]
+    v = virtual_scroll_to[v, i, 0.0, align = align]
+    t = 16.0
+    while t lt 400.0
+        v = _list_framed[v, _frame_of[t, []], size = 40.0]
+        t = t + 16.0
+    virtual_start[v, i] - v.area.top + 0.0 * v.aim
+
+test a_row_jumped_to_stands_where_it_was_asked_once_it_is_measured[]
+    abs[_jumped[999, 'auto'] - 244.0] lt 0.001
+    abs[_jumped[500, 'start']] lt 0.001
+    abs[_jumped[500, 'center'] - 122.0] lt 0.001
+    abs[_jumped[500, 'end'] - 244.0] lt 0.001
+    --- (a row added to the end and jumped to at once)
+    v = _list_framed[virtual_of[40, 36.0], _frame_of[0.0, []]]
+    v = virtual_scroll_to[virtual_count[v, 41], 40, 0.0]
+    for t in [16.0, 32.0, 48.0, 64.0]
+        v = _list_framed[v, _frame_of[t, []]]
+    v.aim eq -1 and v.area.top eq virtual_total[v] - 300.0 and virtual_rows[v][1] eq 40
+
+--- rows of 21, thought 36 high: End shows the last of them, and it stays
+--- in view as the rows over it are measured
+test a_list_at_its_end_stays_there_as_its_rows_are_measured[]
+    v = _list_framed[virtual_of[1000, 36.0], _frame_of[0.0, []]]
+    v.area = area_key[v.area, 'End', 8.0]
+    for t in [16.0, 32.0, 48.0, 64.0, 80.0]
+        v = _list_framed[v, _frame_of[t, []]]
+    v.sizes[0] lt 36.0 and v.area.top eq virtual_total[v] - 300.0
+
+test a_jump_is_given_up_as_the_reader_scrolls[]
+    v = _list_framed[virtual_of[1000, 36.0], _frame_of[0.0, []], size = 40.0]
+    v = virtual_scroll_to[v, 500, 0.0, align = 'start']
+    v = _list_framed[v, _frame_of[16.0, [_wheel_of[100.0, 100.0, -3000.0]]], size = 40.0]
+    v.aim eq -1
+    v = _list_framed[v, _frame_of[32.0, []], size = 40.0]
+    virtual_rows[v][1] lt 450
 
 test in_a_headset_the_stick_scrolls_a_virtual_list[]
     v = _list_framed[virtual_of[1000, 50.0], _headset_at[2000.0, 100.0, 100.0, []]]
