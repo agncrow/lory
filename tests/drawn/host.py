@@ -11,6 +11,8 @@ and a lost connection or a late answer is made on purpose:
 - a socket lost is said to the program, nothing is sent meanwhile, and the
   one made anew says what was sent is answered, and carries the page's query;
 - a title that comes by itself is the tab's;
+- a link is followed as the browser follows it: a page of the app by its
+  socket, wherever its address is written from; anything else by the browser.
 
     python3 -I tests/drawn/host.py      (from the repository's root)
 
@@ -145,6 +147,20 @@ def checked(got, base):
         (got.get('token'), 'S1', 'and its session'),
         (got.get('anew'), ['ack'], 'what was sent on the one before is answered by it'),
         (got.get('back'), ['host /a', 'ack 2'], 'and it is told of nothing else'),
+        (links.get('/two'), ['/_ws/two ', '', '/_drawn/two'], "a link to another page opens its socket"),
+        (links.get('/two?x=1'), ['/_ws/two x=1', '', '/_drawn/two?x=1'], 'with its query'),
+        (links.get('/two#part'), ['/_ws/two ', '', '/_drawn/two'], 'and without a mark of a place in it'),
+        (links.get('#part'), ['', '', ''], 'one to a place in the page shown opens nothing'),
+        (links.get('/a?tab=2#part'), ['', '', ''], 'nor does the same place named whole'),
+        (links.get('?tab=3'), ['/_ws/a tab=3', '', '/_drawn/a?tab=3'], 'a link of a query alone is to this page'),
+        (links.get('three'), ['/_ws/three ', '', '/_drawn/three'], 'one of a name alone is beside it'),
+        (links.get(base + '/two'), ['/_ws/two ', '', '/_drawn/two'], 'one that names the app whole is to its page'),
+        (links.get('https://example.com/x'), ['', 'https://example.com/x', ''], 'a link out of the app is the browser\'s'),
+        (links.get('//example.com/y'), ['', 'http://example.com/y', ''], 'and one that names only another host'),
+        (links.get('mailto:a@example.com'), ['', 'mailto:a@example.com', ''], 'and a letter to someone'),
+        (links.get('javascript:document.title=1'), ['', '', ''], 'a script is not followed'),
+        (got.get('html'), '/a?tab=2', 'the link to the HTML page is to the address shown'),
+        (got.get('file'), [base + '/report.csv', '/_drawn/a', '/_ws/a tab=2'], "a link to a file is the browser's, once no socket opens for it, from the page that holds it"),
     ]
     return [f'{said}: wanted {want!r}, got {was!r}' for was, want, said in wanted if was != want]
 
@@ -216,7 +232,7 @@ def main():
         for f in failures:
             print('✗', f)
         if not failures:
-            print("✓ the drawn page's host: sends and answers, a socket lost and made anew, titles")
+            print("✓ the drawn page's host: sends and answers, a socket lost and made anew, titles, links")
         return 1 if failures else 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)

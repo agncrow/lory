@@ -13,8 +13,10 @@
 //   @send {json}      sent on the socket, numbered (`seq`): the page's own
 //                     events, as the HTML page sends them; the program is
 //                     told the number (`sent`)
-//   @go /path         that page's socket opened instead, with no reload (a
-//                     headset's session goes on), the address kept in step
+//   @go address       a link followed: that page's socket opened instead,
+//                     with no reload (a headset's session goes on), the
+//                     address kept in step; what is no page of the app (a
+//                     file it serves, another site) opened by the browser
 //   @back             the page before, as the browser's Back
 //   @panels …         where each panel hangs (what `lory_targets` maps by)
 //   @targets [...]    what can be pressed, a box of the room's page each
@@ -76,6 +78,7 @@ let ws = null;
 let seq = 0;
 let delay = 100;
 let closing = false;        // the socket closed by us (another page), not lost
+let linked = '';            // the link that led to this page, until its socket opens
 let panels = null;          // where the program says each panel hangs
 let targets = [];           // what it says can be pressed
 
@@ -235,6 +238,7 @@ function connect() {
   sock.onopen = () => {
     if (sock !== ws) return sock.close();
     delay = 100;
+    linked = '';
     state.textContent = path;
     give({ type: 'host', path });
     // (what was sent on the socket before this one is answered by the page
@@ -244,6 +248,19 @@ function connect() {
   };
   sock.onclose = () => {
     if (sock !== ws || closing) return;
+    // (a link to what the app serves and is no page of it, a file: no
+    // socket ever opens for it, and it is the browser's to open)
+    const to = linked;
+    if (to) {
+      fetch(to, { method: 'HEAD', credentials: 'same-origin' }).then((r) => {
+        // (a page's socket may only be late: it is given a second and more)
+        if (linked !== to || !r.ok || (/html/.test(r.headers.get('content-type') || '') && delay < 1000)) return;
+        linked = '';
+        // (from the page that holds the link, shown again)
+        window.addEventListener('popstate', () => { location.href = to; }, { once: true });
+        history.back();
+      }).catch(() => {});
+    }
     state.textContent = 'offline: trying again';
     // (said to the program, whose bar says it to a reader in a headset, and
     // which sends nothing until there is a socket again: `host`)
@@ -292,7 +309,7 @@ function connect() {
         if (t) { try { sessionStorage.removeItem(before); sessionStorage.setItem(key(), t); } catch (err) {} }
       }
       history.replaceState(null, '', target + (params.has('stats') ? (target.includes('?') ? '&' : '?') + 'stats' : ''));
-      document.getElementById('html').href = path;
+      document.getElementById('html').href = path + (msg.query ? '?' + msg.query : '');
       give({ type: 'url', path });
       return;
     }
@@ -347,15 +364,29 @@ function send(text) {
   give({ type: 'sent', seq: m.seq, event: m.event });
 }
 
+// a link pressed, followed as the browser follows it on the HTML page: its
+// address is read from this page's own, and one out of the app — another
+// site, a letter to someone — is the browser's to open
+function follow(href) {
+  const query = query_of();
+  let to = null;
+  const here = path + (query ? '?' + query : '');
+  try { to = new URL(href, location.origin + here); } catch (e) { return; }
+  // (a place in the page shown is no other page: its socket is not opened again)
+  if (to.hash && to.origin === location.origin && to.pathname + to.search === here) return;
+  if (to.origin === location.origin) go(to.pathname + to.search, true);
+  else if (/^(https?|mailto|tel|sms):$/.test(to.protocol)) location.href = to.href;
+}
+
 // another page of the app: its socket opened instead, the address kept
 function go(to, push) {
-  if (!to || !to.startsWith('/') || to.startsWith('//')) return;
   const [p, q] = to.split('?');
   if (push) history.pushState(null, '', '/_drawn' + p + (q ? '?' + q : '') + (params.has('stats') ? (q ? '&' : '?') + 'stats' : ''));
   path = p;
   document.getElementById('html').href = to;
   closing = true;
   if (ws) ws.close();
+  linked = push ? to : '';
   connect();
 }
 window.addEventListener('popstate', () => go(page_of() + (location.search || ''), false));
@@ -366,7 +397,7 @@ function heard(kind, text) {
   if (kind === 'error' || kind === 'stopped') return fail(kind === 'stopped' ? 'the drawn page stopped: ' + text : text);
   if (kind !== 'log') return;
   if (text.startsWith('@send ')) return send(text.slice(6));
-  if (text.startsWith('@go ')) return go(text.slice(4).trim(), true);
+  if (text.startsWith('@go ')) return follow(text.slice(4).trim());
   if (text === '@back') return history.back();
   if (text.startsWith('@panels ')) return hung(text.split(' '), text);
   if (text.startsWith('@shown ')) {
