@@ -81,7 +81,16 @@ struct Look [page, panel, edge, ink, muted, accent, on_accent, field, hover, pre
 --- each tip began (`since`), where the last press was made, the focus each
 --- group of controls moved by arrows holds (`roved`), and where each
 --- field's caret is and where its selection starts (`carets`, `anchors`)
-struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors]
+--- (`passed`: what the frame's passes have done so far; `met`, `met_in`:
+--- the field typed in and the pass that laid it; `dragger`: which pointer
+--- has the slider dragged)
+struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, dragger]
+
+--- the passes of a frame (`show_at` called once or more): the frame's
+--- time, the vertices drawn as the last of them ended, the presses they
+--- were given, whether what was pressed was let go, and the slider dragged,
+--- and what had the focus before the frame
+struct Passed [at, verts, downs, let_go, dropped, was]
 
 --- one drawing of the tree: the canvas, what is held, the events so far,
 --- the boxes of the controls with ids, the focusable ids in order; the
@@ -1128,15 +1137,25 @@ fn _inside[x, y, bx, by, bw, bh]
     x gte bx and y gte by and x lt bx + bw and y lt by + bh
 
 --- whether the frame pressed the box: a `down` in it, then an `up` in it
---- while it was the one pressed (this frame or an earlier one)
+--- while it was the one pressed (this frame or an earlier one) — of the
+--- pointer's first button: the others press nothing, as on any page (a
+--- right press opens a menu)
 fn _pressed_in[p, id, x, y, w, h]
     pressed = false
     held = p.held
+    let_go = false
     for e in lory.events[p.c]
-        if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
-            held.press = id
-        if e.on eq 'up'
-            if held.press eq id and _inside[e.x, e.y, x, y, w, h]
+        if e.on eq 'down' and e.button eq 0
+            if _inside[e.x, e.y, x, y, w, h]
+                held.press = id
+                let_go = false
+            else
+                --- (pressed, let go and pressed elsewhere in one frame)
+                if let_go and held.press eq id
+                    held.press = ''
+        if e.on eq 'up' and e.button eq 0 and held.press eq id and not let_go
+            let_go = true
+            if _inside[e.x, e.y, x, y, w, h]
                 pressed = true
     PressedIn[held, pressed]
 
@@ -2453,15 +2472,20 @@ fn _radio[p, n, x, y, w, h]
         if _hovered[p, x, oy, w, rh]
             p = _cursor[p, n.id, 'pointer']
         i = i + 1
-    if p.held.focus eq n.id
+    --- (each key from where the one before it left it: two arrows typed in
+    --- one frame are two steps; a group of no choices has none to take)
+    if p.held.focus eq n.id and k gt 0
+        at = chosen
         for e in lory.events[p.c]
             if e.on eq 'key'
-                at = max[chosen, 0]
                 if e.key eq 'ArrowDown' or e.key eq 'ArrowRight'
-                    pick = (chosen + 1) % k
+                    at = (at + 1) % k
+                    pick = at
                 if e.key eq 'ArrowUp' or e.key eq 'ArrowLeft'
-                    pick = (max[chosen, 0] - 1 + k) % k
+                    at = (max[at, 0] - 1 + k) % k
+                    pick = at
                 if e.key eq ' '
+                    at = max[at, 0]
                     pick = at
     if pick gte 0 and pick ne chosen
         p = _event[p, n.id, 'choose', n.items[pick], pick + 0.0]
@@ -2536,16 +2560,20 @@ fn _tabs[p, n, x, y, w, h]
         cx = cx + tw
         i = i + 1
     if p.held.focus eq n.id and k gt 0
+        at = chosen
         for e in lory.events[p.c]
             if e.on eq 'key'
+                was = at
                 if e.key eq 'ArrowRight'
-                    pick = (chosen + 1) % k
+                    at = (at + 1) % k
                 if e.key eq 'ArrowLeft'
-                    pick = (max[chosen, 0] - 1 + k) % k
+                    at = (max[at, 0] - 1 + k) % k
                 if e.key eq 'Home'
-                    pick = 0
+                    at = 0
                 if e.key eq 'End'
-                    pick = k - 1
+                    at = k - 1
+                if at ne was
+                    pick = at
     if pick gte 0 and pick ne chosen
         p = _event[p, n.id, 'choose', n.items[pick], pick + 0.0]
     p
@@ -2621,16 +2649,32 @@ fn _field[p, n, x, y, w, h]
     multi = _num[n, 'lines', 1.0] gt 1.0
     kind = _opt[n, 'kind', 'text']
     hot = _hovered[p, x, y, w, h]
+    --- (pressed before this frame: a move selects until the release)
+    gripped = p.held.press eq n.id
+    let_go = false
+    for e in lory.events[p.c]
+        if e.on eq 'up'
+            let_go = true
+    if not let_go and not lory.pressed[p.c]
+        gripped = false
     got = _pressed_in[p, n.id, x, y, w, h]
     held = got.held
     p.order = push[p.order, n.id]
     focused = held.focus eq n.id
+    --- (a field without the focus holds no typing of its own: come back to,
+    --- by Tab, by a press or by a layer that takes it, it starts from the
+    --- words the tree gives it, which may have changed since. The frame of a
+    --- press, which takes the focus first, asks what had it before)
+    had = focused or held.passed.was eq n.id
+    if not had
+        held = _untyped[held, n.id]
     for e in lory.events[p.c]
         if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
             if not focused
                 held.texts[n.id] = n.words
-                held.carets[n.id] = len[split[n.words, '']]
-                held.anchors[n.id] = held.carets[n.id]
+                if not had
+                    held.carets[n.id] = len[split[n.words, '']]
+                    held.anchors[n.id] = held.carets[n.id]
             held.focus = n.id
             focused = true
     p.held = held
@@ -2658,7 +2702,11 @@ fn _field[p, n, x, y, w, h]
         while i lt len[evs]
             e = evs[i]
             pointing = e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
-            dragging = e.on eq 'move' and held.press eq n.id and lory.pressed[p.c]
+            dragging = e.on eq 'move' and gripped
+            if pointing
+                gripped = e.button eq 0
+            if e.on eq 'up'
+                gripped = false
             if pointing or dragging
                 px = (e.x - x) / s - 10.0
                 py = (e.y - y) / s - 8.0
@@ -2727,7 +2775,14 @@ fn _field[p, n, x, y, w, h]
                         caret = lo + 1
                         anchor = caret
                     else
-                        p = _event[p, n.id, 'submit', join[chars, ''], 0.0]
+                        --- (what was typed before it in the frame is told
+                        --- before it: a program that empties the field as
+                        --- it is submitted has nothing typed after)
+                        so_far = join[chars, '']
+                        if so_far ne before
+                            p = _event[p, n.id, 'edit', so_far, 0.0]
+                            before = so_far
+                        p = _event[p, n.id, 'submit', so_far, 0.0]
             i = i + 1
         typed = join[chars, '']
         held.texts[n.id] = typed
@@ -2804,6 +2859,19 @@ fn _field[p, n, x, y, w, h]
     if hot
         p = _cursor[p, n.id, 'text']
     p
+
+--- a field's typing let go: its words are then the tree's, its caret at
+--- their end and its view at their start as it is typed in again
+fn _untyped[held, id]
+    if id in held.texts
+        held.texts = del[held.texts, id]
+        if id in held.carets
+            held.carets = del[held.carets, id]
+        if id in held.anchors
+            held.anchors = del[held.anchors, id]
+        if id in held.scrolls
+            held.scrolls = del[held.scrolls, id]
+    held
 
 --- the characters as the field shows them (a password's as dots)
 fn _shown_chars[chars, kind]
@@ -2886,9 +2954,13 @@ fn _index_at[p, chars, kind, multi, px, py, room]
     b = rows[r][1]
     best = a
     near = 1000000.0
+    --- (how wide the row is up to each place, a character added at a time)
+    wide = 0.0
     i = a
     while i lte b
-        d = abs[_words_w[p, join[slice[shown, a, i], ''], 15.0] - px]
+        if i gt a
+            wide = wide + _words_w[p, shown[i - 1], 15.0]
+        d = abs[wide - px]
         if d lt near
             near = d
             best = i
@@ -2937,14 +3009,21 @@ fn _slider[p, n, x, y, w, h]
     unit = step
     if unit lte 0.0
         unit = span / 20.0
+    --- (one that runs from high to low goes the same way by its keys)
+    if span lt 0.0
+        unit = 0.0 - abs[unit]
     for e in lory.events[p.c]
-        if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
+        taken = e.on eq 'down' and e.button eq 0 and _inside[e.x, e.y, x, y, w, h]
+        if taken
             held.drag = n.id
+            held.dragger = e.id
             held.focus = n.id
-        if held.drag eq n.id and (e.on eq 'down' or e.on eq 'move')
+        --- (by the pointer that took it: another finger set down on the
+        --- page moves nothing of it)
+        if held.drag eq n.id and held.dragger eq e.id and (taken or e.on eq 'move')
             if span ne 0.0 and track_w gt 0.0
                 value = _stepped[n.lo + span * max[0.0, min[1.0, (e.x - track_x) / track_w]], n.lo, n.hi, step]
-        if e.on eq 'up' and held.drag eq n.id
+        if e.on eq 'up' and e.button eq 0 and held.drag eq n.id and held.dragger eq e.id
             held.drag = ''
         if held.focus eq n.id and e.on eq 'key'
             by = unit
@@ -2962,9 +3041,10 @@ fn _slider[p, n, x, y, w, h]
     p.order = push[p.order, n.id]
     if value ne before
         p = _event[p, n.id, 'change', '', value]
+    --- (a value past its ends stands at the end)
     at = 0.0
     if span ne 0.0
-        at = (value - n.lo) / span
+        at = max[0.0, min[1.0, (value - n.lo) / span]]
     cy = y + h / 2.0
     p.c = lory.round_rect[p.c, track_x, cy - 2.0 * s, track_w, 4.0 * s, 2.0 * s, look.edge]
     p.c = lory.round_rect[p.c, track_x, cy - 2.0 * s, track_w * at, 4.0 * s, 2.0 * s, look.accent]
@@ -2976,14 +3056,16 @@ fn _slider[p, n, x, y, w, h]
     p = _focus_ring[p, n.id, x, y, w, h, 8.0 * s]
     p
 
---- the value kept within `lo` and `hi`, on the nearest of its steps from
---- `lo` where it has a `step`
+--- the value kept within `lo` and `hi` (whichever is the greater), on the
+--- nearest of its steps from `lo` where it has a `step`
 fn _stepped[value, lo, hi, step]
-    v = max[lo, min[hi, value]]
+    least = min[lo, hi]
+    most = max[lo, hi]
+    v = max[least, min[most, value]]
     if step lte 0.0
         return v
     on = lo + round[(v - lo) / step] * step
-    max[lo, min[hi, on]]
+    max[least, min[most, on]]
 
 --- a switch (a toggle) or a box ticked (a checkbox; `mixed` neither,
 --- ticked by a press): pressed, or Enter or space while it has the focus,
@@ -3064,19 +3146,9 @@ fn _select[p, n, x, y, w, h]
             held.opened = true
         held.focus = n.id
     p.held = held
-    if held.focus eq n.id
-        at = -1
-        i = 0
-        while i lt len[n.items]
-            if n.items[i] eq n.words
-                at = i
-            i = i + 1
-        pick = at
-        for e in lory.events[p.c]
-            if e.on eq 'key' and e.key eq 'ArrowDown'
-                pick = min[len[n.items] - 1, at + 1]
-            if e.on eq 'key' and e.key eq 'ArrowUp'
-                pick = max[0, at - 1]
+    if held.focus eq n.id and len[n.items] gt 0
+        at = _chosen_of[n]
+        pick = _arrowed[lory.events[p.c], at, len[n.items]]
         if pick ne at and pick gte 0
             p = _event[p, n.id, 'choose', n.items[pick], pick + 0.0]
     fill = look.field
@@ -3101,6 +3173,26 @@ fn _select[p, n, x, y, w, h]
     if hot
         p = _cursor[p, n.id, 'pointer']
     p
+
+--- which of a select's options is the chosen one (-1 where none is)
+fn _chosen_of[n]
+    at = -1
+    i = 0
+    while i lt len[n.items]
+        if n.items[i] eq n.words
+            at = i
+        i = i + 1
+    at
+
+--- a place among `k` choices moved by the frame's arrows, one after another
+fn _arrowed[events, from, k]
+    at = from
+    for e in events
+        if e.on eq 'key' and e.key eq 'ArrowDown'
+            at = min[k - 1, at + 1]
+        if e.on eq 'key' and e.key eq 'ArrowUp'
+            at = max[0, at - 1]
+    at
 
 --- an open select's choices, drawn over the rest where its layer stands:
 --- one released on is chosen; a press anywhere else (but the one that
@@ -3167,6 +3259,10 @@ fn _table[p, n, x, y, w, h]
     held = p.held
     held.scrolls[n.id] = at / s
     p.held = held
+    --- (a row is chosen where a press made on the rows is let go: one made
+    --- elsewhere, a slider's drag that ends over the table, chooses none)
+    body = _pressed_in[p, n.id, x, y + rh, w, body_h]
+    p.held = body.held
     kept = lory.clipped[p.c]
     p.c = lory.clip[p.c, x, y + rh, w, body_h]
     first = int[at / rh]
@@ -3189,12 +3285,13 @@ fn _table[p, n, x, y, w, h]
         else
             if inside
                 p.c = lory.rect[p.c, x + 1.0 * s, ry, w - 2.0 * s, rh, look.hover]
-        for e in lory.events[p.c]
-            if e.on eq 'up' and _inside[e.x, e.y, x, ry, w, rh] and e.y gt y + rh and e.y lt y + h
-                first_cell = ''
-                if len[r] gt 0
-                    first_cell = r[0]
-                p = _event[p, n.id, 'choose', first_cell, i + 0.0]
+        if body.pressed
+            for e in lory.events[p.c]
+                if e.on eq 'up' and e.button eq 0 and _inside[e.x, e.y, x, ry, w, rh] and e.y gt y + rh and e.y lt y + h
+                    first_cell = ''
+                    if len[r] gt 0
+                        first_cell = r[0]
+                    p = _event[p, n.id, 'choose', first_cell, i + 0.0]
         cx = x
         for j in range[min[len[r], len[cols]]]
             color = look.ink
@@ -3283,7 +3380,7 @@ fn _painted[c, n, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, t
     d.c
 
 fn _fresh[]
-    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0]]
+    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, ''], '', '', '']
 
 fn _no_laid[]
     nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false]]
@@ -3292,10 +3389,10 @@ fn _no_laid[]
 --- Tab moves the focus to the next control (Shift-Tab to the one before)
 fn _tabbed[p]
     held = p.held
-    --- (under a modal layer, only its controls)
+    --- (under a modal layer, only its controls, where it has any)
     order = p.order
-    if p.trap gte 0 and p.trap lt len[order]
-        order = slice[order, p.trap, len[order]]
+    if p.trap gte 0
+        order = slice[order, min[p.trap, len[order]], len[order]]
     k = len[order]
     if k eq 0
         return p
@@ -3696,6 +3793,37 @@ fn keys_typed[c]
     remember['lory.gui', held]
     _typed_keys[c, held]
 
+--- what a frame's first pass begins with: what the last frame released is
+--- let go of, and a press anywhere takes the focus away (the control
+--- pressed takes it; where it was made is kept for a layer placed at the
+--- pointer). A later pass of the same frame — the same time, on the canvas
+--- the one before drew on — finds what that one left: the control it
+--- pressed keeps the focus, and the release told to it is told to this
+--- one's too. (A press it was given and the ones before were not is its
+--- own: a program may give each pass the presses on its part of the page)
+fn _passed[held, c, s]
+    f = held.passed
+    drawn = _verts_n[c]
+    if f.verts eq 0 or drawn lt f.verts or lory.time[c] ne f.at
+        if f.let_go
+            held.press = ''
+        if f.dropped
+            held.drag = ''
+        f = Passed[lory.time[c], 0, 0, false, false, held.focus]
+    downs = 0
+    for e in lory.events[c]
+        if e.on eq 'down'
+            downs = downs + 1
+            if downs gt f.downs
+                held.focus = ''
+                held.down_x = e.x / s
+                held.down_y = e.y / s
+    f.downs = max[f.downs, downs]
+    held.passed = f
+    held
+
+--- the tree drawn on the canvas at (x, y), `w` CSS pixels wide, in the
+--- look given, and what the reader did to it this frame
 --- (`least`: the least height, in CSS pixels, of what is pressed — a
 --- checkbox's or a toggle's line, a radio's option, an entry — where a
 --- theme asks more of a target than gui's own 24 to 32: a headset's 48 dp)
@@ -3707,18 +3835,12 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     if board
         held = _shifted[c, held]
         c = _typed_keys[c, held]
-    was_focus = held.focus
     --- (a theme's scaling sizes the controls, not the room they are given:
     --- the box stands where it was asked, in the page's own pixels)
     px = lory.px[c]
     s = px * scale
-    --- (a press anywhere takes the focus away; the control pressed takes
-    --- it; where it was made is kept for a layer placed at the pointer)
-    for e in lory.events[c]
-        if e.on eq 'down'
-            held.focus = ''
-            held.down_x = e.x / s
-            held.down_y = e.y / s
+    held = _passed[held, c, s]
+    here = '`x`|`y`|`w`'
     --- (the layers that will be drawn this frame, whose boxes of the last
     --- keep the pointer from what is under them)
     present = _present[tree, held]
@@ -3736,26 +3858,47 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     p = _dismissals[p]
     p = _tabbed[p]
     p = _refocused[p]
+    --- (the field typed in is gone from where this pass laid it: what was
+    --- typed goes with it, and the keyboard that was up for it)
+    held = p.held
+    if held.focus ne ''
+        if held.focus in p.boxes
+            held.met = held.focus
+            held.met_in = here
+        else
+            if held.met eq held.focus and held.met_in eq here
+                held = _untyped[held, held.focus]
+    p.held = held
     if board
         p = _drawn_keys[p]
     held = p.held
+    f = held.passed
+    f.verts = _verts_n[p.c]
     for e in lory.events[c]
-        if e.on eq 'up'
-            held.press = ''
-    --- (a field given the focus brings up a phone's keyboard; not in a
-    --- headset, where these controls draw their own: a page's field given
-    --- the focus there raises the headset's own keyboard too, whose typing
-    --- the page never sees)
-    if held.focus ne was_focus
-        --- (no control has the focus where it is '': the map of texts
-        --- holds '' for its type's sake, and no keyboard is for it)
-        if held.focus ne '' and held.focus in held.texts and not xr.in_headset[p.c]
+        if e.on eq 'up' and e.button eq 0
+            f.let_go = true
+            f.dropped = f.dropped or e.id eq held.dragger
+        if e.on eq 'down' and e.button eq 0
+            f.let_go = false
+            f.dropped = f.dropped and e.id ne held.dragger
+    held.passed = f
+    --- (a field given the focus brings up a phone's keyboard, and one
+    --- pressed again too: the press takes the page's own field, which holds
+    --- it up, out of focus; not in a headset, where these controls draw
+    --- their own: a page's field given the focus there raises the headset's
+    --- own keyboard too, whose typing the page never sees. No control has
+    --- the focus where it is '': the map of texts holds '' for its type's
+    --- sake, and no keyboard is for it)
+    if held.focus ne '' and held.focus in held.texts and not xr.in_headset[p.c]
+        if not held.keyboard or f.downs gt 0
             p.c = lory.keyboard[p.c, true]
             held.keyboard = true
-        else
-            if held.keyboard
-                p.c = lory.keyboard[p.c, false]
-                held.keyboard = false
+    else
+        --- (the focus moved by a key in this frame: the next tells whether
+        --- it is a field's, and the keyboard stays where it is)
+        if held.keyboard and (held.focus eq '' or held.focus eq f.was or f.downs gt 0)
+            p.c = lory.keyboard[p.c, false]
+            held.keyboard = false
     if held.hover eq ''
         p.c = lory.cursor[p.c, 'default']
     remember['lory.gui', held]
@@ -3783,6 +3926,7 @@ fn focus[id, words]
     --- (the caret at the end of the words, none chosen)
     held.carets[id] = len[split[words, '']]
     held.anchors[id] = held.carets[id]
+    held.met = ''
     remember['lory.gui', held]
     id
 
@@ -4696,6 +4840,258 @@ test words_in_the_monospace_face_are_its_own[]
     _mono_laid[early.canvas] eq 0
     early.canvas.held.mono
 
+--- ---- tests: what a reader does that a page seldom meets ----
+
+--- a frame of a page `w` by `h`
+fn _sized_frame[w, h, given, pointers]
+    lory.begin[json['{"t": 0, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": `pointers`, "controllers": [], "said": []}']]
+
+--- a finger's event, a wheel turned at a place, and events in one list
+fn _finger[on, x, y]
+    '{"type": "`on`", "device": "touch", "id": 7, "x": `x`, "y": `y`, "button": 0}'
+
+fn _wheel_at[x, y, dy]
+    '{"type": "wheel", "device": "mouse", "x": `x`, "y": `y`, "dx": 0, "dy": `dy`}'
+
+fn _in_one[events]
+    joined = join[events, ', ']
+    '[`joined`]'
+
+--- what a frame told, each event as `id:act:words`
+fn _all_told[shown]
+    out = slice[[''], 0, 0]
+    for e in shown.events
+        out = push[out, '`e.id`:`e.act`:`e.words`']
+    join[out, ' ']
+
+--- the words a field shows of what is typed: what its next letter tells
+fn _typed_on[tree, id]
+    shown = show[_frame_of[_typed['x'], '[]'], tree]
+    for e in shown.events
+        if e.id eq id and e.act eq 'edit'
+            return e.words
+    ''
+
+--- a field left and come back to had shown what was typed in it before,
+--- whatever the program holds since (a message sent, a form cleared), and
+--- the next letter told it all again
+test a_field_come_back_to_starts_from_the_trees_words[]
+    field_of = column[[field['note', ''], button['go', 'Go']]]
+    at = show[_still[], field_of].boxes['note']
+    show[_frame_of[_press_at[at[0] + 20.0, at[1] + 10.0], '[]'], field_of]
+    show[_frame_of[_typed['abc'], '[]'], field_of].events[0].words eq 'abc'
+    show[_frame_of[_key_typed['Tab', false], '[]'], column[[field['note', 'abc'], button['go', 'Go']]]]
+    show[_frame_of['[]', '[]'], field_of]
+    show[_frame_of[_key_typed['Tab', true], '[]'], field_of]
+    focused_id[] eq 'note'
+    _typed_on[field_of, 'note'] eq 'x'
+    --- (a layer that takes the focus as it opens gives it to a field that
+    --- starts anew too)
+    asked = column[[button['ask', 'Ask'], layer['q', [field['name', '']], at = 'ask', focused = true]]]
+    show[_still[], button['ask', 'Ask']]
+    show[_frame_of['[]', '[]'], asked]
+    _typed_on[asked, 'name'] eq 'x'
+    show[_still[], button['ask', 'Ask']]
+    show[_frame_of['[]', '[]'], asked]
+    _typed_on[asked, 'name'] eq 'x'
+
+--- a long field scrolled to its end is drawn from its start once the
+--- focus leaves it, and a press there puts the caret where it is made
+test a_press_in_a_long_field_puts_the_caret_where_it_is[]
+    long = 'a long line of words that does not fit in the field it is typed in'
+    tree = column[[field['long', long]]]
+    at = show[_still[], tree].boxes['long']
+    y = at[1] + 10.0
+    show[_frame_of[_press_at[at[0] + 200.0, y], '[]'], tree]
+    show[_frame_of[_key_typed['End', false], '[]'], tree]
+    show[_still[], tree]
+    show[_frame_of['[]', '[]'], tree]
+    show[_frame_of[_press_at[at[0] + 11.0, y], '[]'], tree]
+    show[_frame_of[_typed['X'], '[]'], tree].events[0].words eq 'X`long`'
+    --- (Shift and a press select from the caret, not from the words' end)
+    show[_frame_of[_key_typed['Home', false], '[]'], tree]
+    shifted = replace[_press_at[at[0] + 10.0 + 3.0 * 8.25, y], '"button": 0', '"button": 0, "shift": true']
+    show[_frame_of[shifted, '[]'], tree]
+    show[_frame_of[_typed['X'], '[]'], tree].events[0].words eq 'Xong line of words that does not fit in the field it is typed in'
+
+--- a field taken away while it is typed in (a dialog closed by Enter)
+--- takes its typing with it, and the keyboard that was up for it: a
+--- phone's, and the one drawn in a headset
+test a_field_gone_takes_its_typing_and_its_keyboard_with_it[]
+    tree = column[[field['f', '']]]
+    at = show[_still[], tree].boxes['f']
+    up = show[_frame_of[_press_at[at[0] + 20.0, at[1] + 10.0], '[]'], tree]
+    _keyboard_asked[up.canvas] eq '=open'
+    show[_frame_of[_typed['abc'], '[]'], tree]
+    gone = show[_frame_of['[]', '[]'], column[[button['b', 'B']]]]
+    _keyboard_asked[gone.canvas] eq '=close'
+    show[_frame_of['[]', '[]'], tree]
+    _typed_on[tree, 'f'] eq 'x'
+    unfocus[]
+    focus['f', '']
+    keys_up[_headset_frame['[]']]
+    show[_headset_frame['[]'], tree]
+    show[_headset_frame['[]'], column[[button['b', 'B']]]]
+    not keys_up[_headset_frame['[]']]
+    unfocus[]
+
+--- what a frame asked of the page's keyboard last
+fn _keyboard_asked[c]
+    asked = ''
+    for call in c.asks
+        if call[0] eq '@keyboard'
+            asked = call[1]
+    asked
+
+--- a press takes the page's own field out of focus, and a phone's
+--- keyboard down with it: pressed again where it is typed in, a field
+--- asks for it again
+test a_press_in_the_field_typed_in_asks_for_the_keyboard_again[]
+    tree = column[[field['f', 'words'], field['g', '']]]
+    at = show[_still[], tree].boxes['f']
+    pressed = _press_at[at[0] + 20.0, at[1] + 10.0]
+    _keyboard_asked[show[_frame_of[pressed, '[]'], tree].canvas] eq '=open'
+    _keyboard_asked[show[_frame_of['[]', '[]'], tree].canvas] eq ''
+    _keyboard_asked[show[_frame_of[pressed, '[]'], tree].canvas] eq '=open'
+    --- (moved to the next field by Tab it stays up, and is let go with the
+    --- focus)
+    _keyboard_asked[show[_frame_of[_key_typed['Tab', false], '[]'], tree].canvas] eq ''
+    _keyboard_asked[show[_frame_of['[]', '[]'], tree].canvas] eq ''
+    _keyboard_asked[show[_still[], tree].canvas] eq '=close'
+    --- (one the focus comes to by Tab asks for it)
+    show[_frame_of[_key_typed['Tab', false], '[]'], tree]
+    _keyboard_asked[show[_frame_of['[]', '[]'], tree].canvas] eq '=open'
+    unfocus[]
+
+--- a group with nothing to choose answers no key (an arrow had stopped the
+--- program: a remainder by nothing, a choice out of range)
+test a_group_of_no_choices_answers_no_key[]
+    none = slice[[''], 0, 0]
+    tree = column[[radio['r', none, ''], select['s', none, ''], tabs['t', none, '']]]
+    show[_still[], tree]
+    for id in ['r', 's', 't']
+        focus_only[id]
+        for key in ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', ' ']
+            shown = show[_frame_of[_key_typed[key, false], '[]'], tree]
+            _all_told[shown] eq ''
+    unfocus[]
+
+--- two arrows typed in one frame are two steps
+test two_arrows_in_one_frame_are_two_steps[]
+    three = ['one', 'two', 'three', 'four']
+    tree = column[[radio['r', three, 'one'], tabs['t', three, 'one'], select['s', three, 'one']]]
+    show[_still[], tree]
+    down = '{"type": "key", "key": "ArrowDown", "code": "ArrowDown"}'
+    right = '{"type": "key", "key": "ArrowRight", "code": "ArrowRight"}'
+    focus_only['r']
+    _all_told[show[_frame_of[_in_one[[down, down]], '[]'], tree]] eq 'r:choose:three'
+    focus_only['s']
+    _all_told[show[_frame_of[_in_one[[down, down]], '[]'], tree]] eq 's:choose:three'
+    focus_only['t']
+    _all_told[show[_frame_of[_in_one[[right, right]], '[]'], tree]] eq 't:choose:three'
+    unfocus[]
+
+--- a table's row is chosen by a press made on the table: what was pressed
+--- elsewhere and let go over it chose the row under it
+test a_row_is_chosen_only_by_a_press_on_the_table[]
+    tree = column[[slider['v', 0.0, 0.0, 1.0], table['t', ['Name'], [['a'], ['b']], 0.0]]]
+    shown = show[_still[], tree]
+    v = shown.boxes['v']
+    t = shown.boxes['t']
+    show[_frame_of[_in_one[[_at['down', v[0] + 8.0, v[1] + 14.0]]], '[]'], tree]
+    _told[show[_frame_of[_in_one[[_at['up', t[0] + 10.0, t[1] + 40.0]]], '[]'], tree], 't', 'choose'] eq false
+    show[_frame_of[_in_one[[_at['down', t[0] + 10.0, t[1] + 40.0]]], '[]'], tree]
+    _all_told[show[_frame_of[_in_one[[_at['up', t[0] + 10.0, t[1] + 40.0]]], '[]'], tree]] eq 't:choose:a'
+
+--- a slider let go over a layer, whose release the tree is not given, or
+--- taken away while it was dragged, had followed the pointer from then on;
+--- and it follows the finger that took it, not another on the page
+test a_slider_is_let_go_wherever_the_release_is[]
+    plain = column[[slider['v', 0.0, 0.0, 1.0]]]
+    tree = column[[slider['v', 0.0, 0.0, 1.0], toast['n', [label['Saved']]]]]
+    shown = show[_still[], tree]
+    shown = show[_frame_of['[]', '[]'], tree]
+    v = shown.boxes['v']
+    n = shown.boxes['n']
+    show[_frame_of[_in_one[[_at['down', v[0] + 100.0, v[1] + 14.0]]], '[]'], tree]
+    show[_frame_of[_in_one[[_at['up', n[0] + 10.0, n[1] + 10.0]]], '[]'], tree]
+    _all_told[show[_frame_of[_in_one[[_at['move', v[0] + 150.0, v[1] + 14.0]]], '[]'], tree]] eq ''
+    show[_frame_of[_in_one[[_at['down', v[0] + 100.0, v[1] + 14.0]]], '[]'], plain]
+    show[_frame_of[_in_one[[_at['up', v[0] + 100.0, v[1] + 14.0]]], '[]'], button['b', 'B']]
+    _all_told[show[_frame_of[_in_one[[_at['move', v[0] + 150.0, v[1] + 14.0]]], '[]'], plain]] eq ''
+    show[_frame_of[_in_one[[_finger['down', v[0] + 100.0, v[1] + 14.0]]], '[]'], plain]
+    other = [_finger['down', 700.0, 500.0], _finger['move', 710.0, 500.0], _finger['up', 710.0, 500.0]]
+    tapped = replace[_in_one[other], '"id": 7', '"id": 8']
+    _all_told[show[_frame_of[tapped, '[]'], plain]] eq ''
+    on = show[_frame_of[_in_one[[_finger['move', v[0] + 150.0, v[1] + 14.0]]], '[]'], plain]
+    abs[on.events[0].num - 142.0 / (v[2] - 16.0)] lt 0.001
+    show[_still[], plain]
+
+--- a release and the next press in one frame (a slow one): the press is
+--- held on to its own release
+test a_press_made_after_a_release_in_one_frame_is_held[]
+    tree = column[[button['a', 'A'], button['b', 'B']]]
+    shown = show[_still[], tree]
+    a = shown.boxes['a']
+    b = shown.boxes['b']
+    show[_frame_of[_in_one[[_at['down', a[0] + 5.0, a[1] + 5.0]]], '[]'], tree]
+    both = _in_one[[_at['up', a[0] + 5.0, a[1] + 5.0], _at['down', b[0] + 5.0, b[1] + 5.0]]]
+    _all_told[show[_frame_of[both, '[]'], tree]] eq 'a:press:A'
+    _all_told[show[_frame_of[_in_one[[_at['up', b[0] + 5.0, b[1] + 5.0]]], '[]'], tree]] eq 'b:press:B'
+
+--- a pointer's other buttons press nothing: a right press for a menu had
+--- pressed the button under it
+test only_the_first_button_presses[]
+    tree = column[[button['a', 'A'], toggle['t', 'T', false], slider['v', 0.0, 0.0, 1.0], table['rows', ['N'], [['x']], 0.0]]]
+    shown = show[_still[], tree]
+    for id in ['a', 't', 'v', 'rows']
+        b = shown.boxes[id]
+        right = replace[_press_at[b[0] + 15.0, b[1] + b[3] - 8.0], '"button": 0', '"button": 2']
+        _all_told[show[_frame_of[right, '[]'], tree]] eq ''
+    _told[show[_frame_of[_press_at[shown.boxes['a'][0] + 5.0, shown.boxes['a'][1] + 5.0], '[]'], tree], 'a', 'press']
+
+--- words typed and Enter in one frame are told in their order: the words,
+--- then that they are done (a program that clears the field as it is
+--- submitted had the words told to it after)
+test a_field_tells_its_words_before_it_is_submitted[]
+    tree = column[[field['f', '']]]
+    at = show[_still[], tree].boxes['f']
+    show[_frame_of[_press_at[at[0] + 20.0, at[1] + 10.0], '[]'], tree]
+    typed = '{"type": "text", "text": "hi"}'
+    entered = '{"type": "key", "key": "Enter", "code": "Enter"}'
+    _all_told[show[_frame_of[_in_one[[typed, entered]], '[]'], tree]] eq 'f:edit:hi f:submit:hi'
+    unfocus[]
+
+--- a press, a drag and a release in one frame select what was drawn over
+test a_drag_in_one_frame_selects[]
+    tree = column[[field['f', 'hello']]]
+    at = show[_still[], tree].boxes['f']
+    y = at[1] + 10.0
+    drag = [_at['down', at[0] + 10.0, y], _at['move', at[0] + 10.0 + 3.0 * 8.25, y], _at['up', at[0] + 10.0 + 3.0 * 8.25, y]]
+    show[_frame_of[_in_one[drag], '[]'], tree]
+    show[_frame_of[_typed['J'], '[]'], tree].events[0].words eq 'Jlo'
+    unfocus[]
+
+--- a slider's knob stands within its track whatever its value, and one
+--- that runs from high to low is moved as any other
+test a_slider_past_its_ends_and_one_from_high_to_low[]
+    tree = column[[slider['v', 5.0, 0.0, 1.0]]]
+    shown = show[_still[], tree]
+    v = shown.boxes['v']
+    furthest = 0.0
+    i = 0
+    while i lt len[shown.canvas.verts]
+        furthest = max[furthest, shown.canvas.verts[i]]
+        i = i + 16
+    furthest lte v[0] + v[2] + 10.0
+    down = column[[slider['d', 10.0, 10.0, 0.0]]]
+    at = show[_still[], down].boxes['d']
+    pressed = show[_frame_of[_press_at[at[0] + 100.0, at[1] + 14.0], '[]'], down]
+    abs[pressed.events[0].num - 5.0] lt 0.001
+    show[_frame_of[_key_typed['ArrowRight', false], '[]'], down].events[0].num eq 9.5
+    show[_frame_of[_key_typed['End', false], '[]'], down].events[0].num eq 0.0
+    unfocus[]
+
 --- a layer moved stands as far from its place as it was moved
 test a_layer_moved_stands_beside_its_place[]
     one = layer['at_place', [label['Here']]]
@@ -4703,6 +5099,20 @@ test a_layer_moved_stands_beside_its_place[]
     beside = show[_still[], column[[moved[one, 40.0, 10.0]]]].boxes['at_place']
     beside[0] eq stood[0] + 40.0
     beside[1] eq stood[1] + 10.0
+
+--- under a modal layer with nothing to come to, Tab goes nowhere (it had
+--- moved the focus among the controls it covers)
+test tab_goes_nowhere_under_a_modal_of_words_alone[]
+    under = column[[button['a', 'A'], button['b', 'B']]]
+    covered = column[[button['a', 'A'], button['b', 'B'], modal['m', [label['Wait']]]]]
+    show[_still[], under]
+    show[_frame_of[_key_typed['Tab', false], '[]'], under]
+    focused_id[] eq 'a'
+    show[_frame_of['[]', '[]'], covered]
+    show[_frame_of[_key_typed['Tab', false], '[]'], covered]
+    focused_id[] eq 'a'
+    unfocus[]
+    show[_still[], under]
 
 --- a picture drawn in a control scaled is the whole picture still, and an
 --- edge is as much thinner as the box it goes round
@@ -4725,6 +5135,34 @@ test a_picture_and_an_edge_scale_with_their_control[]
         i = i + 16
     widest eq 1.0
     abs[edge * lory._line_of_mode[] - 2.0] lt 0.001
+
+--- a frame laid by two passes, a panel each: the field pressed in the
+--- first keeps the focus, and a press on the second is told though the
+--- first was given its release before it
+fn _two_panels[c]
+    first = show_at[c, column[[field['a', ''], button['a1', 'One']]], 20.0, 20.0, 300.0, dark[], board = false]
+    second = show_at[first.canvas, column[[field['b', ''], button['b1', 'Two']]], 420.0, 20.0, 300.0, dark[], board = false]
+    second.events = concat[first.events, second.events]
+    second
+
+test two_passes_of_a_frame_share_a_press_and_the_focus[]
+    _two_panels[_frame_of['[]', '[]']]
+    _two_panels[_frame_of[_press_at[60.0, 30.0], '[]']]
+    focused_id[] eq 'a'
+    _all_told[_two_panels[_frame_of[_typed['x'], '[]']]] eq 'a:edit:x'
+    _two_panels[_frame_of[_in_one[[_at['down', 450.0, 80.0]]], '[]']]
+    _all_told[_two_panels[_frame_of[_in_one[[_at['up', 450.0, 80.0]]], '[]']]] eq 'b1:press:Two'
+    --- (each given only the presses on it, one on the second's ground takes
+    --- the focus from the first)
+    _two_panels[_frame_of[_press_at[60.0, 30.0], '[]']]
+    c = _frame_of[_press_at[600.0, 300.0], '[]']
+    given = c.events
+    c.events = slice[given, 0, 0]
+    first = show_at[c, column[[field['a', '']]], 20.0, 20.0, 300.0, dark[], board = false]
+    c = first.canvas
+    c.events = given
+    show_at[c, column[[field['b', '']]], 420.0, 20.0, 300.0, dark[], board = false]
+    focused_id[] eq ''
 
 --- a frame `ratio` pixels a CSS pixel, whose atlas has the small letters,
 --- each as wide as no other near it
