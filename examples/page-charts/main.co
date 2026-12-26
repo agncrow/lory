@@ -150,31 +150,39 @@ fn _flag[j, name]
         return false
     '`v`' eq 'true'
 
+--- a list of numbers: NaN for one that is missing (`null`), which is
+--- drawn nowhere
 fn _numbers[j, name]
     out = _no_floats[]
     v = j[name]
     if not v.ok
         return out
     for x in v
-        out = push[out, 0.0 + x]
+        n = float['`x`']
+        if n.ok
+            out = push[out, 0.0 + n]
+        else
+            out = push[out, nan]
     out
 
+--- a list of whole numbers (0 for one that is missing)
 fn _wholes[j, name]
     out = _no_ints[]
-    v = j[name]
-    if not v.ok
-        return out
-    for x in v
-        out = push[out, int[0.0 + x]]
+    for x in _numbers[j, name]
+        out = push[out, int[x]]
     out
 
+--- a list of texts ('' for one that is missing)
 fn _texts[j, name]
     out = _no_texts[]
     v = j[name]
     if not v.ok
         return out
     for x in v
-        out = push[out, '`x`']
+        if x.ok
+            out = push[out, '`x`']
+        else
+            out = push[out, '']
     out
 
 fn _marks[j]
@@ -300,34 +308,65 @@ fn day_of[key, status, body]
         d.state = 'failed'
         d.why = 'the answer was not read'
         return d
-    secs = _no_ints[]
-    sv = j['s']
-    if sv.ok
-        for x in sv
-            secs = push[secs, int[0.0 + x]]
-    d.s = secs
-    d.t = _numbers[j, 't']
-    d.o = _numbers[j, 'o']
-    d.h = _numbers[j, 'h']
-    d.l = _numbers[j, 'l']
-    d.c = _numbers[j, 'c']
-    d.v = _numbers[j, 'v']
-    d.prev = _number[j, 'prev', 0.0]
-    d.state = 'ok'
-    n = len[secs]
-    if n eq 0
-        d.state = 'none'
-    if len[d.t] ne n or len[d.o] ne n or len[d.h] ne n or len[d.l] ne n or len[d.c] ne n or len[d.v] ne n
+    ss = _numbers[j, 's']
+    ts = _numbers[j, 't']
+    os = _numbers[j, 'o']
+    hs = _numbers[j, 'h']
+    lws = _numbers[j, 'l']
+    cs = _numbers[j, 'c']
+    vs = _numbers[j, 'v']
+    n = len[ss]
+    if len[ts] ne n or len[os] ne n or len[hs] ne n or len[lws] ne n or len[cs] ne n or len[vs] ne n
         d.state = 'failed'
         d.why = 'the answer\'s columns differ in length'
         return d
-    amounts = _no_floats[]
-    at = 0
-    while at lt n
-        amounts = push[amounts, d.c[at] * d.v[at]]
-        at = at + 1
-    d.pv = amounts
+    pvs = _no_floats[]
+    for at in range[n]
+        pvs = push[pvs, cs[at] * vs[at]]
+    d = _whole_bars[d, ss, ts, os, hs, lws, cs, vs, pvs]
+    d.prev = _number[j, 'prev', 0.0]
+    d.state = 'ok'
+    if len[d.s] eq 0
+        d.state = 'none'
     d
+
+--- the day with the bars of those columns (each as long as `ss`) but the
+--- ones that lack a number, which no candle can be made of
+fn _whole_bars[d0, ss, ts, os, hs, lws, cs, vs, pvs]
+    d = d0
+    secs = _no_ints[]
+    for x in ss
+        secs = push[secs, int[x]]
+    lacking = false
+    for at in range[len[ss]]
+        lacking = lacking or not _whole_bar[ss, ts, os, hs, lws, cs, vs, pvs, at]
+    if not lacking
+        d.s = secs
+        d.t = ts
+        d.o = os
+        d.h = hs
+        d.l = lws
+        d.c = cs
+        d.v = vs
+        d.pv = pvs
+        return d
+    for at in range[len[ss]]
+        if _whole_bar[ss, ts, os, hs, lws, cs, vs, pvs, at]
+            d.s = push[d.s, secs[at]]
+            d.t = push[d.t, ts[at]]
+            d.o = push[d.o, os[at]]
+            d.h = push[d.h, hs[at]]
+            d.l = push[d.l, lws[at]]
+            d.c = push[d.c, cs[at]]
+            d.v = push[d.v, vs[at]]
+            d.pv = push[d.pv, pvs[at]]
+    d
+
+--- whether the bar at that place has all its numbers (added up they are
+--- none where one of them is)
+fn _whole_bar[ss, ts, os, hs, lws, cs, vs, pvs, at]
+    added = ss[at] + ts[at] + os[at] + hs[at] + lws[at] + cs[at] + vs[at] + pvs[at]
+    added eq added
 
 --- ---- every symbol's candles, as the app answers them ----
 
@@ -727,9 +766,12 @@ fn plotted[c, cell, x, y, w, h]
     --- the range: the values and zero, with a little room, or the one given
     lo = 0.0
     hi = 0.0
+    last = nan
     for v in cell.values
-        lo = min[lo, v]
-        hi = max[hi, v]
+        if v eq v
+            lo = min[lo, v]
+            hi = max[hi, v]
+            last = v
     if cell.y1 gt cell.y0
         lo = cell.y0
         hi = cell.y1
@@ -750,7 +792,7 @@ fn plotted[c, cell, x, y, w, h]
     size = 11.0 * s
     --- the grid and the values along the right
     ys = plot.ticks[lo, hi, ph / (44.0 * s)]
-    tick = 1.0
+    tick = hi - lo
     if len[ys] gt 1
         tick = ys[1] - ys[0]
     for v in ys
@@ -760,7 +802,9 @@ fn plotted[c, cell, x, y, w, h]
     zero = py + ph - (max[lo, min[hi, 0.0]] - lo) / (hi - lo) * ph
     c = lory.rect[c, px, zero, pw, 1.0 * s, _zero[]]
     slot = pw / (0.0 + n)
-    --- the marks
+    --- the marks (one past a range fixed stops at the plot's edge)
+    kept = lory.clipped[c]
+    c = lory.clip[c, px, py - 4.0 * s, pw, ph + 8.0 * s]
     if cell.form eq 'bars'
         bw = min[60.0 * s, slot * 0.7]
         at = 0
@@ -768,7 +812,8 @@ fn plotted[c, cell, x, y, w, h]
             v = cell.values[at]
             cx = px + slot * (0.5 + (0.0 + at))
             yy = py + ph - (v - lo) / (hi - lo) * ph
-            c = lory.rect[c, cx - bw / 2.0, min[yy, zero], bw, max[1.0 * s, abs[zero - yy]], _tone[cell.color, v]]
+            if v eq v
+                c = lory.rect[c, cx - bw / 2.0, min[yy, zero], bw, max[1.0 * s, abs[zero - yy]], _tone[cell.color, v]]
             at = at + 1
     else
         xs = _no_floats[]
@@ -778,19 +823,22 @@ fn plotted[c, cell, x, y, w, h]
             xs = push[xs, px + slot * (0.5 + (0.0 + at))]
             yys = push[yys, py + ph - (cell.values[at] - lo) / (hi - lo) * ph]
             at = at + 1
-        ink = _tone[cell.color, cell.values[n - 1]]
+        ink = _tone[cell.color, last]
         if cell.area
             wash = lory.fade[ink, 0.18]
             at = 1
             while at lt n
-                c = lory.fill[c, [xs[at - 1], xs[at], xs[at], xs[at - 1]], [yys[at - 1], yys[at], zero, zero], wash]
+                if _placed[xs, yys, at - 1] and _placed[xs, yys, at]
+                    c = lory.fill[c, [xs[at - 1], xs[at], xs[at], xs[at - 1]], [yys[at - 1], yys[at], zero, zero], wash]
                 at = at + 1
-        c = lory.path[c, xs, yys, 1.6 * s, ink]
-        if cell.dots or n eq 1
-            at = 0
-            while at lt n
+        c = _joined[c, xs, yys, 1.6 * s, ink]
+        at = 0
+        while at lt n
+            alone = not _placed[xs, yys, at - 1] and not _placed[xs, yys, at + 1]
+            if (cell.dots or alone) and _placed[xs, yys, at]
                 c = lory.circle[c, xs[at], yys[at], 2.6 * s, ink]
-                at = at + 1
+            at = at + 1
+    c = lory.unclip[c, kept]
     --- the labels along the bottom, as many as have room
     room_for = max[1.0, pw / (64.0 * s)]
     every = max[1, int[ceil[(0.0 + n) / room_for]]]
@@ -813,11 +861,25 @@ fn plotted[c, cell, x, y, w, h]
                 if over lt len[cell.labels]
                     words = '`cell.labels[over]` · `cell.tips[over]`'
                 tw = lory.measure[c, words, 12.0 * s] + 16.0 * s
-                tx = min[max[x + 2.0 * s, mx + 12.0 * s], x + w - tw - 2.0 * s]
+                tx = max[x + 2.0 * s, min[mx + 12.0 * s, x + w - tw - 2.0 * s]]
                 ty = max[y + 2.0 * s, my - 32.0 * s]
                 c = lory.round_rect[c, tx, ty, tw, 24.0 * s, 4.0 * s, lory.hex['#1f2937']]
                 c = lory.round_outline[c, tx, ty, tw, 24.0 * s, 4.0 * s, 1.0 * s, lory.hex['#4b5563']]
                 c = lory.text[c, tx + 8.0 * s, ty + 12.0 * s - lory.line_height[c, 12.0 * s] / 2.0, words, 12.0 * s, _ink[]]
+    c
+
+--- whether there is a point at that place: one that stands somewhere
+--- across and up both
+fn _placed[xs, ys, at]
+    at gte 0 and at lt len[xs] and at lt len[ys] and xs[at] eq xs[at] and ys[at] eq ys[at]
+
+--- a line through the points, broken where one is missing
+fn _joined[c, xs, ys, wide, ink]
+    at = 1
+    while at lt len[xs]
+        if _placed[xs, ys, at - 1] and _placed[xs, ys, at]
+            c = lory.line[c, xs[at - 1], ys[at - 1], xs[at], ys[at], wide, ink]
+        at = at + 1
     c
 
 --- ---- several lines, and points (the workbench's runs compared) ----
@@ -842,18 +904,20 @@ fn _line_ink[at]
         return lory.hex['#f97316']
     lory.hex['#e5e7eb']
 
---- the least and greatest of numbers, widened where they are one (a
---- range a scale can stand on), with a little room on each side
+--- the least and greatest of numbers (missing ones passed over), widened
+--- where they are one (a range a scale can stand on), with a little room
+--- on each side
 struct Span [lo, hi]
 
 fn spanned[vs, room]
-    if len[vs] eq 0
-        return Span[0.0, 1.0]
-    lo = vs[0]
-    hi = vs[0]
+    lo = inf
+    hi = 0.0 - inf
     for v in vs
-        lo = min[lo, v]
-        hi = max[hi, v]
+        if v eq v
+            lo = min[lo, v]
+            hi = max[hi, v]
+    if lo gt hi
+        return Span[0.0, 1.0]
     if hi eq lo
         lo = lo - 0.5
         hi = hi + 0.5
@@ -925,7 +989,7 @@ fn plotted_xy[c, cell, x, y, w, h]
             at = at + 1
     --- the grid, the values up along the right and across along the bottom
     ys = plot.ticks[sy.lo, sy.hi, ph / (44.0 * s)]
-    tick = 1.0
+    tick = sy.hi - sy.lo
     if len[ys] gt 1
         tick = ys[1] - ys[0]
     for v in ys
@@ -933,7 +997,7 @@ fn plotted_xy[c, cell, x, y, w, h]
         c = lory.rect[c, px, yy, pw, 1.0 * s, _grid[]]
         c = lory.text[c, px + pw + 6.0 * s, yy - lory.line_height[c, size] / 2.0, _unit_label[v, cell.unit, tick], size, _muted[]]
     across = plot.ticks[sx.lo, sx.hi, pw / (72.0 * s)]
-    step_x = 1.0
+    step_x = sx.hi - sx.lo
     if len[across] gt 1
         step_x = across[1] - across[0]
     for v in across
@@ -954,11 +1018,11 @@ fn plotted_xy[c, cell, x, y, w, h]
                 ly = push[ly, py + ph - (cell.values[i] - sy.lo) / (sy.hi - sy.lo) * ph]
                 i = i + 1
             ink = _line_ink[at]
-            if len[lx] gt 1
-                c = lory.path[c, lx, ly, 1.6 * s, ink]
+            c = _joined[c, lx, ly, 1.6 * s, ink]
             j = 0
             while j lt len[lx]
-                c = lory.circle[c, lx[j], ly[j], 2.2 * s, ink]
+                if _placed[lx, ly, j]
+                    c = lory.circle[c, lx[j], ly[j], 2.2 * s, ink]
                 j = j + 1
             first = upto
             at = at + 1
@@ -966,7 +1030,8 @@ fn plotted_xy[c, cell, x, y, w, h]
         ink = _tone[cell.color, 1.0]
         i = 0
         while i lt n
-            c = lory.circle[c, px + (cell.xs[i] - sx.lo) / (sx.hi - sx.lo) * pw, py + ph - (cell.values[i] - sy.lo) / (sy.hi - sy.lo) * ph, 4.0 * s, ink]
+            if _placed[cell.xs, cell.values, i]
+                c = lory.circle[c, px + (cell.xs[i] - sx.lo) / (sx.hi - sx.lo) * pw, py + ph - (cell.values[i] - sy.lo) / (sy.hi - sy.lo) * ph, 4.0 * s, ink]
             i = i + 1
     --- under the pointer: the nearest point ringed, and its words
     if lory.pointing[c]
@@ -982,7 +1047,7 @@ fn plotted_xy[c, cell, x, y, w, h]
                 if hit lt len[cell.tips] and cell.tips[hit] ne ''
                     words = cell.tips[hit]
                 tw = lory.measure[c, words, 12.0 * s] + 16.0 * s
-                tx = min[max[x + 2.0 * s, mx + 12.0 * s], x + w - tw - 2.0 * s]
+                tx = max[x + 2.0 * s, min[mx + 12.0 * s, x + w - tw - 2.0 * s]]
                 ty = max[y + 2.0 * s, my - 32.0 * s]
                 c = lory.round_rect[c, tx, ty, tw, 24.0 * s, 4.0 * s, lory.hex['#1f2937']]
                 c = lory.round_outline[c, tx, ty, tw, 24.0 * s, 4.0 * s, 1.0 * s, lory.hex['#4b5563']]
@@ -1757,3 +1822,57 @@ test small_charts_ask_once_for_every_symbols_candles_and_take_a_press[]
     kite.count[kite.chart['g-AAA']] eq 3
     kite.count[kite.chart['g-BBB']] eq 1
     on.a.showns[0].upto eq 17
+
+--- how far what is drawn of a colour shows down the canvas: its top and
+--- its bottom, kept to the box each corner is cut off at
+fn _rows_of[c, ink]
+    top = inf
+    bottom = 0.0 - inf
+    i = 0
+    while i lt len[c.verts]
+        if c.verts[i + 4] eq ink.r and c.verts[i + 5] eq ink.g and c.verts[i + 6] eq ink.b
+            y = max[c.verts[i + 13], min[c.verts[i + 15], c.verts[i + 1]]]
+            top = min[top, y]
+            bottom = max[bottom, y]
+        i = i + 16
+    [top, bottom]
+
+test a_missing_value_is_a_gap_and_a_bar_stays_in_its_plot[]
+    words = '{"h": 240, "charts": [{"id": "v", "kind": "bars", "values": [null, 2.0], "tips": ["none", "two"]}, {"id": "w", "kind": "line", "values": [1.0, null, 3.0, 4.0], "area": true}, {"id": "p", "kind": "points", "xs": [1, null, 2], "values": [3, 4, null]}, {"id": "l", "kind": "lines", "names": ["a"], "counts": [3], "xs": [0, 1, 2], "values": [null, 2, 3]}]}'
+    g = group_of[words]
+    len[g.cells[0].values] eq 2
+    g.cells[0].values[0] ne g.cells[0].values[0]
+    g.cells[0].values[1] eq 2.0
+    _texts[json['{"labels": [null, "Tue", 3]}'], 'labels'] eq ['', 'Tue', '3']
+    _wholes[json['{"counts": [2, null]}'], 'counts'] eq [2, 0]
+    --- (a range is of the values there are)
+    sp = spanned[g.cells[3].values, 0.0]
+    sp.lo eq 2.0
+    sp.hi eq 3.0
+    spanned[[nan], 0.0].hi eq 1.0
+    st = step[lory.begin[_frame[0, _given[words], '']], fresh[]]
+    st.painted
+    drawn = true
+    i = 0
+    while i lt len[st.c.verts]
+        drawn = drawn and st.c.verts[i] eq st.c.verts[i] and st.c.verts[i + 1] eq st.c.verts[i + 1]
+        i = i + 16
+    drawn
+    --- (a value beyond the range its chart is given)
+    c = lory.begin[_frame[0, '', '']]
+    past = group_of['{"charts": [{"id": "x", "kind": "bars", "values": [50, 900], "y0": 0, "y1": 100}]}'].cells[0]
+    rows = _rows_of[plotted[c, past, 0.0, 40.0, 400.0, 200.0], _green[]]
+    rows[0] gte 40.0
+    rows[1] lte 240.0
+
+test a_bar_that_lacks_a_number_is_left_out[]
+    d = day_of['2026-11-05|FLYE', 200, '{"prev": null, "s": [34200, 34201, null, 34203], "t": [1000, 2000, 3000, 4000], "o": [1, 2, 3, 4], "h": [1, 2, 3, 4], "l": [1, 2, 3, 4], "c": [1, null, 3, 4], "v": [10, 20, 30, 40]}']
+    d.state eq 'ok'
+    d.s eq [34200, 34203]
+    d.c eq [1.0, 4.0]
+    d.pv eq [10.0, 160.0]
+    d.prev eq 0.0
+    day_of['2026-11-05|FLYE', 200, '{"s": [null], "t": [1], "o": [1], "h": [1], "l": [1], "c": [1], "v": [1]}'].state eq 'none'
+    many = days_of_batch['m', '{"t0": 0, "symbols": ["A", "B"], "counts": [2, 1], "s": [1, 2, 3], "o": [1, null, 3], "h": [1, 2, 3], "l": [1, 2, 3], "c": [1, 2, 3], "v": [1, 1, 1], "pv": [1, 2, 3]}']
+    many[0].s eq [1]
+    many[1].s eq [3]
