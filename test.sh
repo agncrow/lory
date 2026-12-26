@@ -22,6 +22,10 @@
 set -u
 CROW=${1:-crow}
 CROW=$(command -v "$CROW" || echo "$CROW")
+# (its whole path, for the steps that run in another folder; and handed on,
+# since the checks in python look for their crow in CROW, then on the PATH)
+case "$CROW" in /*) ;; */*) CROW=$PWD/$CROW ;; esac
+export CROW
 cd "$(dirname "$0")" || exit 1
 failed=()
 left_out=()
