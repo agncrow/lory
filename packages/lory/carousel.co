@@ -663,8 +663,10 @@ fn _fired[k, t]
         --- (the move's end: the slide, the track at rest, the target; a
         --- fade's only its target; a move made at once, nothing)
         if t.mode eq 'slide'
+            --- (at its slide as it stands now: the settings, or how many
+            --- slides there are, may have changed on the way)
             k.current = t.slide
-            k = _tracked[k, t.left, false]
+            k = _tracked[k, _track_left[k, t.slide], false]
             k.has_swipe_left = false
             k.target = t.target
         if t.mode eq 'fade'
@@ -735,8 +737,19 @@ fn _called_back[k, cb]
             return _autoplay[k, 'update']
         return _paused[k, 'paused']
     if cb.what eq 'changed'
-        if k.current gte k.count
-            k = _changed_by[k, 'index', k.count - s.show, false]
+        last = max[0, k.count - s.show]
+        past = not s.infinite and not s.fade and not s.center and k.current gt last
+        if (k.current gte k.count or past) and k.current gt 0
+            --- (the slide shown, or moved to, is gone, or stands further on
+            --- than it goes now: that move is over)
+            if k.end_id ne 0
+                k = _cleared[k, k.end_id]
+                k.end_id = 0
+            k.animating = false
+            k = _changed_by[k, 'index', last, false]
+            if k.count eq 0
+                k.current = 0
+                k.target = 0
         if s.autoplay
             return _autoplay[k, 'update']
         return _paused[k, 'paused']
@@ -881,18 +894,28 @@ fn _unwaited[k, was]
         k.end_id = 0
     k
 
+--- the slide a carousel that does not go round moves to last: as many
+--- moves' worths on as bring its last slide into view
+fn _furthest[k]
+    s = k.s
+    (max[0, k.count - s.show] + s.scroll - 1) / s.scroll * s.scroll
+
 --- a move to slide `index` (a clone's index for the way round), at once
---- where `still`
+--- where `still`; none where there is no slide
 fn _slide_to[k, index, still]
     s = k.s
     was = k.current
     if s.wait_for_animate and k.animating
         return k
     n = k.count
+    if n eq 0
+        return k
     animation = index
     target = index
     if not s.infinite
-        target = _clamp[index, 0, n - 1]
+        --- (no further than it goes: the next press of an arrow counts from
+        --- there)
+        target = _clamp[index, 0, min[n - 1, _furthest[k]]]
     if s.fade
         if not s.infinite and (index lt 0 or index gte n)
             return k
@@ -933,11 +956,11 @@ fn _slide_to[k, index, still]
     else if animation gte n
         final = animation - n
         if not s.infinite
-            final = n - s.show
+            final = max[0, n - s.show]
         else if n % s.scroll ne 0
             final = 0
     if not s.infinite and animation + s.show gte n
-        final = n - s.show
+        final = max[0, n - s.show]
     animation_left = _track_left[k, animation]
     final_left = _track_left[k, final]
     if not s.infinite
@@ -3579,3 +3602,112 @@ test a_ticker_moves_at_its_velocity_slows_when_hovered_and_follows_a_drag[]
     thrown = _ticker_of['tick'].offset
     log['ticker: total `k.total`, copies `copies`, moved `moved` by 3 s, hovered: `slowed` then `stopped`, dragged to `dragged`, thrown to `thrown`']
     moved lte -90.0 and moved gte -100.0 and copies eq 1 and slowed lt moved and slowed eq stopped and abs[dragged - (stopped + 200.0)] lt 0.000001 and abs[thrown - (dragged + 80.0)] lt 0.5
+
+--- ---- what is held, changed, scrolled past and slept through, tested ----
+
+--- one finger's event (`on`: down, move or up)
+fn _touch[on, finger, x, y]
+    '{"type": "`on`", "device": "touch", "id": `finger`, "x": `x`, "y": `y`, "button": 0}'
+
+--- slides taken away while it moves to one of them, or a breakpoint
+--- crossed on the way: it stands at a slide that is there, its track where
+--- that slide is, and moves on when asked
+test slides_changed_in_a_move_leave_it_at_one_that_is_there[]
+    gui.unfocus[]
+    for case in ['fewer', 'none', 'ends', 'breakpoint']
+        s = settings[dots = true]
+        after = s
+        n = 5
+        left = 2
+        if case eq 'none'
+            left = 0
+        if case eq 'ends'
+            s = settings[dots = true, infinite = false]
+            after = s
+        if case eq 'breakpoint'
+            after = settings[dots = true, show = 3]
+            left = 5
+        shown = _waited[case, n, s, 1000.0, 1016.0]
+        went = go_to[case, 4]
+        shown = _waited[case, n, s, 1032.0, 1200.0]
+        shown = _waited[case, left, after, 1216.0, 2400.0]
+        k = state_of[case]
+        d = dots_of[k]
+        stands = track_drawn[k, 2400.0]
+        its_place = _track_left[k, k.current]
+        at = k.current
+        shown = _waited[case, 5, s, 2416.0, 2432.0]
+        went = go_to[case, 3]
+        shown = _waited[case, 5, s, 2448.0, 3200.0]
+        asked_on = slide_of[case]
+        log['changed in a move: `case`: at `at` of `k.count`, the track at `stands` (it stands at `its_place`), dot `d.active` of `d.count`; asked on to 3: at `asked_on`']
+        (at gte 0 and at lt k.count) or (at eq 0 and left eq 0)
+        stands eq its_place and (d.active gte 0 or left eq 0) and asked_on eq 3
+
+--- a move asked while there is no slide yet, or fewer than are shown and no
+--- way round, leaves it at the first; it stands there as more come, and
+--- moves on when asked
+test a_move_asked_of_no_slide_or_too_few_leaves_it_at_the_first[]
+    gui.unfocus[]
+    for case in ['none yet', 'too few']
+        s = settings[dots = true]
+        n = 0
+        if case eq 'too few'
+            s = settings[show = 4, infinite = false]
+            n = 2
+        shown = _waited[case, n, s, 1000.0, 1016.0]
+        went = go_to[case, 1]
+        shown = _waited[case, n, s, 1032.0, 1800.0]
+        at = slide_of[case]
+        stands = track_drawn[state_of[case], 1800.0]
+        shown = _waited[case, 7, s, 1816.0, 2400.0]
+        came = slide_of[case]
+        went = next_slide[case]
+        shown = _waited[case, 7, s, 2416.0, 3200.0]
+        moved_on = slide_of[case]
+        log['asked of `n` slides: at `at`, the track at `stands`; seven come: at `came`, moved on to `moved_on`']
+        at eq 0 and stands eq 0.0 and came eq 0 and moved_on eq 1
+
+--- one that does not go round, at its end: moved further, swiped on or
+--- sent to a slide past those it goes to, it stays there and the arrow
+--- back moves it at once; shown more slides at a time, or left with fewer,
+--- it stands no further on than its last
+test a_carousel_at_its_end_goes_back_at_the_first_press[]
+    gui.unfocus[]
+    s = settings[show = 4, infinite = false]
+    for case in ['swiped on', 'sent', 'paged']
+        its = s
+        if case eq 'paged'
+            its = settings[show = 3, scroll = 3, infinite = false]
+        shown = _waited[case, 7, its, 1000.0, 1016.0]
+        went = go_to[case, 6, at_once = true]
+        shown = _waited[case, 7, its, 1032.0, 1064.0]
+        at_end = slide_of[case]
+        if case eq 'swiped on'
+            went = go_to[case, 3, at_once = true]
+            shown = _waited[case, 7, its, 1080.0, 1096.0]
+            at_end = slide_of[case]
+            list = _box_of[shown, 'swiped on:list']
+            x = list[0] + 500.0
+            y = list[1] + 20.0
+            shown = _shown[_screen[1112.0, _one_event[_touch['down', 1, x, y]], '[]'], case, 7, its]
+            shown = _shown[_screen[1128.0, _one_event[_touch['move', 1, x - 200.0, y]], '[]'], case, 7, its]
+            shown = _shown[_screen[1144.0, _one_event[_touch['up', 1, x - 200.0, y]], '[]'], case, 7, its]
+            shown = _waited[case, 7, its, 1160.0, 2000.0]
+        went = previous_slide[case]
+        shown = _waited[case, 7, its, 2016.0, 2800.0]
+        back = slide_of[case]
+        log['at the end: `case`: `at_end`, then `back`']
+        (case eq 'paged' and at_end eq 4 and back eq 3) or (at_end eq 3 and back eq 2)
+    for case in ['wider', 'shorter']
+        one = settings[infinite = false]
+        shown = _waited[case, 5, one, 1000.0, 1016.0]
+        went = go_to[case, 4, at_once = true]
+        shown = _waited[case, 5, one, 1032.0, 1064.0]
+        if case eq 'wider'
+            shown = _waited[case, 5, settings[show = 3, infinite = false], 1080.0, 2000.0]
+        else
+            shown = _waited[case, 3, one, 1080.0, 2000.0]
+        at = slide_of[case]
+        log['at the end: `case`: at `at`']
+        at eq 2
