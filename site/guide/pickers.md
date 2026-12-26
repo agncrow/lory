@@ -17,7 +17,8 @@ Down a month (with Shift a year), Home and End to the week's first and last
 day, Enter and space choose and Escape closes; days that may not be chosen
 are stepped past. A choice that ends (a day, a week, a range's last day)
 closes the calendar and gives the focus back to the field. A list of times
-scrolls by the wheel or a trackpad and is keyed through with the arrows.
+scrolls by the wheel, a trackpad or a finger and is keyed through with the
+arrows.
 
 ## Components
 
@@ -83,6 +84,7 @@ pressing needs no keyboard at all.
 ## Not included yet
 
 - Dragging to create, move or stretch a scheduler's entry
+- Moving through a scheduler's entries by the keyboard
 - Month and year dropdowns in a calendar's header
 - Reading typed words by several patterns in turn
 - Locales beyond en-US, en-GB, fr, de and es

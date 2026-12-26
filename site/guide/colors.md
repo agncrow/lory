@@ -28,7 +28,7 @@ module draws nothing itself.
 | Laying over | `over` lays a translucent colour on another; `translucent` finds the least opaque colour that gives a solid one |
 | Contrast | `luminance`, `contrast_ratio`, `contrast_lc`, and `on_color` for white or black text on a colour |
 | Scales | `scale` and `step` give a scale's solid steps; `alpha_scale` its translucent ones; `black_overlay` and `white_overlay` twelve steps of each |
-| Custom scale | `scale_from` makes a full scale with your brand colour as its step 9 |
+| Custom scale | `scale_from` makes a full scale with your brand colour as its step 9 (a grey, black or white one gives a gray scale tinted like it) |
 | Pairing | `gray_for` gives the gray that goes with an accent; `on_solid` the text on a scale's solid steps |
 | Named colours | Thirteen named colours with their hover, focus, pressed and active shades |
 | Palette | 22 named colours, each with lighter, darker and accent shades |
