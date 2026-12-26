@@ -894,27 +894,64 @@ function typed_in(el) {
   return el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && TYPED.includes((el.getAttribute('type') || '').toLowerCase()));
 }
 
-// a control that is not pressed but asked of: a list's choice, a field's words
+// the fields typed as their digits (the room's keyboard has letters and
+// digits): an example of each, and the form its digits are put in
+const DIGITS = {
+  date: ['20261106', (d) => d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6)],
+  time: ['0930', (d) => d.slice(0, 2) + ':' + d.slice(2)],
+  'datetime-local': ['202611060930', (d) => d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8) + 'T' + d.slice(8, 10) + ':' + d.slice(10)],
+  month: ['202611', (d) => d.slice(0, 4) + '-' + d.slice(4)],
+  week: ['202645', (d) => d.slice(0, 4) + '-W' + d.slice(4)],
+};
+
+const type_of = (el) => (el.getAttribute('type') || 'text').toLowerCase();
+
+let offered = [];           // the choices a list was asked by, as the page's own options
+let found_as = '';          // the words a field held as it was asked for
+
+// a control that is not pressed but asked of: a list's choice (of those the
+// page lets be chosen), a field's words (but a password's, which are not
+// for the room to know: what is typed takes their place)
 function ask(el) {
   asking = el;
   if (el.tagName === 'SELECT') {
-    return tell({ t: 'ask', kind: 'choice', label: named(el), words: '', choices: Array.from(el.options).map((o) => o.textContent.trim()), chosen: el.selectedIndex, type: 'select' });
+    offered = Array.from(el.options).filter((o) => !o.disabled && !o.hidden && !(o.parentElement.tagName === 'OPTGROUP' && o.parentElement.disabled));
+    return tell({ t: 'ask', kind: 'choice', label: named(el), words: '', choices: offered.map((o) => o.textContent.trim()), chosen: offered.findIndex((o) => o.selected), type: 'select' });
   }
-  const type = (el.getAttribute('type') || 'text').toLowerCase();
-  // (the room's keyboard has letters and digits: a date and a time are typed as their digits)
-  const how = type === 'date' ? ' — its digits, as 20261106' : type === 'time' ? ' — its digits, as 0930' : '';
-  const words = type === 'date' || type === 'time' ? el.value.replace(/\D/g, '') : el.value;
-  tell({ t: 'ask', kind: 'words', label: named(el) + how, words, choices: [], chosen: -1, type });
+  found_as = el.value;
+  const type = type_of(el), digits = DIGITS[type];
+  const words = digits ? el.value.replace(/\D/g, '').slice(0, digits[0].length) : type === 'password' ? '' : el.value;
+  tell({ t: 'ask', kind: 'words', label: named(el) + (digits ? ' — its digits, as ' + digits[0] : ''), words, choices: [], chosen: -1, type });
 }
 
-// the words typed in the room, as the control takes them: a date's and a
-// time's digits put in their form (nothing until there are enough)
+// the words typed in the room, as the control takes them: no more than it
+// holds; a date's and a time's digits put in their form (nothing until
+// there are enough)
 function shaped(el, words) {
-  const type = (el.getAttribute('type') || 'text').toLowerCase();
-  const d = words.replace(/\D/g, '');
-  if (type === 'date') return d.length === 8 ? d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6, 8) : d.length === 0 ? '' : null;
-  if (type === 'time') return d.length === 4 ? d.slice(0, 2) + ':' + d.slice(2, 4) : d.length === 3 ? '0' + d.slice(0, 1) + ':' + d.slice(1, 3) : d.length === 0 ? '' : null;
-  return words;
+  const digits = DIGITS[type_of(el)];
+  if (!digits) return el.maxLength >= 0 ? cut(words, el.maxLength) : words;
+  let d = words.replace(/\D/g, '');
+  if (type_of(el) === 'time' && d.length === 3) d = '0' + d;
+  return d.length === digits[0].length ? digits[1](d) : d.length === 0 ? '' : null;
+}
+
+// as many of the words' letters as a field that holds `most` takes, none
+// of them half (one that takes two of its places is in it whole or not)
+function cut(words, most) {
+  let out = '';
+  for (const letter of words) {
+    if (out.length + letter.length > most) break;
+    out += letter;
+  }
+  return out;
+}
+
+// a control's value put as the reader's own typing puts it: by the
+// browser's own way, past one that a library of the page's laid over it to
+// know its own changes by (it would take this for one, and not hear it)
+function given(el, value) {
+  const kind = el.tagName === 'TEXTAREA' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
+  Object.getOwnPropertyDescriptor(doc.defaultView[kind].prototype, 'value').set.call(el, value);
 }
 
 function changed(el, kinds) {
@@ -922,29 +959,52 @@ function changed(el, kinds) {
   stale = true;
 }
 
-// a thing of the page pressed: a list or a field is asked of the reader,
-// anything else is the page's own click
+// a thing of the page pressed: a list or a field is asked of the reader
+// (but one the page only shows), anything else is the page's own click. A
+// link that opens a window of its own is not followed; one that opens in
+// the whole of the page's window (`_top`) opens in the room
 function press(el) {
-  if (el.tagName === 'A' && el.target === '_blank') return;
+  const link = el.closest('a[target], area[target]'), where = link ? link.target.toLowerCase() : '';
+  if (/^_(top|parent)$/.test(where)) link.target = '_self';
+  else if (where && where !== '_self') return;
   el = control_of(el).tagName === 'SELECT' || typed_in(control_of(el)) ? control_of(el) : el;
-  if (el.disabled) return;
+  if (el.matches(':disabled')) return;
   pressed_at = performance.now();
   if (passing && said.textContent === passing) said.style.display = 'none';
-  if (el.tagName === 'SELECT' || typed_in(el)) return ask(el);
+  if (el.tagName === 'SELECT' || (typed_in(el) && !el.readOnly)) return ask(el);
   if (el.focus) el.focus();
   el.click();
   stale = true;
 }
 
-// a slider put where the pointer is along it
+// a slider put where the pointer is along it (`any` step: wherever that is),
+// and the page told where it came to stand, if elsewhere than it stood
 function slide(x) {
   const k = Math.max(0, Math.min(1, (x - slid.cx) / Math.max(1, slid.cw)));
-  const lo = Number(sliding.min || 0), hi = Number(sliding.max || 100), step = Number(sliding.step) || 1;
-  const v = String(Math.min(hi, Math.max(lo, lo + Math.round(k * (hi - lo) / step) * step)));
-  if (v !== sliding.value) {
-    sliding.value = v;
-    changed(sliding, ['input']);
-  }
+  const lo = Number(sliding.min || 0), hi = Number(sliding.max || 100), step = sliding.step === 'any' ? 0 : Number(sliding.step) || 1;
+  const along = k * (hi - lo), was = sliding.value;
+  given(sliding, String(Math.min(hi, Math.max(lo, lo + (step ? Math.round(along / step) * step : along)))));
+  if (sliding.value !== was) changed(sliding, ['input']);
+}
+
+// what the reader held of the page let go of
+function let_go() {
+  down = null;
+  if (sliding) changed(sliding, ['change']);
+  sliding = null;
+}
+
+// Enter typed in a field of a form sends the form as it does on the page:
+// by its first button that sends, where it has one (off, it sends nothing);
+// by itself, where the field is the only one. A long answer's Enter is a
+// line of it, and sends nothing
+function entered(el) {
+  if (el.tagName === 'TEXTAREA' || !el.form) return;
+  pressed_at = performance.now();
+  const parts = [...el.form.elements];
+  const sends = parts.find((b) => b.type === 'submit');
+  if (sends) sends.click();
+  else if (parts.filter(typed_in).length === 1 && el.form.requestSubmit) el.form.requestSubmit();
 }
 
 // ---- a pulse in a hand, and the reader's own room about the window ----
@@ -1032,7 +1092,7 @@ function heard(kind, text) {
     const at = target_at(x, y);
     down = at && at.hit ? at.hit.el : null;
     const c = down ? control_of(down) : null;
-    if (c && c.tagName === 'INPUT' && c.type === 'range' && !c.disabled) {
+    if (c && c.tagName === 'INPUT' && c.type === 'range' && !c.matches(':disabled')) {
       sliding = c;
       slid = at.hit;
       slide(x);
@@ -1040,12 +1100,9 @@ function heard(kind, text) {
   }
   if (w[0] === '@drag' && sliding) slide(x);
   if (w[0] === '@up') {
-    const began = down;
-    down = null;
-    if (sliding) {
-      changed(sliding, ['change']);
-      sliding = null;
-    } else {
+    const began = down, slid_it = !!sliding;
+    let_go();
+    if (!slid_it) {
       const at = target_at(x, y);
       // (a thing gone from the page since its picture is not pressed)
       if (began && at && at.hit && at.hit.el === began && began.isConnected) press(began);
@@ -1055,12 +1112,13 @@ function heard(kind, text) {
     const at = target_at(x, y);
     // (what it scrolls is pictured as any change of the page is: its scroll
     // is heard, `scrolled_by`, alone where its box stands still)
-    if (at && at.sx && Number(w[3])) at.sx.el.scrollLeft += Number(w[3]);
+    // (at once, where its page would have it go there slowly)
+    if (at && at.sx && Number(w[3])) at.sx.el.scrollBy({ left: Number(w[3]), behavior: 'instant' });
     // (a thing at its end hands what is left of the scrolling on to the page, as a browser does)
     let left = Number(w[4]) || 0;
     if (at && at.sy && left) {
       const was = at.sy.el.scrollTop;
-      at.sy.el.scrollTop += left;
+      at.sy.el.scrollBy({ top: left, behavior: 'instant' });
       left -= at.sy.el.scrollTop - was;
     }
     if (Math.abs(left) >= 1) tell({ t: 'more', dy: left });
@@ -1074,15 +1132,21 @@ function heard(kind, text) {
   }
   if (w[0] === '@pulse') pulse(w[1], Number(w[2]) || 0.5, Number(w[3]) || 20);
   if (w[0] === '@chose' && asking && asking.tagName === 'SELECT') {
-    asking.selectedIndex = x;
-    changed(asking, ['input', 'change']);
+    // (the option itself: the page may have others in its list by now. Of a
+    // list that takes many, one more or one less, as a press on it is)
+    const one = offered[x];
+    if (one && asking.contains(one)) {
+      if (asking.multiple) one.selected = !one.selected;
+      else asking.selectedIndex = one.index;
+      changed(asking, ['input', 'change']);
+    }
     asking = null;
   }
   if (w[0] === '@typed' && asking) {
     let words = null;
     try { words = shaped(asking, JSON.parse(text.slice(7))); } catch (e) { /* not words */ }
     if (words !== null && words !== asking.value) {
-      asking.value = words;
+      given(asking, words);
       changed(asking, ['input']);
     }
   }
@@ -1090,10 +1154,17 @@ function heard(kind, text) {
     const el = asking;
     asking = null;
     changed(el, ['change']);
-    // (Enter in a field of a form sends the form, as it does on the page)
-    if (w[0] === '@entered' && el.form && el.form.requestSubmit) el.form.requestSubmit();
+    if (w[0] === '@entered') entered(el);
   }
-  if (w[0] === '@closed') asking = null;
+  if (w[0] === '@closed' && asking) {
+    // (put away: a field given its words as they were typed has its own back)
+    const el = asking;
+    asking = null;
+    if (el.tagName !== 'SELECT' && el.value !== found_as) {
+      given(el, found_as);
+      changed(el, ['input']);
+    }
+  }
   if (w[0] === '@sized') {
     // (`@sized n h`: widget n made h tall, the room drawing it so; the page pictured again as it stands then)
     const el = widgeted[x];
