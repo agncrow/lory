@@ -2649,14 +2649,16 @@ fn honeycomb[id, icons, wide, tall, size = 64.0]
 --- home), whether it is held and by which pointer, the pointer's history
 --- since it was pressed, whether it has started,
 --- the value it started from and the axis it locked to, the move this
---- frame not yet taken, the glide or spring it was let go into, and a
---- card's, a row's, a pinch's or a honeycomb's own
-struct Grab [sort_of, x, y, held, pointer, device, hist_t, hist_x, hist_y, started, ox, oy, lock, has_move, mx, my, gliding, rel_t, th_x, th_y, g_x, g_y, springing, sp_from, sp_to, sp_v, sp_t, ending, open, zoom, turn, touch_ids, touch_x, touch_y, p0]
+--- frame not yet taken, the glide or spring it was let go into (`ending`:
+--- what is told as the spring arrives, 'gone' or 'act', then 'home' for
+--- the frame it stands there), and a card's, a row's, a pinch's or a
+--- honeycomb's own (`card`: the stack's front card as it was pressed)
+struct Grab [sort_of, x, y, held, pointer, device, hist_t, hist_x, hist_y, started, ox, oy, lock, has_move, mx, my, gliding, rel_t, th_x, th_y, g_x, g_y, springing, sp_from, sp_to, sp_v, sp_t, ending, open, zoom, turn, touch_ids, touch_x, touch_y, p0, card]
 
 fn _no_grab[kind]
     th = motion.inertia[0.0, 0.0]
     g = motion.glide[th]
-    Grab[kind, 0.0, 0.0, false, '', '', [0.0], [0.0], [0.0], false, 0.0, 0.0, '', false, 0.0, 0.0, false, 0.0, th, th, g, g, false, 0.0, 0.0, 0.0, 0.0, '', false, 1.0, 0.0, _no_texts[], [0.0], [0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+    Grab[kind, 0.0, 0.0, false, '', '', [0.0], [0.0], [0.0], false, 0.0, 0.0, '', false, 0.0, 0.0, false, 0.0, th, th, g, g, false, 0.0, 0.0, 0.0, 0.0, '', false, 1.0, 0.0, _no_texts[], [0.0], [0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], '']
 
 --- the free drags by id, the one held, what they told this frame,
 --- whether one is held or moving, whether a press made into a drag is
@@ -2786,6 +2788,9 @@ fn _grabbed[o, n, g, e, t]
     g.gliding = false
     g.springing = false
     g.ending = ''
+    g.card = ''
+    if g.sort_of eq 'cards'
+        g.card = _front_of[n]
     o.active = n.id
     o.device = e.device
     if g.sort_of eq 'free'
@@ -2934,6 +2939,10 @@ fn _card_spring[]
 
 --- the glides and springs let go into, at `t`
 fn _went_on[o, n, g, t]
+    --- (gone off, or acted, the frame before: the next stands at home)
+    if g.ending eq 'home'
+        g.ending = ''
+        g.x = 0.0
     if g.gliding
         g.g_x = motion.glided[g.th_x, g.g_x, t - g.rel_t]
         g.g_y = motion.glided[g.th_y, g.g_y, t - g.rel_t]
@@ -2949,15 +2958,35 @@ fn _went_on[o, n, g, t]
         if at.done
             g.x = g.sp_to
             g.springing = false
-            if g.ending eq 'gone'
-                o = _say[o, 'gone', n.id, _front_of[n]]
-                g.x = 0.0
-            if g.ending eq 'act'
+            arrived = g.ending
+            g.ending = ''
+            --- (it is off this frame still, as the program takes it out of
+            --- the next one's tree)
+            if arrived eq 'gone'
+                o = _say[o, 'gone', n.id, g.card]
+                g.ending = 'home'
+            if arrived eq 'act'
                 o = _say[o, 'act', n.id, _first_action[n]]
                 o = _say[o, 'gone', n.id, '']
-                g.x = 0.0
+                g.ending = 'home'
                 g.open = false
-            g.ending = ''
+    o.grabs[n.id] = g
+    o
+
+--- the stack with another card in front than the one held or swiped (the
+--- program took that one off, or put one over it): the drag was that
+--- card's, so the one now in front stands at home, and the one swiped is
+--- gone
+fn _card_changed[o, n, g]
+    if g.ending eq 'gone'
+        o = _say[o, 'gone', n.id, g.card]
+    g = _let_loose[g]
+    g.x = 0.0
+    g.springing = false
+    g.ending = ''
+    g.card = ''
+    if o.active eq n.id
+        o.active = ''
     o.grabs[n.id] = g
     o
 
@@ -3109,6 +3138,7 @@ fn _others_driven[o, k, sensed, c, t]
     taken = ''
     if k.stage eq 'chosen' or k.stage eq 'dragging'
         taken = k.pointer
+    o = _left_the_tree[o, sensed]
     if o.active ne '' and taken ne ''
         g = _grab_of[o, o.active, '']
         if g.pointer eq taken and not g.started
@@ -3119,6 +3149,9 @@ fn _others_driven[o, k, sensed, c, t]
         if id ne ''
             n = sensed.others[id]
             g = _grab_of[o, id, _opt[n, 'drag', '']]
+            if g.card ne '' and g.card ne _front_of[n]
+                o = _card_changed[o, n, g]
+                g = o.grabs[id]
             if not g.held
                 o = _went_on[o, n, g, t]
     for e in _heard[c]
@@ -3147,11 +3180,33 @@ fn _others_driven[o, k, sensed, c, t]
             o = _panned[o, n, g, t]
     o.grabbing = o.active ne ''
     o.moving = false
-    for id in keys[o.grabs]
-        if id ne ''
+    for id in keys[sensed.others]
+        if id in o.grabs
             g = o.grabs[id]
-            if g.gliding or g.springing
+            if g.gliding or g.springing or g.ending eq 'home'
                 o.moving = true
+    o
+
+--- what has left the tree: one held is let go where it was (its
+--- pointer's release finds nothing there), a card or a row of them home;
+--- and a row that stood open is closed, should it come back
+fn _left_the_tree[o, sensed]
+    for id in keys[o.grabs]
+        if id ne '' and not (id in sensed.others)
+            g = o.grabs[id]
+            if g.held
+                g = _let_loose[g]
+                if g.sort_of eq 'cards' or g.sort_of eq 'row'
+                    g.x = 0.0
+                    g.open = false
+                o.grabs[id] = g
+            if g.sort_of eq 'row' and g.open and g.ending eq ''
+                g.x = 0.0
+                g.open = false
+                g.springing = false
+                o.grabs[id] = g
+    if o.active ne '' and not (o.active in sensed.others)
+        o.active = ''
     o
 
 fn _other_event[o, k, sensed, e, t, taken]
@@ -3946,3 +4001,94 @@ test an_item_over_a_list_that_leaves_goes_back_to_its_own[]
         lists = after[lists, td]
     lists['a'] eq ['a0', 'a1', 'a2']
     lists['b'] eq ['b0', 'b1', 'b2']
+
+fn _ball_or_not[there]
+    if there
+        return _ball_and_button[]
+    gui.column[[gui.space[80.0], gui.button['plain', 'Plain']]]
+
+fn _stack_or_not[there]
+    if there
+        return _stack[['one', 'two']]
+    gui.button['plain', 'Plain']
+
+--- a control held as it leaves the tree is held no more: nothing is under
+--- way, and it does not follow the pointer when it is back; and a stack
+--- that leaves while its card springs is under way no more
+test what_leaves_the_tree_held_is_let_go[]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _ball_or_not[true]]
+    b = first.boxes['ball']
+    show[_frame[16, _ev['down', b[0] + 20.0, b[1] + 20.0]], _ball_or_not[true]]
+    show[_frame[32, _ev['move', b[0] + 40.0, b[1] + 20.0]], _ball_or_not[true]]
+    c = _frame[48, '[]']
+    show[c, _ball_or_not[false]]
+    not busy[c]
+    show[_frame[64, _ev['up', b[0] + 40.0, b[1] + 20.0]], _ball_or_not[false]]
+    show[_frame[5000, _ev['move', b[0] + 300.0, b[1] + 200.0]], _ball_or_not[true]]
+    place_of['ball'] eq [20.0, 0.0]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _stack_or_not[true]]
+    b = first.boxes['deck']
+    show[_frame[16, _ev['down', b[0] + 100.0, b[1] + 60.0]], _stack_or_not[true]]
+    show[_frame[32, _ev['move', b[0] + 160.0, b[1] + 60.0]], _stack_or_not[true]]
+    c = _frame[200, _ev['up', b[0] + 160.0, b[1] + 60.0]]
+    show[c, _stack_or_not[true]]
+    busy[c]
+    c = _frame[216, '[]']
+    show[c, _stack_or_not[false]]
+    not busy[c]
+
+--- the top card swiped off by the reader and taken off by the program at
+--- once: it is told gone, and the one under it stands at home, not swiped
+test a_card_taken_off_as_it_is_swiped_takes_no_other_with_it[]
+    _forgotten[]
+    ids = ['one', 'two', 'three']
+    first = show[_frame[0, '[]'], _stack[ids]]
+    b = first.boxes['deck']
+    home = first.boxes['one'][0]
+    x = b[0] + 100.0
+    y = b[1] + 60.0
+    show[_frame[16, _ev['down', x, y]], _stack[ids]]
+    show[_frame[32, _ev['move', x + 60.0, y]], _stack[ids]]
+    show[_frame[48, _ev['move', x + 150.0, y]], _stack[ids]]
+    up = show[_frame[64, _ev['up', x + 150.0, y]], _stack[ids]]
+    _all_acts[up.told] eq ['swipe deck deck right']
+    told = _no_texts[]
+    t = 80
+    while t lt 1200
+        shown = show[_frame[t, '[]'], _stack[['two', 'three']]]
+        for td in shown.told
+            told = push[told, '`td.act` `td.to`']
+        shown.boxes['two'][0] eq home
+        t = t + 80
+    told eq ['gone one']
+
+--- a card swiped off is still off in the frame that tells it gone: the
+--- program takes it out of the next one's tree
+test a_card_is_off_in_the_frame_that_tells_it_gone[]
+    _forgotten[]
+    ids = ['one', 'two']
+    first = show[_frame[0, '[]'], _stack[ids]]
+    b = first.boxes['deck']
+    home = first.boxes['one'][0]
+    x = b[0] + 100.0
+    y = b[1] + 60.0
+    show[_frame[16, _ev['down', x, y]], _stack[ids]]
+    show[_frame[32, _ev['move', x + 60.0, y]], _stack[ids]]
+    show[_frame[48, _ev['move', x + 150.0, y]], _stack[ids]]
+    show[_frame[64, _ev['up', x + 150.0, y]], _stack[ids]]
+    at = home
+    gone = false
+    t = 80
+    while t lt 2000 and not gone
+        shown = show[_frame[t, '[]'], _stack[ids]]
+        at = shown.boxes['one'][0]
+        for td in shown.told
+            if td.act eq 'gone'
+                gone = true
+        t = t + 16
+    gone
+    at gt home + 150.0
+    after_it = show[_frame[t, '[]'], _stack[['two']]]
+    after_it.boxes['two'][0] eq home
