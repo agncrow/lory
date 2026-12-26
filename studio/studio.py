@@ -490,31 +490,20 @@ DEVICES = ('web', 'phone', 'vr', 'ar')
 
 def port_of(design):
     """The port a design's app.yaml serves its app on (serve: port), 0 for none."""
-    try:
-        text = read(os.path.join(design, 'app.yaml'))
-    except OSError:
-        return 0
-    m = re.search(r'^  serve:\s*\n(?:\s{4,}.*\n)*?\s{4}port:\s*(\d+)', text, re.M)
-    return int(m.group(1)) if m else 0
+    said = flowtools.app_says(design, 'serve', 'port')
+    return int(said) if isinstance(said, str) and re.fullmatch('[0-9]+', said) else 0
 
 
 def shell_design(design):
     """Whether a design is a shell's (Myna's: `type: shell`), whose design a hosted app's check reads first."""
-    try:
-        return bool(re.search(r'^  type:\s*shell\s*$', read(os.path.join(design, 'app.yaml')), re.M))
-    except OSError:
-        return False
+    return flowtools.app_says(design, 'type') == 'shell'
 
 
 def hosts_of(design, listed):
     """The shells' designs a hosted app's check reads before its own: those the Studio lists, else
     Myna's own beside the package the app links (crow_modules/myna/../design); none for an app that
     stands alone."""
-    try:
-        hosted = bool(re.search(r'^  host:\s*\n\s+application:\s*myna', read(os.path.join(design, 'app.yaml')), re.M))
-    except OSError:
-        hosted = False
-    if not hosted:
+    if flowtools.app_says(design, 'host', 'application') != 'myna':
         return []
     shells = [d for d in listed if shell_design(d)]
     if shells:

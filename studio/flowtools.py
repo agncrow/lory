@@ -20,6 +20,116 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# ---- app.yaml, read here ----
+#
+# A few of its words are wanted at once and often (the port of every project
+# of a folder, whether a design is a shell's, the device types to check on),
+# where the design package's reader takes seconds. They are read as that
+# reader reads them (packages/design/yaml.co): maps and lists by indentation,
+# however deep, or written on one line, words in quotes, a comment after a
+# space.
+
+def _spans(text):
+    """Each character of a line, with whether it stands in quotes."""
+    out, shut, i = [], '', 0
+    while i < len(text):
+        c = text[i]
+        if not shut and c in '\'"' and (i == 0 or text[i - 1] in ' \t[{,'):
+            shut = c
+            out.append((c, True))
+        elif shut and (c == '\\' and shut == '"' or c == shut == '\'' == text[i + 1:i + 2]):
+            out += [(c, True), (text[i + 1:i + 2], True)]
+            i += 1
+        else:
+            out.append((c, bool(shut)))
+            if c == shut:
+                shut = ''
+        i += 1
+    return out
+
+
+def _bare(line):
+    """A line without its comment."""
+    spans = _spans(line)
+    for i, (c, quoted) in enumerate(spans):
+        if c == '#' and not quoted and (i == 0 or spans[i - 1][0] in ' \t'):
+            return ''.join(x for x, _ in spans[:i]).rstrip()
+    return line.rstrip()
+
+
+def _value(text):
+    """What is written on one line: a list (`[a, b]`), a map (`{ a: b }`) or
+    words, their quotes taken off."""
+    text = text.strip()
+    if text[:1] + text[-1:] in ('[]', '{}'):
+        parts, deep = [''], 0
+        for c, quoted in _spans(text[1:-1]):
+            deep += 0 if quoted else (c in '[{') - (c in ']}')
+            if c == ',' and not quoted and not deep:
+                parts.append('')
+            else:
+                parts[-1] += c
+        parts = [p for p in parts if p.strip()]
+        return [_value(p) for p in parts] if text[0] == '[' else dict(_pair(p.strip()) or (p, '') for p in parts)
+    if len(text) > 1 and text[0] == text[-1] == '\'':
+        return text[1:-1].replace('\'\'', '\'')
+    if len(text) > 1 and text[0] == text[-1] == '"':
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text[1:-1]
+    return text
+
+
+def _pair(text):
+    """`key: value` as its key and its value, None where it is no such thing."""
+    m = re.match(r'([A-Za-z0-9_-]+):(?:\s+(.*))?$', text)
+    return (m.group(1), _value(m.group(2) or '')) if m else None
+
+
+def app_says(design, *keys):
+    """What a design's app.yaml says at a place of its `application:`, as
+    app_says(design, 'serve', 'port'): its words, a list where it is one, ''
+    where nothing is said there."""
+    try:
+        with open(os.path.join(design, 'app.yaml'), encoding='utf-8', errors='replace') as f:
+            lines = [(len(l) - len(l.lstrip()), l.strip()) for l in map(_bare, f.read().splitlines()) if l.strip()]
+    except OSError:
+        return ''
+    said = ''
+    for key in ('application',) + keys:
+        if isinstance(said, dict):
+            # (from here on it is written on one line)
+            said = said.get(key, '')
+            continue
+        if said != '' or not lines:
+            return ''
+        # (the lines of the map looked in are as deep as its first; those under a key of it are deeper)
+        deep = lines[0][0]
+        found = None
+        for i, (d, words) in enumerate(lines):
+            if d == deep:
+                if found is not None:
+                    lines = lines[:i]
+                    break
+                pair = _pair(words)
+                if pair and pair[0] == key:
+                    found, said = i, pair[1]
+        if found is None:
+            return ''
+        lines = lines[found + 1:]
+    if said == '' and lines and lines[0][1][:2] in ('- ', '-'):
+        return [_value(words[1:]) for d, words in lines if d == lines[0][0]]
+    return said
+
+
+def data_folder(design):
+    """The folder an app keeps its tables in, named from the app's own:
+    app.yaml's `data:`, `data` where it says none or one outside the app
+    (as the design package's data_folder has it)."""
+    said = app_says(design, 'data')
+    return said if isinstance(said, str) and said and said[0] not in '/.' and '..' not in said else 'data'
+
 
 def hand_port(app):
     """The port a main.co written by hand serves (`serve[PORT, ...]`), 0 where none."""
@@ -171,7 +281,7 @@ class Tools:
         # a combine works out an output of another flow over them; the app's own rows are never written)
         self.seed(design, empty_only=True)
         given = ['%s=%s' % (k, v) for k, v in sorted((inputs or {}).items()) if re.fullmatch(r'[A-Za-z0-9_-]+', k)]
-        made = self._crow(['run', '-i', self._tool('try.co'), design, flow, question, 'data'] + given, self.tools)
+        made = self._crow(['run', '-i', self._tool('try.co'), design, flow, question, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
             return {'refused': 'the question could not be written as a program: ' + _tail(made.stderr or made.stdout, 3)}
         folder = os.path.join(app, '.try')
@@ -214,7 +324,7 @@ class Tools:
         # (a table samples fill that holds no rows yet gets its sample rows first; the app's own rows are never written)
         self.seed(design, empty_only=True)
         given = ['%s=%s' % (k, v) for k, v in sorted((inputs or {}).items()) if re.fullmatch(r'[A-Za-z0-9_-]+', k)]
-        made = self._crow(['run', '-i', self._tool('call.co'), design, flow, action, 'data'] + given, self.tools)
+        made = self._crow(['run', '-i', self._tool('call.co'), design, flow, action, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
             return {'refused': 'the call could not be written as a program: ' + _tail(made.stderr or made.stdout, 3)}
         folder = os.path.join(app, '.try')

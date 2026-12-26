@@ -73,6 +73,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STUDIO = os.environ.get('STUDIO') or HERE
 sys.path.insert(0, STUDIO)
 sys.path.insert(0, os.path.join(os.path.dirname(STUDIO), 'tests', 'drawn'))
+import flowtools  # noqa: E402
 import studio  # noqa: E402
 import sweep  # noqa: E402
 import conform  # noqa: E402
@@ -919,16 +920,7 @@ def kept_tables(flow):
 
 def data_folder(args):
     """The app's data folder: app.yaml's `data:` under `application:`, `data` where none is said."""
-    try:
-        with open(os.path.join(args.design, 'app.yaml'), encoding='utf-8') as f:
-            for line in f:
-                if line.startswith('  data:'):
-                    said = line.split(':', 1)[1].split('#')[0].strip().strip('\'"')
-                    if said:
-                        return os.path.join(os.path.abspath(args.app), said)
-    except OSError:
-        pass
-    return os.path.join(os.path.abspath(args.app), 'data')
+    return os.path.join(os.path.abspath(args.app), flowtools.data_folder(args.design))
 
 
 def emptied(args, tables):

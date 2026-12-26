@@ -69,6 +69,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'tests', 'drawn'))
+import flowtools  # noqa: E402
 import studio  # noqa: E402
 import sweep  # noqa: E402
 
@@ -279,24 +280,11 @@ DISPLAY_OF = {'web': 'web', 'phone': 'mobile', 'vr': 'vr', 'ar': 'ar'}
 
 
 def devices_in(folder):
-    """A design's app id and the displays it is made for: app.yaml's `devices` (a list on one line, as new.co
-    writes it, or one item a line), every display where it lists none."""
-    try:
-        text = studio.read(os.path.join(folder, 'app.yaml'))
-    except OSError:
-        return '', list(SURFACES)
-    m = re.search(r'^  id:\s*(\S+)', text, re.M)
-    aid = m.group(1).strip('\'"') if m else ''
-    said = []
-    one = re.search(r'^  devices:\s*\[([^\]]*)\]', text, re.M)
-    if one:
-        said = [w.strip().strip('\'"') for w in one.group(1).split(',') if w.strip()]
-    else:
-        many = re.search(r'^  devices:\s*\n((?:\s+- .*\n)+)', text, re.M)
-        if many:
-            said = [l.strip()[2:].strip().strip('\'"') for l in many.group(1).splitlines()]
-    shown = [DISPLAY_OF[d] for d in said if d in DISPLAY_OF]
-    return aid, ([s for s in SURFACES if s in shown] if shown else list(SURFACES))
+    """A design's app id and the displays it is made for: app.yaml's `devices`, every display where it
+    lists none."""
+    said = flowtools.app_says(folder, 'devices')
+    shown = [DISPLAY_OF[d] for d in said if d in DISPLAY_OF] if isinstance(said, list) else []
+    return flowtools.app_says(folder, 'id'), ([s for s in SURFACES if s in shown] if shown else list(SURFACES))
 
 
 # ---- the design, as the design package's one reader describes it ----
