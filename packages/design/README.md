@@ -128,7 +128,9 @@ app.yaml's, since Myna makes none with a page; one under `dashboards:` is
 told by the last Build's file).
 
 **What the checker holds.** Every page is held to its own file (no id
-twice, no element in a group the page lacks). A page written by hand is
+twice, no element in a group the page lacks), and its id to being one the
+code can carry (letters, digits and dashes, a letter first, and no other
+page's there, where a dash is an underscore). A page written by hand is
 held to nothing more: its elements need neither a flow nor a component
 of the kit, and a flow on it says its steps alone (Flows in order). A page Build writes is held to the kit
 (each element a component's, each look one its manifest declares) and to
