@@ -16,7 +16,9 @@
 --- name); a grid of steps tells `step` when a cell is pressed (`row:column`
 --- in its words, 1 or 0 what the cell becomes); a knob tells `change` as
 --- it is dragged up and down or keyed; a player's play button tells
---- `press`, its slider `change` and its pace `choose`.
+--- `press`, its slider `change` and its pace `choose`. With the focus, the
+--- arrows, Home and End move over a keyboard's keys and a grid's cells,
+--- and Enter or the space bar presses the one they stand on.
 
 use math
 use memory
@@ -35,6 +37,10 @@ struct Key [midi, x, y, w, h, white]
 
 --- where a knob's drag began: the pointer's height and the knob's value
 struct Drag [y, value]
+
+--- where the arrows stand in a grid of steps (its row and column) or on a
+--- keyboard (row 0, its note the column): the one last pressed or moved to
+struct Stood [row, column]
 
 fn _no_levels[]
     Levels[slice[[0.0], 0, 0]]
@@ -103,11 +109,36 @@ fn _held_words[held]
 fn keyboard[id, lowest, highest, held]
     gui.drawn[id, 0.0, 0.0, 140.0, _keys_painted, lo = 0.0 + lowest, hi = 0.0 + highest, words = _held_words[held]]
 
+--- a keyboard's note told as pressed
+fn _note_told[d, m]
+    gui.tell[d, 'note', sound.note_name[sound.hz_of_midi[0.0 + m]], 0.0 + m]
+
 fn _keys_painted[d]
     lowest = int[floor[d.lo]]
     highest = int[floor[d.hi]]
-    c = d.c
     laid = keys_laid[lowest, highest, d.w, d.h]
+    kept = 'sound.ui.stood.`d.id`'
+    stood = min[highest, max[lowest, recall[kept, Stood[0, lowest]].column]]
+    for ev in lory.events[d.c]
+        if ev.on eq 'down'
+            m = key_at[lowest, highest, d.w, d.h, ev.x - d.x, ev.y - d.y]
+            if m gte 0
+                stood = m
+                d = _note_told[d, m]
+    if d.focused
+        for k in d.keys
+            if k eq 'ArrowRight' or k eq 'ArrowUp'
+                stood = min[highest, stood + 1]
+            if k eq 'ArrowLeft' or k eq 'ArrowDown'
+                stood = max[lowest, stood - 1]
+            if k eq 'Home'
+                stood = lowest
+            if k eq 'End'
+                stood = highest
+            if k eq 'Enter' or k eq ' '
+                d = _note_told[d, stood]
+        remember[kept, Stood[0, stood]]
+    c = d.c
     r = 3.0 * d.s
     i = 0
     while i lt len[laid]
@@ -123,13 +154,10 @@ fn _keys_painted[d]
             c = lory.round_rect[c, d.x + k.x + d.s, d.y, k.w - 2.0 * d.s, k.h - d.s, r, color]
         else
             c = lory.round_rect[c, d.x + k.x, d.y, k.w, k.h, r, color]
+        if d.focused and k.midi eq stood
+            c = lory.round_outline[c, d.x + k.x + 2.0 * d.s, d.y + 2.0 * d.s, k.w - 4.0 * d.s, k.h - 5.0 * d.s, r, 2.0 * d.s, d.look.focus]
         i = i + 1
     d.c = c
-    for ev in lory.events[d.c]
-        if ev.on eq 'down'
-            m = key_at[lowest, highest, d.w, d.h, ev.x - d.x, ev.y - d.y]
-            if m gte 0
-                d = gui.tell[d, 'note', sound.note_name[sound.hz_of_midi[0.0 + m]], 0.0 + m]
     d
 
 --- ---- a grid of steps ----
@@ -177,15 +205,48 @@ fn steps[id, grid, at]
         columns = len[grid[0]]
     gui.drawn[id, 0.0 + at, 0.0, 30.0 * len[grid], _steps_painted, lo = 0.0 + len[grid], hi = 0.0 + columns, words = join[grid, '/']]
 
+--- a grid's step told as pressed
+fn _step_told[d, rows, row, column]
+    becomes = 1.0
+    if is_on[rows, row, column]
+        becomes = 0.0
+    gui.tell[d, 'step', '`row`:`column`', becomes]
+
 fn _steps_painted[d]
     rows = split[d.words, '/']
     count = len[rows]
     columns = int[floor[d.hi]]
-    c = d.c
     if count eq 0 or columns eq 0
         return d
     cell_w = d.w / columns
     cell_h = d.h / count
+    kept = 'sound.ui.stood.`d.id`'
+    stood = recall[kept, Stood[0, 0]]
+    row = min[count - 1, stood.row]
+    column = min[columns - 1, stood.column]
+    for ev in lory.events[d.c]
+        if ev.on eq 'down' and ev.x gte d.x and ev.x lt d.x + d.w and ev.y gte d.y and ev.y lt d.y + d.h
+            row = int[floor[(ev.y - d.y) / cell_h]]
+            column = int[floor[(ev.x - d.x) / cell_w]]
+            d = _step_told[d, rows, row, column]
+    if d.focused
+        for k in d.keys
+            if k eq 'ArrowRight'
+                column = min[columns - 1, column + 1]
+            if k eq 'ArrowLeft'
+                column = max[0, column - 1]
+            if k eq 'ArrowDown'
+                row = min[count - 1, row + 1]
+            if k eq 'ArrowUp'
+                row = max[0, row - 1]
+            if k eq 'Home'
+                column = 0
+            if k eq 'End'
+                column = columns - 1
+            if k eq 'Enter' or k eq ' '
+                d = _step_told[d, rows, row, column]
+        remember[kept, Stood[row, column]]
+    c = d.c
     gap = 2.0 * d.s
     playing = int[floor[d.num]]
     r = 0
@@ -198,17 +259,11 @@ fn _steps_painted[d]
             if is_on[rows, r, k]
                 color = d.look.accent
             c = lory.round_rect[c, d.x + k * cell_w + gap, d.y + r * cell_h + gap, cell_w - 2.0 * gap, cell_h - 2.0 * gap, 4.0 * d.s, color]
+            if d.focused and r eq row and k eq column
+                c = lory.round_outline[c, d.x + k * cell_w + gap, d.y + r * cell_h + gap, cell_w - 2.0 * gap, cell_h - 2.0 * gap, 4.0 * d.s, gap, d.look.focus]
             k = k + 1
         r = r + 1
     d.c = c
-    for ev in lory.events[d.c]
-        if ev.on eq 'down' and ev.x gte d.x and ev.x lt d.x + d.w and ev.y gte d.y and ev.y lt d.y + d.h
-            row = int[floor[(ev.y - d.y) / cell_h]]
-            column = int[floor[(ev.x - d.x) / cell_w]]
-            becomes = 1.0
-            if is_on[rows, row, column]
-                becomes = 0.0
-            d = gui.tell[d, 'step', '`row`:`column`', becomes]
     d
 
 --- ---- a knob ----
@@ -483,6 +538,39 @@ test the_grid_turns_a_step_over[]
         if ev.id eq 'grid' and ev.act eq 'step'
             told = push[told, '`ev.words` `ev.num`']
     told eq ['1:2 0']
+
+fn _typed[pressed]
+    parts = for k in pressed
+        '{"type": "key", "key": "`k`", "code": "`k`"}'
+    joined = join[parts, ', ']
+    _frame['[`joined`]', '[]', false]
+
+fn _told_by[shown, id]
+    told = slice[[''], 0, 0]
+    for ev in shown.events
+        if ev.id eq id
+            told = push[told, '`ev.act` `ev.words` `ev.num`']
+    told
+
+test the_arrows_reach_every_key_and_enter_plays_it[]
+    _nothing_pressed[]
+    tree = gui.column[[keyboard['piano', 60, 72, []]]]
+    gui.focus['piano', '']
+    shown = gui.show[lory.begin[_typed[['Enter', 'ArrowRight', 'Enter', 'End', 'ArrowRight', ' ']]], tree]
+    _told_by[shown, 'piano'] eq ['note C4 60', 'note C#4 61', 'note C5 72']
+    --- (it stays where it was moved to, and goes to a key pressed)
+    shown = gui.show[lory.begin[_typed[['ArrowLeft', 'Enter']]], tree]
+    _told_by[shown, 'piano'] eq ['note B4 71']
+    gui.show[lory.begin[_frame[_pressed_at[30, 140], '[]', false]], tree]
+    shown = gui.show[lory.begin[_typed[['ArrowRight', 'Enter']]], tree]
+    _told_by[shown, 'piano'] eq ['note C#4 61']
+
+test the_arrows_reach_every_step_and_enter_turns_it_over[]
+    _nothing_pressed[]
+    tree = gui.column[[steps['beat', ['0000', '0010'], -1]]]
+    gui.focus['beat', '']
+    shown = gui.show[lory.begin[_typed[[' ', 'ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'Enter', 'End', 'Enter', 'Home', 'ArrowUp', 'Enter']]], tree]
+    _told_by[shown, 'beat'] eq ['step 0:0 1', 'step 1:2 0', 'step 1:3 1', 'step 0:0 1']
 
 test the_meters_and_the_clock_read_right[]
     meter_share[-30.0, -60.0, 0.0] eq 0.5
