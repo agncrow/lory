@@ -104,8 +104,7 @@ fn attacked[shape, p, t, velocity, rate]
     if level gt 0.0
         attack = (1.0 - level) / (1.0 / attack)
     if attack lt 1.0 / rate
-        p = signal.cancelled[p, t]
-        p = signal.set_at[p, velocity, t]
+        p = signal.set_at[signal.held_at[p, t], velocity, t]
     else if shape.attack_curve eq 'linear'
         p = signal.linear_to[p, velocity, attack, t]
     else if shape.attack_curve eq 'exponential'
@@ -122,13 +121,18 @@ fn attacked[shape, p, t, velocity, rate]
             p = signal.approach_at[p, held, start_at, shape.decay]
     p
 
---- a note's release at `t`: the level dies away from wherever it is
+--- a note's release at `t`: the level dies away from wherever it is (its
+--- attack or decay, where one is still under way, goes no further)
 fn released[shape, p, t, rate]
     level = signal.value_at[p, t]
     if level lte 0.0
+        --- (let go as its attack begins, a curve's still at nothing: it
+        --- never sounds)
+        if signal.value_at[p, t + 1.0 / rate] gt 0.0
+            return signal.held_at[p, t]
         return p
     if shape.release lt 1.0 / rate
-        return signal.set_at[p, 0.0, t]
+        return signal.set_at[signal.held_at[p, t], 0.0, t]
     if shape.release_curve eq 'linear'
         return signal.linear_to[p, 0.0, shape.release, t]
     if shape.release_curve eq 'exponential'
@@ -181,6 +185,30 @@ test a_note_released_as_its_attack_ends_has_risen[]
     abs[level_at[p, 0.05] - 0.5] lt 0.000001
     level_at[p, 0.1] eq 1.0
     level_at[p, 1.1] eq 0.0
+
+test a_note_let_go_at_once_ends_there[]
+    rising = attack_release[adsr[0.1, 0.0, 1.0, 0.0], 0.0, 0.05, 1.0, 1000.0]
+    abs[level_at[rising, 0.04] - 0.4] lt 0.000001
+    level_at[rising, 0.05] eq 0.0
+    level_at[rising, 0.2] eq 0.0
+    falling = attack_release[adsr[0.1, 0.4, 0.5, 0.0], 0.0, 0.2, 1.0, 1000.0]
+    level_at[falling, 0.15] gt 0.5
+    level_at[falling, 0.2] eq 0.0
+    level_at[falling, 5.0] eq 0.0
+
+test a_note_of_no_length_is_not_heard[]
+    for rise in ['linear', 'exponential', 'sine', 'cosine', 'bounce', 'ripple', 'step']
+        shape = curved[adsr[0.1, 0.0, 1.0, 0.1], rise, 'linear', 'linear']
+        p = attack_release[shape, 0.0, 0.0, 1.0, 1000.0]
+        level_at[p, 0.05] lt 0.000001
+        level_at[p, 5.0] lt 0.000001
+
+test a_note_struck_at_once_leaves_the_one_before_it_as_it_was[]
+    shape = curved[adsr[0.0, 0.0, 1.0, 1.0], 'linear', 'linear', 'linear']
+    first = attack_release[shape, 0.0, 0.1, 1.0, 1000.0]
+    again = attacked[shape, first, 0.6, 1.0, 1000.0]
+    abs[level_at[again, 0.35] - 0.75] lt 0.000001
+    level_at[again, 0.6] eq 1.0
 
 test a_note_pressed_again_rises_from_where_it_is[]
     shape = adsr[0.1, 0.0, 1.0, 1.0]
