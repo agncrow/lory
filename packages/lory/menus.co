@@ -138,6 +138,54 @@ fn close_menus[]
 --- that counts)
 struct Turn [h, told, done]
 
+--- ---- the page a layer stands on ----
+
+--- how much larger than the page's own pixels gui lays a layer's
+--- controls: a theme's scaling, which a program gives gui and not a
+--- layer's builder, as the last one drawn met it (1 until one is)
+struct Scaling [by]
+
+fn _scaling_met[d]
+    by = d.s / lory.px[d.c]
+    if recall['lory.menus.scaling', Scaling[1.0]].by ne by
+        remember['lory.menus.scaling', Scaling[by]]
+    by
+
+--- the page as a layer's controls are laid on it: its width and its
+--- height
+fn _page[c]
+    s = lory.px[c] * recall['lory.menus.scaling', Scaling[1.0]].by
+    [lory.width[c] / s, lory.height[c] / s]
+
+--- the words in lines no wider than `room` CSS pixels, by the letters the
+--- page has: broken at each new line, between words, and within a word
+--- wider than the room alone
+fn _broken[c, words, size, room]
+    lines = slice[[''], 0, 0]
+    for para in split[words, '\n']
+        line = ''
+        for word in split[para, ' ']
+            tried = word
+            if line ne ''
+                tried = '`line` `word`'
+            if line ne '' and lory.measure[c, tried, size] gt room
+                lines = push[lines, line]
+                line = word
+            else
+                line = tried
+            if lory.measure[c, line, size] gt room
+                part = ''
+                for ch in split[line, '']
+                    longer = '`part``ch`'
+                    if part ne '' and lory.measure[c, longer, size] gt room
+                        lines = push[lines, part]
+                        part = ch
+                    else
+                        part = longer
+                line = part
+        lines = push[lines, line]
+    lines
+
 --- ---- a menu's times and distances ----
 
 --- how long the pointer rests on a submenu's row before it opens (ms)
@@ -1163,9 +1211,9 @@ fn context[c, id, kids, entries, loop = false]
     area = gui.overlay[gui.overlay[gui.column[kids], _probe[id, 0.0], anchor = 'top_left'], _probe[id, 1.0], anchor = 'bottom_right']
     if not open
         return area
-    s = lory.px[c]
+    page = _page[c]
     size = _sized[c, entries]
-    placed = gui.anchored[h.x, h.y, 0.0, 0.0, size[0], size[1], 'right', 'start', context_gap[], lory.width[c] / s, lory.height[c] / s, 8.0]
+    placed = gui.anchored[h.x, h.y, 0.0, 0.0, size[0], size[1], 'right', 'start', context_gap[], page[0], page[1], 8.0]
     root = _level[c, h, id, 0, entries, '', 'bottom', 'start', 0.0, true, placed.side]
     gui.column[[area, _stood[id, root, placed.x, placed.y]], gap = 0.0]
 
@@ -1202,6 +1250,7 @@ fn _probed[d]
     if not (d.words in a.starts)
         return d
     start = a.starts[d.words]
+    _scaling_met[d]
     --- (a probe of no width is as wide as the area: its right is the area's)
     box = [start[0], start[1], (d.x + d.w) / s - start[0], d.y / s - start[1]]
     a.boxes[d.words] = box
@@ -1738,8 +1787,13 @@ fn _heading_of_pal[]
 --- ends, and Enter chooses it, as the pointer moved over one picks it and
 --- a press chooses it: `choose` (the palette's id, the command's id).
 --- Escape and a press outside tell gui's `dismiss` (the palette's id): the
---- program closes it
+--- program closes it. On a page smaller than it, it is as wide as the page
+--- less 8 CSS pixels at each side, and shows as many commands as fit
 fn palette[c, id, commands, query, wide = 560.0, rows = 7, hint = 'Type a command or search…', empty = 'No results found.', loop = false]
+    page = _page[c]
+    wide = min[wide, page[0] - 16.0]
+    --- (its field, the list's edge, and the palette's own)
+    rows = max[1, min[rows, int[(page[1] - 16.0 - 42.0 - 8.0 - 20.0) / _row_of_pal[]]]]
     pal = _pal[]
     found = ranked[commands, query]
     if pal.id ne id or pal.query ne query
@@ -1898,6 +1952,7 @@ fn _palette_rows[d]
     found = pal.shown
     lines = _lines[found]
     id = pal.id
+    _scaling_met[d]
     gui_held = recall['lory.gui', gui._fresh[]]
     keyed = d.focused or gui_held.focus eq '`id`:query'
     box = [d.x / s, d.y / s, d.w / s, d.h / s]
@@ -3021,6 +3076,53 @@ fn _palette_page[t, given, query]
 
 fn _picked_now[]
     _pal[].picked
+
+--- a frame of a page `w` by `h`
+fn _page_at[t, given, w, h]
+    lory.begin[json['{"t": `t`, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+fn _many_commands[count]
+    out = _no_commands[]
+    k = 0
+    while k lt count
+        out = push[out, command['c`k`', 'Command `k`']]
+        k = k + 1
+    out
+
+--- on a phone a palette is as wide as the page less 8 CSS pixels a side,
+--- and turned on its side it shows as many commands as fit it
+test a_palette_keeps_within_a_page_smaller_than_it[]
+    _begun[]
+    for size in [[375.0, 667.0], [667.0, 320.0]]
+        c = _page_at[0.0, '[]', size[0], size[1]]
+        b = gui.show[c, gui.column[[palette[c, 'cmd', _many_commands[20], '']]]].boxes['cmd']
+        b[0] gte 8.0 and b[1] gte 8.0
+        b[0] + b[2] lte size[0] - 8.0
+        b[1] + b[3] lte size[1] - 8.0
+        b[2] eq min[560.0, size[0] - 16.0]
+    _pal[].rows eq 6
+    c = _page_at[0.0, '[]', 375.0, 667.0]
+    gui.show[c, gui.column[[gui.space[10.0]]]]
+
+--- where a theme lays the page larger than its own pixels, a context menu
+--- opened near its right edge still flips to the pointer's left and up
+--- from its foot, whole on the page
+test a_context_menu_keeps_on_a_page_laid_larger[]
+    _begun[]
+    b = map['' = [0.0, 0.0, 0.0, 0.0]]
+    pressed = _pressed_with[800.0, 640.0, 2, 'mouse']
+    for t in [0.0, 16.0, 400.0]
+        given = '[]'
+        if t eq 0.0
+            given = pressed
+        c = _frame_at[t, given]
+        b = gui.show_at[c, gui.column[[context[c, 'canvas', [gui.space[500.0]], _canvas_entries[]]]], 24.0, 24.0, 852.0, gui.dark[], scale = 1.25].boxes
+    m = b['canvas:level:0']
+    --- (2 of its own CSS pixels from the pointer, 8 from the foot)
+    m[0] + m[2] eq 800.0 - 2.0 * 1.25
+    m[1] + m[3] lte 700.0 - 8.0 * 1.25
+    remember['lory.menus.scaling', Scaling[1.0]]
+    _begun[]
 
 --- a palette takes the focus in its field; what is typed there finds the
 --- commands it matches, the first picked; the arrows move the pick (not
