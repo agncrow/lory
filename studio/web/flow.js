@@ -1011,8 +1011,11 @@
       const order = [];
       for (const l of String(f.files['samples/inputs.yaml'] || '').split('\n')) { const m = /^\s+([A-Za-z0-9_-]+):/.exec(l); if (m) order.push(m[1]); }
       const elements = (desc.pages || []).flatMap((p) => p.elements || []);
-      // (a number, and a table's row place, kept as a number: the file writes it plain)
-      const kept_as = (k, v) => { const e = elements.find((x) => x.id === k); return e && (e.type === 'number' || e.type === 'table') ? typed(v, 'number') : v; };
+      // (a number, and a table's row place, kept as a number: the file writes it plain; so is one the
+      // file writes so, as what a dialog asks, which no element of the page is)
+      let plain = {};
+      try { plain = (S.parse(f.files['samples/inputs.yaml'] || '') || {}).inputs || {}; } catch (e) { /* the reader says what is wrong with it */ }
+      const kept_as = (k, v) => { const e = elements.find((x) => x.id === k); return (e && (e.type === 'number' || e.type === 'table')) || typeof plain[k] === 'number' ? typed(v, 'number') : v; };
       const inputs = {};
       for (const k of order) if (k in (desc.inputs || {})) inputs[k] = kept_as(k, desc.inputs[k]);
       for (const [k, v] of Object.entries(desc.inputs || {})) if (!(k in inputs)) inputs[k] = kept_as(k, v);
@@ -1056,14 +1059,24 @@
     // (a page read from its file is written over the text it was read from: an element that did not
     // change keeps its lines and its quoting, as the file had them; a new page as this writer writes it)
     if (file.startsWith('pages/')) { const p = app.pages.find((x) => x.file === file); return !p ? null : (typeof p.text === 'string' && S.rewrite(p.text, { page: tidy_page(p.body) }, entry_lines)) || yaml({ page: tidy_page(p.body) }, false, lead); }
-    if (file === 'samples/inputs.yaml') return yaml({ inputs: A.inputs }, false, lead);
+    if (file === 'samples/inputs.yaml') return inputs_text((st.texts[app.at] || {})[file], A.inputs, lead);
     const fl = A.flows.find((x) => x.file === file);
     if (fl) return fl.kept ? fl.kept.text : parts_kept(fl, yaml(flow_file(fl.o, fl.order), true, lead));
     return null;
   }
+  // (what the tests enter, over the file's text: a value that did not change stays as the file writes it)
+  function inputs_text(text, inputs, lead) {
+    let old = null;
+    try { old = typeof text === 'string' ? S.parse(text) : null; } catch (e) { /* not read: written anew, which Save does not do over it */ }
+    if (!old) return yaml({ inputs }, false, lead);
+    const was = old.inputs || {}, same_as = (k, v) => (Object.prototype.hasOwnProperty.call(was, k) && String(was[k]) === String(v) ? was[k] : v);
+    const now = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, same_as(k, v)]));
+    return S.rewrite(text, { ...old, inputs: now }, entry_lines);
+  }
   // (an entry changed or new in a file written over its text: its lines as this page's writer
   // writes them, at the file's place: `pad` before each, `lead` (a list item's dash) before the first)
-  const entry_lines = (k, v, pad, lead) => yaml({ [k]: v }, false).replace(/\n$/, '').split('\n').map((l, i) => (i === 0 && lead !== undefined ? lead : pad) + l);
+  const entry_lines = (k, v, pad, lead) => lines_of(k, v, false, pad, lead), flow_lines = (k, v, pad, lead) => lines_of(k, v, true, pad, lead);
+  const lines_of = (k, v, flowish, pad, lead) => yaml({ [k]: v }, flowish).replace(/\n$/, '').split('\n').map((l, i) => (i === 0 && lead !== undefined ? lead : pad) + l);
   // (a value as one text whatever the order of its keys: what a part is, read and now)
   function canon(v) {
     if (Array.isArray(v)) return '[' + v.map(canon).join(',') + ']';
@@ -1085,26 +1098,55 @@
     }
     return { head, parts };
   }
+  // (the comments and blank lines at the end of each of `xs`, a part's lines or an item's, stand with
+  // the next: taken off them and given as those above each, and those under the last)
+  function above_each(xs) {
+    const ups = [];
+    let under = [];
+    for (const ls of xs) {
+      ups.push(under);
+      let n = ls.length;
+      while (n > 1 && /^\s*(#|$)/.test(ls[n - 1])) n--;
+      under = ls.splice(n);
+    }
+    return { ups, under };
+  }
   // What Save writes of a flow read from its file: the file as it was where nothing of the flow
   // changed, else each part that did not change as its file had it and the others as written now
   // (a flow's file is never written over in a form of the page's own where its words still hold).
+  // The comments above a part stand with it, and go where it goes, as `rewrite` keeps a page's.
   function parts_kept(fl, made) {
     if (typeof fl.text !== 'string' || !fl.read) return made;
     const now = flow_file(fl.o, fl.order).flow;
     if (canon(now) === fl.read) return fl.text;
     const was = JSON.parse(fl.read), old = file_parts(fl.text), mine = file_parts(made);
-    if (!old.head.length || old.head[old.head.length - 1] !== 'flow:') return made;
-    const out = old.head.slice();
+    if (!old.head.includes('flow:')) return made;
+    const out = old.head.slice(), { ups, under } = above_each(old.parts.map((x) => x.lines));
+    const top = S.headed(ups, () => 2, (n) => mine.parts.some((p) => p.key === old.parts[n].key));
     for (const p of mine.parts) {
-      const o = old.parts.find((x) => x.key === p.key);
-      if (o && p.key in was && canon(was[p.key]) === canon(now[p.key])) out.push(...o.lines);
-      else out.push(...(o ? items_kept(o.lines, p.lines, was[p.key], now[p.key]) : p.lines));
+      const n = old.parts.findIndex((x) => x.key === p.key);
+      if (n < 0) { out.push(...p.lines); continue; }
+      out.push(...top.by[n]);
+      if (p.key in was && canon(was[p.key]) === canon(now[p.key])) out.push(...old.parts[n].lines);
+      else out.push(...(items_kept(old.parts[n].lines, p.lines, was[p.key], now[p.key]) || part_over(old.parts[n].lines, p.key, was[p.key], now[p.key]) || p.lines));
     }
-    return out.join('\n') + '\n';
+    return out.concat(top.left, under).join('\n') + '\n';
+  }
+  // A part that changed and is no list of items on lines of their own (the label, a timer, a list on
+  // one line), written over its own lines: the comment at a line's end stays. Null where it cannot be.
+  function part_over(lines, key, was, now) {
+    const cut = lines.map((l) => l.slice(Math.min(2, l.length)));
+    if (lines.slice(1).some((l) => l.trim() && !l.startsWith('  '))) return null;
+    try {
+      const old = S.parse(cut.join('\n') + '\n'), want = { [key]: said_kept(old[key], was, now) };
+      const over = S.rewrite(cut.join('\n') + '\n', want, flow_lines);
+      return canon(S.parse(over)) === canon(want) ? over.replace(/\n$/, '').split('\n').map((l) => (l ? '  ' + l : l)) : null;
+    } catch (e) { return null; }
   }
   // A list part that changed: each of its items that did not change keeps its lines as the file had
-  // them (its key order, its comments, a spelling of the README's two), the others as written now.
-  // Where the file's items cannot be told apart by their lines, the part is written whole.
+  // them (its key order, its comments, a spelling of the README's two), the others as written now;
+  // the comments above an item go where it goes. Null where the file's items cannot be told apart by
+  // their lines.
   function items_kept(old_lines, made_lines, was, now) {
     const split = (lines) => {
       const head = [lines[0]], items = [];
@@ -1115,36 +1157,33 @@
       }
       return { head, items };
     };
-    if (!Array.isArray(was) || !Array.isArray(now)) return made_lines;
+    if (!Array.isArray(was) || !Array.isArray(now)) return null;
     const a = split(old_lines), b = split(made_lines);
-    if (a.items.length !== was.length || b.items.length !== now.length || old_lines[0] !== made_lines[0]) return made_lines;
-    const used = new Set(), out = a.head.slice(), same = now.map(() => -1);
-    now.forEach((item, j) => {
-      const c = canon(item), i = was.findIndex((x, n) => !used.has(n) && canon(x) === c);
-      if (i >= 0) { used.add(i); same[j] = i; }
-    });
+    if (a.items.length !== was.length || b.items.length !== now.length || !/^ {2}[a-z-]+:\s*(#|$)/.test(old_lines[0])) return null;
     // (an item changed where it stood: written over its own lines, so only its changed key's lines
     // change, as `rewrite` writes a page's element: a map the file wrote on one line stays on one)
+    const from = S.found(was, now, () => false), { ups, under } = above_each(a.items), top = S.headed(ups, () => 4, (n) => from.includes(n));
+    const out = a.head.slice();
     now.forEach((item, j) => {
-      if (same[j] >= 0) return void out.push(...a.items[same[j]]);
-      const over = j < was.length && !used.has(j) ? item_over(a.items[j], was[j], item) : null;
-      if (over) { used.add(j); out.push(...over); } else out.push(...b.items[j]);
+      const n = from[j];
+      if (n < 0) return void out.push(...b.items[j]);
+      out.push(...top.by[n], ...(canon(was[n]) === canon(item) ? a.items[n] : item_over(a.items[n], was[n], item) || b.items[j]));
     });
-    return out;
+    return out.concat(top.left, under);
   }
   // (an item's lines, `- ` at four spaces, written over for its value now; null where they cannot be,
   // or where what they say read back is not the value. A key the file says that the flow's model
   // does not hold, as a candle's `every: 1` at its default, is said again where it was)
   function item_over(lines, was, now) {
     if (!now || typeof now !== 'object' || Array.isArray(now) || !/^ {4}- \S/.test(lines[0] || '')) return null;
-    const pad = ' '.repeat(6), one = lines.length === 1 && /^ {4}- \{.*\}\s*$/.test(lines[0]);
+    const pad = ' '.repeat(6), one = lines.length === 1 && /^ {4}- \{.*\}\s*(#.*)?$/.test(lines[0]);
     if (!one && lines.slice(1).some((l) => l.trim() && !l.startsWith(pad))) return null;
     const text = one ? 'x: ' + lines[0].slice(6) + '\n' : [lines[0].slice(6)].concat(lines.slice(1).map((l) => l.slice(Math.min(6, l.length)))).join('\n') + '\n';
     let made, back, want;
     try { const old = S.parse(text); want = said_kept(one ? old.x : old, was, now); made = S.rewrite(text, one ? { x: want } : want); back = S.parse(made); } catch (e) { return null; }
     if (typeof made !== 'string' || !back || canon(one ? back.x : back) !== canon(want)) return null;
     // (an item the file wrote on one line, `- { … }`: on one line again)
-    if (one) return /^x: \{.*\}\n$/.test(made) ? ['    - ' + made.slice(3, -1)] : null;
+    if (one) return /^x: \{.*\}\s*(#.*)?\n$/.test(made) ? ['    - ' + made.slice(3, -1)] : null;
     const ls = made.replace(/\n$/, '').split('\n');
     return ['    - ' + ls[0]].concat(ls.slice(1).map((l) => (l ? pad + l : l)));
   }

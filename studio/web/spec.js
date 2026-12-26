@@ -305,6 +305,46 @@
     return out.join('\n') + '\n';
   }
 
+  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const noted = (l) => /^\s*#/.test(l);
+  // (the lines above each entry or item that stays, of `ups` those above each, `at` where one starts;
+  // what stood further above one taken out, a heading of the ones after it, goes to the next that
+  // stays, or to `left`, under the last)
+  function headed(ups, at, stays) {
+    const by = [];
+    let left = [];
+    ups.forEach((up, n) => {
+      if (stays(n)) { by[n] = left.length && !left[left.length - 1].trim() && up.length && !up[0].trim() ? left.concat(up.slice(1)) : left.concat(up); left = []; return; }
+      let j = up.length;
+      while (j && noted(up[j - 1]) && up[j - 1].search(/\S/) <= at(n)) j--;
+      if (up.slice(0, j).some(noted)) left = left.concat(up.slice(0, j));
+    });
+    return { by, left };
+  }
+  // (which of a list's items each one now was, -1 a new one: those alike at both ends of the list as
+  // they stand, then one of the same value, else of the same id, else the one that stood between the
+  // same neighbours, where most of it is as it was or no item was added or taken out, else one of
+  // which most is as it was, wherever it stood. `one` tells an item that stood on one line)
+  function found(o, v, one) {
+    const from = v.map(() => -1), used = new Set(), was = o.map((x) => JSON.stringify(x)), now = v.map((x) => JSON.stringify(x));
+    const take = (i, j) => { if (j >= 0 && j < o.length && !used.has(j)) { used.add(j); from[i] = j; } };
+    const map = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+    const most = Math.min(o.length, v.length);
+    let a = 0, b = 0;
+    while (a < most && was[a] === now[a]) { take(a, a); a++; }
+    while (b < most - a && was[o.length - 1 - b] === now[v.length - 1 - b]) { take(v.length - 1 - b, o.length - 1 - b); b++; }
+    const left = new Map();
+    was.forEach((t, n) => { if (!used.has(n)) left.set(t, (left.get(t) || []).concat(n)); });
+    v.forEach((x, i) => { if (from[i] < 0 && (left.get(now[i]) || []).length) take(i, left.get(now[i]).shift()); });
+    v.forEach((x, i) => { if (from[i] < 0 && map(x) && x.id !== undefined) take(i, o.findIndex((y, n) => !used.has(n) && map(y) && y.id === x.id)); });
+    const most_of = (x, y) => map(x) && map(y) && Object.keys(x).filter((k) => same(x[k], y[k])).length * 2 >= Object.keys(x).length;
+    const near = (x, y) => (map(x) && map(y) ? most_of(x, y) || (one(x) && x.id === undefined) || (o.length === v.length && same(Object.keys(x), Object.keys(y))) : plain(x) ? plain(y) : Array.isArray(x) && Array.isArray(y));
+    const by = (i, j) => { if (from[i] < 0 && j >= 0 && j < o.length && !used.has(j) && near(o[j], v[i])) take(i, j); };
+    v.forEach((x, i) => by(i, i ? from[i - 1] + (from[i - 1] < 0 ? -1 : 1) : 0));
+    for (let i = v.length - 1; i >= 0; i--) by(i, i < v.length - 1 ? from[i + 1] - 1 : o.length - 1);
+    v.forEach((x, i) => { if (from[i] < 0) take(i, o.findIndex((y, n) => !used.has(n) && most_of(y, x))); });
+    return from;
+  }
   // A file written again over the text it was read from: an entry or an item whose value is
   // unchanged keeps its own lines (its comments, its quotes, a map or a list on one line), a map
   // or a list that changed inside is written again entry by entry (a list's maps found again by
@@ -315,8 +355,6 @@
   // a line that changed stays there. The line ends are the file's own.
   // A file read and given back unchanged is the same text, byte for byte. A text that cannot be
   // read is not written over (it throws, as `parse`; null where the lines are written by `custom`).
-  const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
-  const noted = (l) => /^\s*#/.test(l);
   function rewrite(text, value, custom) {
     const keep = { spans: new Map(), flows: new Map(), lines: [] };
     let old;
@@ -333,22 +371,8 @@
     const own = (span) => raw.slice(line(span[0]), L[span[1] - 1].n);
     const holds = (v) => v !== null && typeof v === 'object' && keys_of(v).length > 0;
     const alike = (x, y) => holds(x) && holds(y) && Array.isArray(x) === Array.isArray(y);
-    // (the lines above each entry or item that stays; what stood further above one taken out, a
-    // heading of the ones after it, goes to the next that stays, or to `left`, under the last)
-    function tops(spans, stays) {
-      const by = [];
-      let left = [];
-      spans.forEach((span, n) => {
-        // (the first one's stand under what holds it, and are written with that)
-        const up = n ? above(span[0]) : [];
-        if (stays(n)) { by[n] = left.length && !left[left.length - 1].trim() && up.length && !up[0].trim() ? left.concat(up.slice(1)) : left.concat(up); left = []; return; }
-        const at = raw[line(span[0])].search(/\S/);
-        let j = up.length;
-        while (j && noted(up[j - 1]) && up[j - 1].search(/\S/) <= at) j--;
-        if (up.slice(0, j).some(noted)) left = left.concat(up.slice(0, j));
-      });
-      return { by, left };
-    }
+    // (the first one's stand under what holds it, and are written with that)
+    const tops = (spans, stays) => headed(spans.map((span, n) => (n ? above(span[0]) : [])), (n) => raw[line(spans[n][0])].search(/\S/), stays);
     // (a value that changed on line `i`: `head` what its line starts with, up to the value, `made` its
     // lines as the writer writes them, the value after `skip` characters. The comment at the end of
     // the line stays; a word with a quote left open, which would take it in, is quoted)
@@ -365,35 +389,11 @@
     function over(o, v) {
       const t = flows.get(o);
       if (!t || !alike(o, v)) return flat(v);
-      const from = t.items ? found(o, v) : null;
+      const from = t.items ? found(o, v, (x) => flows.has(x)) : null;
       const each = from ? v.map((x, i) => (from[i] < 0 ? flat(x) : same(o[from[i]], x) ? t.items[from[i]] : over(o[from[i]], x)))
         : keys_of(v).map((k) => (has(o, k) && same(o[k], v[k]) ? t.keys.get(k) : flat_key(k) + ': ' + (has(o, k) ? over(o[k], v[k]) : flat(v[k]))));
       const [open, shut] = from ? ['[', ']'] : ['{', '}'], in_by = t.tight ? '' : ' ';
       return open + in_by + each.join(', ') + in_by + shut;
-    }
-    // (which of a list's items each one now was, -1 a new one: those alike at both ends of the list as
-    // they stand, then one of the same value, else of the same id, else the one that stood between the
-    // same neighbours, where most of it is as it was or no item was added or taken out, else one of
-    // which most is as it was, wherever it stood)
-    function found(o, v) {
-      const from = v.map(() => -1), used = new Set(), was = o.map((x) => JSON.stringify(x)), now = v.map((x) => JSON.stringify(x));
-      const take = (i, j) => { if (j >= 0 && j < o.length && !used.has(j)) { used.add(j); from[i] = j; } };
-      const map = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-      const most = Math.min(o.length, v.length);
-      let a = 0, b = 0;
-      while (a < most && was[a] === now[a]) { take(a, a); a++; }
-      while (b < most - a && was[o.length - 1 - b] === now[v.length - 1 - b]) { take(v.length - 1 - b, o.length - 1 - b); b++; }
-      const left = new Map();
-      was.forEach((t, n) => { if (!used.has(n)) left.set(t, (left.get(t) || []).concat(n)); });
-      v.forEach((x, i) => { if (from[i] < 0 && (left.get(now[i]) || []).length) take(i, left.get(now[i]).shift()); });
-      v.forEach((x, i) => { if (from[i] < 0 && map(x) && x.id !== undefined) take(i, o.findIndex((y, n) => !used.has(n) && map(y) && y.id === x.id)); });
-      const most_of = (x, y) => map(x) && map(y) && Object.keys(x).filter((k) => same(x[k], y[k])).length * 2 >= Object.keys(x).length;
-      const near = (x, y) => (map(x) && map(y) ? most_of(x, y) || (flows.has(x) && x.id === undefined) || (o.length === v.length && same(Object.keys(x), Object.keys(y))) : plain(x) ? plain(y) : Array.isArray(x) && Array.isArray(y));
-      const by = (i, j) => { if (from[i] < 0 && j >= 0 && j < o.length && !used.has(j) && near(o[j], v[i])) take(i, j); };
-      v.forEach((x, i) => by(i, i ? from[i - 1] + (from[i - 1] < 0 ? -1 : 1) : 0));
-      for (let i = v.length - 1; i >= 0; i--) by(i, i < v.length - 1 ? from[i + 1] - 1 : o.length - 1);
-      v.forEach((x, i) => { if (from[i] < 0) take(i, o.findIndex((y, n) => !used.has(n) && most_of(y, x))); });
-      return from;
     }
     // (a map or a list that changed, under `lead`, the dash of the item it is, where it is one)
     function again(o, v, lead) {
@@ -419,7 +419,7 @@
       out.push(...up.left);
     }
     function again_list(o, v, at) {
-      const from = found(o, v), stay = new Set(from), up = tops(at.items, (n) => stay.has(n));
+      const from = found(o, v, (x) => flows.has(x)), stay = new Set(from), up = tops(at.items, (n) => stay.has(n));
       // (the blank lines between two items stay between the two that stand there now)
       const top = from[0] > 0 && stay.has(0) ? up.by[from[0]] : [];
       let blank = 0;
@@ -767,7 +767,7 @@
     return bad;
   }
 
-  const api = { parse, emit, rewrite, build, index, find, check, parts_of, part_drawing, types_of, on_of, act_of, app_of, host_of, shell_elements, page_elements, page_groups, group_of, SURFACES, KINDS, UNKITTED };
+  const api = { parse, emit, rewrite, headed, found, build, index, find, check, parts_of, part_drawing, types_of, on_of, act_of, app_of, host_of, shell_elements, page_elements, page_groups, group_of, SURFACES, KINDS, UNKITTED };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else window.LorySpec = api;
 })();

@@ -1,0 +1,208 @@
+"""The designer's walk of names: a thing given another id, or made another
+kind of thing, leaves nothing behind that names or says the old one.
+
+    python3 -I tests/designer_names_walk.py --scratch FOLDER [--crow CROW] [--shots FOLDER]
+
+1. A working copy of the kit sample's definition is made in a new folder
+   under FOLDER (one flow made to start after another, a journey of three
+   flows added, and a few comments in the files), with a second app of
+   another id beside it; a helper of its own is started on both and the
+   Design page opened in a headless Chrome.
+2. COMMENTS: one thing of a flow changed, taken out or moved changes its own
+   lines and no other's, and so does one value the tests enter; a comment
+   stands with what is under it.
+3. The helper and Chrome are stopped; the copy is kept, and its place said.
+
+Standard library only; the browser is driven through studio.py's Chrome and Tab.
+"""
+import argparse
+import difflib
+import json
+import os
+import re
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STUDIO = os.path.dirname(HERE)
+sys.path.insert(0, STUDIO)
+sys.path.insert(0, HERE)
+import studio  # noqa: E402
+from designer_walk import Failed, start_helper, stop_helper  # noqa: E402
+from designer_project_walk import Checks  # noqa: E402
+from designer_saving_walk import APP, DEFAULT_SAMPLE, OPENED, Saver, working_copy  # noqa: E402
+
+JOURNEY = '''# The things counted, then added up by day, then weighed.
+journey:
+  id: count-and-weigh
+  label: The things are counted and weighed
+  flows:
+    - count-things       # Counts: Count pressed
+    - tally-by-day       # Counts: the days
+    - weigh-things
+'''
+# (the second app: the first with another id, whose flows have the same ids)
+OTHER = 'other-sample'
+
+
+def made_ready(copy, other):
+    def change(file, *swaps):
+        text = studio.read(file)
+        for old, new in swaps:
+            if text.count(old) != 1:
+                raise Failed('the sample is not as this walk knows it: %s has %d times %r' % (file, text.count(old), old))
+            text = text.replace(old, new)
+        with open(file, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    at = os.path.join(copy, 'design')
+    os.makedirs(os.path.join(at, 'journeys'))
+    with open(os.path.join(at, 'journeys', 'count-and-weigh.yaml'), 'w', encoding='utf-8') as f:
+        f.write(JOURNEY)
+    change(os.path.join(at, 'flows', 'weigh-things.yaml'), ('  page: counts\n', '  page: counts\n  after: count-things\n'))
+    change(os.path.join(at, 'flows', 'price-things.yaml'),
+           ('  label: The things are priced at the shop typed\n', '  label: The things are priced at the shop typed   # said in the journey\n'),
+           ('  asks:\n    - id: prices\n', '  # what is asked: the prices first\n  asks:\n    # (the shop typed)\n    - id: prices\n'),
+           ('      runs: live\n    - id: priced\n', '      runs: live\n\n    # the two of them together\n    - id: priced\n'),
+           ('    - { id: prices, shape: rows, reach: flow }\n    - { id: priced, shape: rows, reach: flow }\n', '    - { id: prices, shape: rows, reach: flow }   # for priced alone\n    # shown\n    - { id: priced, shape: rows, reach: flow }\n'))
+    change(os.path.join(at, 'samples', 'inputs.yaml'), ("  things-recount-dialog-1: 2\n", "  # (what is left, asked in a dialog)\n  things-recount-dialog-1: 2   # of the row picked\n"))
+    change(os.path.join(other, 'design', 'app.yaml'), ('  id: kit-sample\n', '  id: %s\n' % OTHER))
+
+
+class Namer(Saver):
+    """A person who gives things other names, and what the design's files then say."""
+
+    def rename(self, page, was, now):
+        """An element's id typed in its details."""
+        self.element(page, was)
+        self.type('props.id', now)
+        self.settle()
+
+    first = ()
+
+    def told(self):
+        """What the page says is wrong that it did not say at first (that the shell of the two apps is not here)."""
+        return [x for x in self.js('[...document.querySelectorAll("#problems li")].map((e) => e.textContent)') if x not in self.first]
+
+    def saved(self, what):
+        """Save, and whether the reader then finds nothing wrong: (it does not, the words of the check)."""
+        self.save()
+        told = self.told()
+        return not told and not self.to_save(), '%s: the reader finds nothing wrong (%s%s)' % (what, self.status(), ''.join('; ' + x[:130] for x in told[:3]))
+
+    def text(self, file):
+        """A file as Save would write it now."""
+        return self.js('text_of(design.model.apps.find((a) => a.id === %s), %s)' % (json.dumps(APP), json.dumps(file)))
+
+    def saying(self, word):
+        """Each file of the design that says a word (as an id is said, not a longer one)."""
+        out, top = [], os.path.join(self.copy, 'design')
+        for folder, _, files in os.walk(top):
+            for f in files:
+                if '.removed' not in folder and f.endswith('.yaml') and re.search(r'(?<![\w-])%s(?![\w-])' % re.escape(word), re.sub(r'(?m)^\s*#.*$', '', studio.read(os.path.join(folder, f)))):
+                    out.append(os.path.relpath(os.path.join(folder, f), top))
+        return sorted(out)
+
+    def model(self, flow):
+        return self.js('LoryFlow.state.apps[%s].flows.find((f) => f.o.id === %s).o' % (json.dumps(APP), json.dumps(flow)))
+
+
+def differs(want, got):
+    d = [x for x in difflib.unified_diff(want.split('\n'), got.split('\n'), 'wanted', 'got', n=0, lineterm='') if not x.startswith('@@')][2:]
+    return ': ' + ' | '.join(x[:90] for x in d[:6]) if d else ''
+
+
+def comments(me, ck):
+    file, was = 'flows/price-things.yaml', me.on_disk('flows/price-things.yaml')
+    ck.that(me.text(file) == was, 'a flow not changed is written as it was%s' % differs(was, me.text(file)))
+
+    def after(what, code, *swaps):
+        """The flow's model changed by CODE (of `o`), and its file then: as it was, but for SWAPS."""
+        want = was
+        for old, new in swaps:
+            if want.count(old) != 1:
+                raise Failed('the walk: %r is %d times in %s' % (old, want.count(old), file))
+            want = want.replace(old, new)
+        got = me.js('''(() => { const A = LoryFlow.state.apps[%s], fl = A.flows.find((f) => f.file === %s), kept = JSON.stringify(fl.o);
+          ((o) => { %s })(fl.o);
+          try { return text_of(design.model.apps.find((a) => a.id === %s), fl.file); } finally { fl.o = JSON.parse(kept); } })()''' % (json.dumps(APP), json.dumps(file), code, json.dumps(APP)))
+        ck.that(got == want, '%s changes its own lines alone%s' % (what, differs(want, got)))
+
+    priced = was[was.index('    - id: priced\n'):was.index('  gives:\n')]
+    prices = was[was.index('    # (the shop typed)\n'):was.index('\n    # the two of them together\n')]
+    after('a flow\'s sentence', 'o.label = "Priced"', ('  label: The things are priced at the shop typed   # said', '  label: Priced   # said'))
+    after('a question\'s words', 'o.asks[0].label = "Ask"', ('label: Ask for the shop\'s prices', 'label: Ask'))
+    after('an output\'s reach', 'o.gives[0].reach = "page"', ('- { id: prices, shape: rows, reach: flow }', '- { id: prices, shape: rows, reach: page }'))
+    after('a question taken out', 'o.asks.splice(1, 1)', ('\n    # the two of them together\n' + priced, ''))
+    # (the words above the first stand under `asks:`, and stay there)
+    top = '    # (the shop typed)\n'
+    after('the questions in another order', 'o.asks.reverse()', (prices + '\n    # the two of them together\n' + priced, top + '\n    # the two of them together\n' + priced + prices[len(top):]))
+    after('a part taken out', 'o.asks = []', ('  # what is asked: the prices first\n  asks:\n' + prices + '\n    # the two of them together\n' + priced, ''))
+    entered = me.on_disk('samples/inputs.yaml')
+    got = me.js('''(() => { const A = LoryFlow.state.apps[%s], was = A.inputs["things-recount-dialog-1"]; A.inputs["things-recount-dialog-1"] = 3;
+      try { return text_of(design.model.apps.find((a) => a.id === %s), "samples/inputs.yaml"); } finally { A.inputs["things-recount-dialog-1"] = was; } })()''' % (json.dumps(APP), json.dumps(APP)))
+    ck.that(got == entered.replace('dialog-1: 2 ', 'dialog-1: 3 '), 'a value the tests enter changes its own line alone%s' % differs(entered.replace('dialog-1: 2 ', 'dialog-1: 3 '), got))
+    after('a new one', 'o.gives.push({ id: "more", shape: "rows", reach: "flow" })', ('    - { id: priced, shape: rows, reach: flow }\n', '    - { id: priced, shape: rows, reach: flow }\n    - { id: more, shape: rows, reach: flow }\n'))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--scratch', required=True, help='the folder the working copies are made in (a new folder in it)')
+    p.add_argument('--sample', default=DEFAULT_SAMPLE, help='the kit sample (lory/packages/kit/sample)')
+    p.add_argument('--tools', default=os.path.abspath(os.path.join(STUDIO, '..', 'packages', 'design')), help='the design package (lory/packages/design)')
+    p.add_argument('--crow', default=os.environ.get('CROW', ''), help='the crow the helper runs the design package with')
+    p.add_argument('--drawn', default='', help='the drawn page\'s web folder, for the helper')
+    p.add_argument('--shots', default='', help='a folder for a few pictures of the walk')
+    a = p.parse_args()
+    began = time.time()
+    copy, other = [working_copy(os.path.abspath(a.sample), os.path.abspath(a.scratch), 'designer-names-walk-') for _ in range(2)]
+    print('working copy: ' + copy)
+    helper, chrome, tab, me = None, None, None, None
+    ck = Checks()
+    code = 1
+    try:
+        made_ready(copy, other)
+        helper, port = start_helper(copy, a.crow, os.path.abspath(a.tools), a.drawn, [other])
+        print('helper: http://127.0.0.1:%d/studio/design.html (pid %d)' % (port, helper.pid))
+        chrome = studio.Chrome(size=(1600, 1000))
+        tab = chrome.tab()
+        tab.ask('Page.enable')
+        tab.ask('Runtime.enable')
+        tab.ask('Emulation.setDeviceMetricsOverride', {'width': 1600, 'height': 1000, 'deviceScaleFactor': 1, 'mobile': False})
+        if a.shots:
+            os.makedirs(a.shots, exist_ok=True)
+        me = Namer(tab, a.shots)
+        tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/studio/design.html' % port})
+        me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
+        me.begin(copy)
+        me.first = me.told()
+        for name, part in [('comments', comments)]:
+            try:
+                part(me, ck)
+            except (Failed, studio.Refused) as e:
+                ck.that(False, '%s: %s' % (name, e))
+                me.shot('names-' + name.replace(' ', '-'))
+                for line in tab.said():
+                    print('  the page logged: ' + line[:300])
+                me.js('window.gate && gate.release()')
+        code = 0 if not ck.bad else 1
+        print('%d checks failed; controls pressed: %d' % (ck.bad, me.presses))
+    except (Failed, studio.Refused) as e:
+        print('FAIL: ' + str(e))
+        if me:
+            try:
+                me.shot('names-failed')
+                for line in tab.said():
+                    print('  the page logged: ' + line[:300])
+            except Exception:
+                pass
+    finally:
+        if chrome:
+            chrome.close()
+        stop_helper(helper)
+        print('took %.1f s; the helper is stopped; the working copies are kept at %s and %s' % (time.time() - began, copy, other))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

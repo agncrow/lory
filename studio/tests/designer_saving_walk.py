@@ -78,8 +78,8 @@ GATE = '''(() => {
 OPENED = '!!(window.LoryFlow && window.design && window.design.model && document.querySelector(\'[data-k="flow.add-thing"]\'))'
 
 
-def working_copy(sample, scratch):
-    into = tempfile.mkdtemp(prefix='designer-saving-walk-', dir=scratch)
+def working_copy(sample, scratch, prefix='designer-saving-walk-'):
+    into = tempfile.mkdtemp(prefix=prefix, dir=scratch)
     copy = os.path.join(into, 'sample')
     os.makedirs(copy)
     for name in sorted(os.listdir(sample)):

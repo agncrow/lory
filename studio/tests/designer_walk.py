@@ -95,9 +95,12 @@ def free_port():
     return port
 
 
-def start_helper(copy, crow, tools, drawn):
+def start_helper(copy, crow, tools, drawn, beside=()):
+    """A helper of the walk's own on a copy's design, and on those of the copies BESIDE it."""
     port = free_port()
     args = [sys.executable, '-I', os.path.join(STUDIO, 'studio.py'), 'serve', '--port', str(port), '--spec', os.path.join(copy, 'design'), '--tools', tools]
+    for other in beside:
+        args += ['--spec', os.path.join(other, 'design')]
     if crow:
         args += ['--crow', crow]
     if drawn:
