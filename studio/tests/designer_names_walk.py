@@ -28,7 +28,9 @@ kind of thing, leaves nothing behind that names or says the old one.
 7. IN THE PAGE: a name that makes no id, or one in use, is said where it was
    asked for, and what is typed there outlives a drawing. A tab is not taken
    off with what is on it. What the browser checker finds of a page is kept
-   for that page.
+   for that page. A flow opened from the Data page is that app's. A key's
+   column taken out of a copied table leaves its import's key too. A new
+   table's id starts with a letter, and one renamed may have a dash in it.
 8. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
@@ -337,6 +339,39 @@ def checked_page(me, ck):
     me.js('gate.answering = null')
 
 
+def data_page(me, ck):
+    def named(k, words):
+        me.press(k)
+        me.key('a', 'KeyA', 65, mods=4, commands=['selectAll'])
+        me.t.ask('Input.insertText', {'text': words})
+        me.key('Enter', 'Enter', 13, text='\r')
+        me.settle()
+
+    me.press('#data')
+    me.choose('dp.app', me.js('design.model.apps[1].name || design.model.apps[1].id')) if me.js('design.model.apps[0].name !== design.model.apps[1].name') else me.pick('dp.app', OTHER)
+    me.press('dp.table.prices')
+    me.press('dp.link.read.price-things')
+    me.settle()
+    ck.that(me.js('LoryFlow.state.open') == OTHER + '::price-things', 'a flow opened from the Data page is of the app shown there (%s)' % me.js('LoryFlow.state.open'))
+    me.press('#data')
+    if me.js('LoryData.state.app') != APP:
+        me.pick('dp.app', APP)
+    me.press('dp.table.stock')
+    me.press('dp.col.0.remove')
+    got = me.js('(() => { const v = LoryData.state.edits[%s].value; return [v.tables.find((t) => t.id === "stock").key, v.imports.find((m) => m.into === "stock").key]; })()' % json.dumps(APP))
+    ck.that(got[0] == got[1], 'the key\'s column taken out of a copied table: its import writes by the same key (%s, %s)' % tuple(got))
+    me.press('dp.new-table')
+    me.settle()
+    named('dp.new-name', '2024-sales')
+    said = me.js('document.querySelector("#datapage .dp-list .fv-said.bad") ? document.querySelector("#datapage .dp-list .fv-said.bad").textContent : ""')
+    ck.that('starts with a letter' in said and me.js('document.querySelector("[data-k=\\"dp.new-name\\"]").value') == '2024-sales', 'a table whose id starts with a digit is not made, and why is said (%s)' % said)
+    named('dp.new-name', 'sales')
+    me.press('dp.rename')
+    named('dp.rename.name', 'heavy-sales')
+    ck.that(me.js('LoryData.state.edits[%s].value.tables.some((t) => t.id === "heavy-sales")' % json.dumps(APP)), 'a table is renamed heavy-sales, as heavy-things is called')
+    me.press('#data')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scratch', required=True, help='the folder the working copies are made in (a new folder in it)')
@@ -369,7 +404,7 @@ def main():
         me.begin(copy)
         me.first = me.told()
         for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('names asked for', asked_names),
-                           ('tabs', tabs), ('checked', checked_page)]:
+                           ('tabs', tabs), ('checked', checked_page), ('the Data page', data_page)]:
             try:
                 part(me, ck)
             except (Failed, studio.Refused) as e:

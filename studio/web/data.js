@@ -155,7 +155,7 @@
   function rename_table(a, id, now) {
     const to = String(now || '').trim();
     if (!to || to === id) { D.naming = ''; return draw(); }
-    if (!/^[a-z][a-z0-9_]*$/.test(to)) { D.refused = 'Not renamed: a table\'s name is lower-case letters, digits and _, a letter first.'; return draw(); }
+    if (!/^[a-z][a-z0-9_-]*$/.test(to)) { D.refused = 'Not renamed: a table\'s name is lower-case letters, digits, - and _, a letter first.'; return draw(); }
     if (tables_of(a).some((t) => t.id === to)) { D.refused = 'Not renamed: the app has a table ' + to + ' already.'; return draw(); }
     const who = readers_of(a, id);
     if (who.length) { D.refused = 'Not renamed: ' + id + ' is ' + who.join('; ') + '. A flow\'s custom code, a notebook or a query may name it too, by words no page here rewrites: rename it where each says it, then here.'; D.naming = ''; return draw(); }
@@ -342,6 +342,7 @@
     const made = () => {
       const id = i.value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
       if (!id) { D.asking = ''; return draw(); }
+      if (!/^[a-z]/.test(id)) { D.said = 'An id starts with a letter: ' + id + ' does not.'; return draw(); }
       const E = edit(a);
       if (D.asking === 'table') {
         if (tables_of(a).some((t) => t.id === id)) { D.said = 'The app has a table ' + id + ' already.'; return draw(); }
@@ -408,7 +409,8 @@
     const d = (DAYS.find((x) => x[0] === s.days) || [0, s.days])[1];
     return 'every ' + String(d).toLowerCase() + (s.at ? ' at ' + s.at : '');
   }
-  function to_flow(a, id) { D.open = false; draw(); const b = document.querySelector('[data-k="flow.' + id + '"]'); if (b) b.click(); }
+  // (that app's flow, by the words a fault of it starts with: another app open here may have one of the same id)
+  function to_flow(a, id) { D.open = false; draw(); LoryFlow.press_problem({ app: a.id, says: 'flow ' + id }); }
 
   // ---- the details: the table's columns, what fills it, its samples ----
 
@@ -481,7 +483,7 @@
       tr.lastChild.firstChild.setAttribute('aria-label', 'Column ' + (i + 1) + '\'s kind');
       tr.append(td(tick(key.includes(c.id), (on) => at((m) => { const k = (m.key || []).filter((x) => x !== c.id); if (on) k.push(c.id); m.key = cols.map((x) => x.id).filter((x) => k.includes(x)); const im = import_mine(a, t.id); if (im && im.key) im.key = m.key.slice(); }), 'dp.col.' + i + '.key', 'Column ' + (i + 1) + ' is in the key')));
       tr.append(td(tick(c.needed, (on) => at((m) => { if (on) m.columns[i].needed = true; else delete m.columns[i].needed; }), 'dp.col.' + i + '.needed', 'Column ' + (i + 1) + ' is needed')));
-      tr.append(td(btn('Remove', () => at((m) => { const gone = m.columns[i].id; m.columns.splice(i, 1); m.key = (m.key || []).filter((x) => x !== gone); }), 'dp-small', 'dp.col.' + i + '.remove')));
+      tr.append(td(btn('Remove', () => at((m) => { const gone = m.columns[i].id; m.columns.splice(i, 1); m.key = (m.key || []).filter((x) => x !== gone); const im = import_mine(a, t.id); if (im && im.key) im.key = m.key.slice(); }), 'dp-small', 'dp.col.' + i + '.remove')));
       body.append(tr);
     });
     grid.append(body);
