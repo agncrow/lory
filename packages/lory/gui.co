@@ -91,10 +91,11 @@ struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, 
 --- and what had the focus before the frame
 struct Passed [at, verts, downs, let_go, dropped, was]
 
---- a finger drawn along a window that scrolls: the window's id, the
---- finger's, where it was last, and whether it has gone far enough to
---- scroll (a tap trembles)
-struct Pan [id, finger, y, going]
+--- a finger set down where windows scroll: the window it moves (none till
+--- it has gone far enough to say which: a tap trembles), the finger's id,
+--- how far down it was last (where it was set down, till then), whether it
+--- moves the window, and how far across it was set down
+struct Pan [id, finger, y, going, x]
 
 --- a window that scrolls: its box on the canvas, how far it is scrolled
 --- and how far it scrolls (CSS pixels)
@@ -614,7 +615,10 @@ fn area[id, wide, tall]
 --- the program's, `fn painter[d]`, handed a `Drawn` as the tree is drawn
 --- and answering it drawn on. Its events are told by name: a `change`
 --- when the painter changed `num`, and any it told (`tell`). A control of
---- no id ('') only draws: it takes no focus and tells nothing.
+--- no id ('') only draws: it takes no focus and tells nothing. A finger
+--- drawn over it is its painter's; one that goes across alone (a carousel)
+--- leaves a finger drawn up or down to the window it stands in, by
+--- `opts['pans']` set to `y`.
 fn drawn[id, value, wide, tall, painter, lo = 0.0, hi = 1.0, words = '']
     Node['drawn', id, words, value, lo, hi, [], [['']], _none[], wide, tall, painter, map['' = ''], map['' = 0.0]]
 
@@ -2795,11 +2799,12 @@ fn _turned[p, id, x, y, w, h, most]
             at = max[0.0, min[most, at + e.dy * lory.px[p.c] / s]]
         if e.device eq 'touch'
             if e.on eq 'down' and most gt 0.0 and _inside[e.x, e.y, x, y, w, h]
-                held.pan = Pan[id, e.id, e.y, false]
-            if e.on eq 'move' and held.pan.id eq id and held.pan.finger eq e.id
-                if held.pan.going or abs[e.y - held.pan.y] gte 8.0 * s
+                held.pan = Pan['', e.id, e.y, false, e.x]
+            if e.on eq 'move' and held.pan.finger eq e.id
+                held.pan = _set_out[held.pan, held.passed, id, e, 8.0 * s]
+                if held.pan.id eq id
                     at = max[0.0, min[most, at + (held.pan.y - e.y) / s]]
-                    held.pan = Pan[id, e.id, e.y, true]
+                    held.pan = Pan[id, e.id, e.y, true, held.pan.x]
                     held.press = ''
     at = max[0.0, min[most, at]]
     --- (held only of a window that is not at its beginning)
@@ -2812,18 +2817,37 @@ fn _turned[p, id, x, y, w, h, most]
     p.areas = push[p.areas, Area[id, x, y, w, h, at, most]]
     p
 
---- whether a wheel is this window's to answer: where the last frame laid
---- windows one in another there, or one over another, it is the last's
---- that can still go its way (at its end, the one around it moves)
-fn _its_wheel[passed, id, e]
+--- which window a turn at (x, y) is for, down where `by` is over 0 and up
+--- where it is under: where the last frame laid windows one in another
+--- there, or one over another, the last that can still go that way (at its
+--- end, the one around it moves), '' where none can. One the last frame
+--- did not lay answers for itself
+fn _whose_turn[passed, id, x, y, by]
     known = false
     taker = ''
     for a in _areas_before[passed]
         if a.id eq id
             known = true
-        if _inside[e.x, e.y, a.x, a.y, a.w, a.h] and ((e.dy gt 0.0 and a.at lt a.most) or (e.dy lt 0.0 and a.at gt 0.0))
+        if _inside[x, y, a.x, a.y, a.w, a.h] and ((by gt 0.0 and a.at lt a.most) or (by lt 0.0 and a.at gt 0.0))
             taker = a.id
-    not known or taker eq '' or taker eq id
+    if not known
+        return id
+    taker
+
+--- whether a wheel is this window's to answer
+fn _its_wheel[passed, id, e]
+    taker = _whose_turn[passed, id, e.x, e.y, e.dy]
+    taker eq '' or taker eq id
+
+--- a finger's pan with the window it moves, once it has gone `least` up or
+--- down, and further so than across: a swipe across a carousel does not
+--- take the page along by its few pixels down
+fn _set_out[pan, passed, id, e, least]
+    by = pan.y - e.y
+    if pan.id ne '' or abs[by] lt least or abs[by] lte abs[e.x - pan.x]
+        return pan
+    pan.id = _whose_turn[passed, id, pan.x, pan.y, by]
+    pan
 
 --- the windows as they were laid when this frame began, for any pass of it
 fn _areas_before[passed]
@@ -3603,11 +3627,13 @@ fn _drawn[p, n, x, y, w, h]
         held = got.held
         pressed = got.pressed
         --- (a press on it gives it the focus, as a slider's does, and a
-        --- finger drawn over it is its painter's, not the window's around it)
+        --- finger drawn over it is its painter's, not the window's around
+        --- it, but where it says it goes across alone: `pans`)
         for e in lory.events[p.c]
             if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
                 held.focus = n.id
-                held.pan = _no_pan[]
+                if _opt[n, 'pans', ''] ne 'y'
+                    held.pan = _no_pan[]
         p.held = held
         p.order = push[p.order, n.id]
     holding = live and p.held.press eq n.id
@@ -3665,7 +3691,7 @@ fn _fresh[]
     Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, ''], '', '', _no_pan[], '']
 
 fn _no_pan[]
-    Pan['', '', 0.0, false]
+    Pan['', '', 0.0, false, 0.0]
 
 fn _no_areas[]
     slice[[Area['', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], 0, 0]
@@ -3846,6 +3872,10 @@ fn _kept_touched[p, k, x, y]
             if e.on eq 'key' or e.on eq 'text'
                 return true
     if k.busy or _held_in[p.held, k.boxes]
+        return true
+    --- (a finger set down on it: its moves say which window it draws along)
+    pan = p.held.pan
+    if pan.finger ne '' and _inside[pan.x, pan.y, x, y, k.w, k.h]
         return true
     for e in lory.events[p.c]
         if (e.on eq 'down' or e.on eq 'up' or e.on eq 'wheel') and _inside[e.x, e.y, x, y, k.w, k.h]
@@ -6122,6 +6152,42 @@ test a_kept_part_is_not_lit_under_a_dialog[]
     slice[under, 0, len[dull]] eq dull
     show[_still[], column[[part]]]
     unfocus[]
+
+--- a finger set down on a control its program draws is that control's, but
+--- one that goes across alone (`pans`) leaves it to the window round it
+--- where it is drawn up or down; and a swipe across moves no window
+test a_finger_drawn_up_a_carousel_scrolls_what_it_stands_in[]
+    for way in ['', 'y']
+        strip = drawn['strip`way`', 0.0, 300.0, 100.0, _listening]
+        strip.opts['pans'] = way
+        tree = scroll['page`way`', 200.0, [strip, area['rest`way`', 100.0, 600.0]]]
+        b = show[_still[], tree].boxes['strip`way`']
+        x = b[0] + 100.0
+        y = b[1] + 80.0
+        for to in [[x - 60.0, y - 12.0, 0.0], [x - 5.0, y - 30.0, 30.0]]
+            for e in [_finger['down', x, y], _finger['move', to[0], to[1]], _finger['up', to[0], to[1]]]
+                show[_frame_of[_in_one[[e]], '[]'], tree]
+            gone = show[_frame_of['[]', '[]'], tree].boxes['in:page`way`|rest`way`'][4]
+            if way eq 'y'
+                gone eq to[2]
+            else
+                gone eq 0.0
+    unfocus[]
+
+--- a finger drawn along a window that is at its end moves the one round
+--- it, as a wheel does, in a part that is kept too
+test a_finger_moves_the_innermost_window_that_can[]
+    inner = scroll['within', 60.0, [area['i', 100.0, 100.0]]]
+    tree = column[[scroll['round_it', 100.0, [kept_as[column[[inner]], 'inner', '1'], area['o', 100.0, 400.0]]]]]
+    at = show[_still[], tree].boxes['within']
+    x = at[0] + 5.0
+    y = at[1] + 50.0
+    for by in [45.0, 45.0]
+        for e in [_finger['down', x, y], _finger['move', x, y - by], _finger['up', x, y - by]]
+            show[_frame_of[_in_one[[e]], '[]'], tree]
+    shown = show[_frame_of['[]', '[]'], tree]
+    shown.boxes['in:within|i'][4] eq 40.0
+    shown.boxes['in:round_it|o'][4] eq 45.0
 
 --- two controls a program gave one id do not hold the focus between them
 test shift_tab_leaves_two_controls_of_one_id[]
