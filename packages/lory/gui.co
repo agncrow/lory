@@ -82,15 +82,29 @@ struct Look [page, panel, edge, ink, muted, accent, on_accent, field, hover, pre
 --- group of controls moved by arrows holds (`roved`), and where each
 --- field's caret is and where its selection starts (`carets`, `anchors`)
 --- (`passed`: what the frame's passes have done so far; `met`, `met_in`:
---- the field typed in and the pass that laid it; `dragger`: which pointer
---- has the slider dragged)
-struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, dragger]
+--- the field typed in and the pass that laid it; `pan`: a finger drawn along
+--- a window that scrolls; `dragger`: which pointer has the slider dragged)
+struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, pan, dragger]
 
 --- the passes of a frame (`show_at` called once or more): the frame's
 --- time, the vertices drawn as the last of them ended, the presses they
 --- were given, whether what was pressed was let go, and the slider dragged,
 --- and what had the focus before the frame
 struct Passed [at, verts, downs, let_go, dropped, was]
+
+--- a finger drawn along a window that scrolls: the window's id, the
+--- finger's, where it was last, and whether it has gone far enough to
+--- scroll (a tap trembles)
+struct Pan [id, finger, y, going]
+
+--- a window that scrolls: its box on the canvas, how far it is scrolled
+--- and how far it scrolls (CSS pixels)
+struct Area [id, x, y, w, h, at, most]
+
+--- the windows that scroll, each as it was last laid (one that stands in
+--- another, or over it, after it), and the same as this frame began. Kept
+--- apart from `Held`, which every control pressed reads whole
+struct Areas [laid, before]
 
 --- one drawing of the tree: the canvas, what is held, the events so far,
 --- the boxes of the controls with ids, the focusable ids in order; the
@@ -101,7 +115,7 @@ struct Passed [at, verts, downs, let_go, dropped, was]
 --- frame, and the control that opens each layer Lory holds; the ids given
 --- boxes, in the order they were laid, and how many controls with a tip
 --- were laid (what a part kept keeps: `kept_as`)
-struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least]
+struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas]
 
 --- a layer as it was drawn: its id and box, whether it is modal, the box
 --- it was anchored to, whether the reader may dismiss it, and whether it
@@ -1139,7 +1153,8 @@ fn _inside[x, y, bx, by, bw, bh]
 --- whether the frame pressed the box: a `down` in it, then an `up` in it
 --- while it was the one pressed (this frame or an earlier one) — of the
 --- pointer's first button: the others press nothing, as on any page (a
---- right press opens a menu)
+--- right press opens a menu), and not of a finger that has scrolled a
+--- window by then
 fn _pressed_in[p, id, x, y, w, h]
     pressed = false
     held = p.held
@@ -1155,7 +1170,7 @@ fn _pressed_in[p, id, x, y, w, h]
                     held.press = ''
         if e.on eq 'up' and e.button eq 0 and held.press eq id and not let_go
             let_go = true
-            if _inside[e.x, e.y, x, y, w, h]
+            if _inside[e.x, e.y, x, y, w, h] and not (held.pan.going and e.device eq 'touch')
                 pressed = true
     PressedIn[held, pressed]
 
@@ -1543,10 +1558,17 @@ fn _stacked[p, n, x, y, w, h]
             p.c = lory.round_outline[p.c, x, y, w, h, _corner[p, 12.0], 1.0 * s, look.edge]
     kept = lory.clipped[p.c]
     first_id = len[p.ids]
+    given = lory.events[p.c]
+    covered = p.covered
     if t eq 'scroll'
         p = _scrolled[p, n, x, y, w, h]
         iy = y - _scroll_of[p, n.id] * s
+        --- (what has scrolled out of the window is laid, not shown: no
+        --- pointer reaches it, and what stands there on the page has the
+        --- press)
         p.c = lory.clip[p.c, x, y, w, h]
+        p.c = _given[p.c, _within[given, x, y, w, h]]
+        p.covered = concat[covered, _around[x, y, w, h]]
     align = _opt[n, 'align', '']
     --- (a control is taken out of its column only where it is changed:
     --- one taken out is copied, and all it holds with it)
@@ -1573,6 +1595,8 @@ fn _stacked[p, n, x, y, w, h]
                 iy = iy + km.h * s + gap
     if t eq 'scroll'
         p.c = lory.unclip[p.c, kept]
+        p.c = _given[p.c, given]
+        p.covered = covered
         inner = (iy - gap - (y - _scroll_of[p, n.id] * s)) / s
         p = _windowed[p, n, first_id, x, y, w, h, inner]
     p
@@ -1947,25 +1971,44 @@ fn _lay[p, i]
     if wide eq 0.0 and (place eq 'left' or place eq 'right')
         wide = 320.0
     room = page_w - 2.0 * margin
+    --- (no wider than the page, to its edge where it stands at one)
+    edge = place eq 'left' or place eq 'right'
+    if edge
+        room = page_w
     if wide gt 0.0
+        wide = max[1.0, min[wide, room]]
         room = wide
-    lw = 0.0
-    lh = 0.0
-    if choices
-        lw = n.wide
-        lh = n.tall
-    else
-        m = _measure[p, body, room]
-        lw = m.w
-        if wide gt 0.0
-            lw = wide
-        lh = m.h
     --- (the box it stands against: the control `at` names, or its place
     --- in the tree)
     at = _opt[n, 'at', '']
     a = [spot[0] / s, spot[1] / s, spot[2] / s, 0.0]
     if at ne '' and at in p.boxes
         a = p.boxes[at]
+    lw = 0.0
+    lh = 0.0
+    if choices
+        lw = n.wide
+        --- (as tall as the page has room for over or under their select,
+        --- three of them at the least: the rest are scrolled to)
+        gap = _num[n, 'gap', 6.0]
+        over_it = a[1] - gap - margin
+        under_it = page_h - margin - a[1] - a[3] - gap
+        lh = min[n.tall, max[max[over_it, under_it], 3.0 * _choice_h[] + 8.0]]
+    else
+        m = _measure[p, body, room]
+        lw = m.w
+        if wide gt 0.0
+            lw = wide
+        lh = m.h
+        --- (one stood at a place of a page too short for it is as tall as
+        --- the page, its controls scrolled in it)
+        most_h = page_h - 2.0 * margin
+        if edge or place eq 'top' or place eq 'bottom'
+            most_h = page_h
+        inside = most_h - 2.0 * body.nums['pad']
+        if place ne '' and not tipped and lh gt most_h and inside gt 0.0
+            body.kids = [_spaced[scroll['`n.id`/scroll', inside, n.kids], 4.0, '', '', 0.0]]
+            lh = most_h
     lx = 0.0
     ly = 0.0
     if place eq ''
@@ -2004,7 +2047,7 @@ fn _lay[p, i]
     if _on[n, 'scrim']
         p.c = lory.rect[p.c, 0.0, 0.0, lory.width[p.c], lory.height[p.c], lory.fade[look.scrim, look.scrim.a * alpha]]
     if choices
-        p = _choices[p, n.kids[0], lx * s, ly * s, lw * s]
+        p = _choices[p, n.kids[0], lx * s, ly * s, lw * s, lh * s]
     else
         if tipped
             p.c = lory.round_rect[p.c, lx * s, ly * s, lw * s, lh * s, _corner[p, 6.0], lory.fade[look.ink, alpha]]
@@ -2603,11 +2646,92 @@ fn _progress[p, n, x, y, w, h]
     p
 
 fn _scroll_of[p, id]
-    if id in p.held.scrolls
-        return p.held.scrolls[id]
-    0.0
+    _held_at[p.held, id]
 
---- the wheel over a scrolled column moves it, as far as its controls go
+--- the frame's input as what stands in a window that scrolls receives it:
+--- a press, a double one and a wheel only where the window is (a release
+--- and a move wherever they are: what was pressed in it may be dragged out)
+fn _within[given, x, y, w, h]
+    kept = slice[given, 0, 0]
+    for e in given
+        if not (e.on eq 'down' or e.on eq 'double' or e.on eq 'wheel') or _inside[e.x, e.y, x, y, w, h]
+            kept = push[kept, e]
+    kept
+
+--- the boxes over, under and at each side of a window: the page but for it
+fn _around[x, y, w, h]
+    far = 1000000.0
+    [[0.0 - far, 0.0 - far, 2.0 * far, far + y], [0.0 - far, y + h, 2.0 * far, far], [0.0 - far, y, far + x, h], [x + w, y, far, h]]
+
+--- a window that scrolls (a scrolled column's, a table's, a long list of
+--- choices') moved by what the frame did over it, as far as it goes: a
+--- wheel turned there, or a finger drawn along it, which lets go of what
+--- it had pressed. Its place is kept among `scrolls`
+fn _turned[p, id, x, y, w, h, most]
+    s = p.s
+    at = _scroll_of[p, id]
+    held = p.held
+    for e in lory.events[p.c]
+        if e.on eq 'wheel' and _inside[e.x, e.y, x, y, w, h] and _its_wheel[held.passed, id, e]
+            --- (its turn is in CSS pixels, whatever the screen's density:
+            --- divided by it too, a page on a dense screen turned half as
+            --- far as the browser turns its own)
+            at = max[0.0, min[most, at + e.dy * lory.px[p.c] / s]]
+        if e.device eq 'touch'
+            if e.on eq 'down' and most gt 0.0 and _inside[e.x, e.y, x, y, w, h]
+                held.pan = Pan[id, e.id, e.y, false]
+            if e.on eq 'move' and held.pan.id eq id and held.pan.finger eq e.id
+                if held.pan.going or abs[e.y - held.pan.y] gte 8.0 * s
+                    at = max[0.0, min[most, at + (held.pan.y - e.y) / s]]
+                    held.pan = Pan[id, e.id, e.y, true]
+                    held.press = ''
+    at = max[0.0, min[most, at]]
+    held.scrolls[id] = at
+    p.held = held
+    p.areas = push[p.areas, Area[id, x, y, w, h, at, most]]
+    p
+
+--- whether a wheel is this window's to answer: where the last frame laid
+--- windows one in another there, or one over another, it is the last's
+--- that can still go its way (at its end, the one around it moves)
+fn _its_wheel[passed, id, e]
+    known = false
+    taker = ''
+    for a in _areas_before[passed]
+        if a.id eq id
+            known = true
+        if _inside[e.x, e.y, a.x, a.y, a.w, a.h] and ((e.dy gt 0.0 and a.at lt a.most) or (e.dy lt 0.0 and a.at gt 0.0))
+            taker = a.id
+    not known or taker eq '' or taker eq id
+
+--- the windows as they were laid when this frame began, for any pass of it
+fn _areas_before[passed]
+    got = recall['lory.gui/areas', Areas[_no_areas[], _no_areas[]]]
+    if passed.verts eq 0
+        return got.laid
+    got.before
+
+--- a pass's windows held for the next frame, each in the place of what was
+--- held of it (the rest stay: a program may lay a panel again only when it
+--- changes)
+fn _areas_held[passed, areas]
+    got = recall['lory.gui/areas', Areas[_no_areas[], _no_areas[]]]
+    if len[areas] + len[got.laid] gt 0
+        laid = _no_areas[]
+        ids = slice[[''], 0, 0]
+        for a in areas
+            ids = push[ids, a.id]
+        for a in got.laid
+            if not (a.id in ids)
+                laid = push[laid, a]
+        before = got.before
+        if passed.verts eq 0
+            before = got.laid
+        remember['lory.gui/areas', Areas[concat[laid, areas], before]]
+    ''
+
+--- the wheel over a scrolled column, or a finger drawn along it, moves it,
+--- as far as its controls go
 fn _scrolled[p, n, x, y, w, h]
     s = p.s
     inner = 0.0
@@ -2619,14 +2743,8 @@ fn _scrolled[p, n, x, y, w, h]
             inner = inner + _measure[p, k, w / s].h
             first = false
     most = max[0.0, inner - n.tall]
+    p = _turned[p, n.id, x, y, w, h, most]
     at = _scroll_of[p, n.id]
-    for e in lory.events[p.c]
-        if e.on eq 'wheel' and _inside[e.x, e.y, x, y, w, h]
-            at = at + e.dy / s
-    at = max[0.0, min[most, at]]
-    held = p.held
-    held.scrolls[n.id] = at
-    p.held = held
     if most gt 0.0
         --- (the bar: where the view is, of all there is)
         bar = h * n.tall / inner
@@ -3018,6 +3136,8 @@ fn _slider[p, n, x, y, w, h]
             held.drag = n.id
             held.dragger = e.id
             held.focus = n.id
+            --- (a finger on it moves it, not the window it stands in)
+            held.pan = _no_pan[]
         --- (by the pointer that took it: another finger set down on the
         --- page moves nothing of it)
         if held.drag eq n.id and held.dragger eq e.id and (taken or e.on eq 'move')
@@ -3163,7 +3283,7 @@ fn _select[p, n, x, y, w, h]
         --- (its choices: a layer of its own, the select inside it)
         list = _node['choices', 'choices:`n.id`', '', [n]]
         list.wide = w / s
-        list.tall = 32.0 * len[n.items] + 8.0
+        list.tall = _choice_h[] * len[n.items] + 8.0
         list.opts['at'] = n.id
         list.opts['side'] = 'bottom'
         list.opts['align'] = 'start'
@@ -3194,34 +3314,69 @@ fn _arrowed[events, from, k]
             at = max[0, at - 1]
     at
 
---- an open select's choices, drawn over the rest where its layer stands:
---- one released on is chosen; a press anywhere else (but the one that
---- opened it) or Escape closes them
-fn _choices[p, n, x, y, w]
+--- an open select's choice: how tall, in CSS pixels
+fn _choice_h[]
+    32.0
+
+--- an open select's choices, drawn over the rest where its layer stands,
+--- `h` tall: more than the page has room for scroll in it (a wheel, a
+--- finger, the arrows), the chosen one in sight as they open. One released
+--- on is chosen; a press anywhere else (but the one that opened it) or
+--- Escape closes them
+fn _choices[p, n, x, y, w, h]
     s = p.s
     look = p.look
-    rh = 32.0 * s
-    h = rh * len[n.items] + 8.0 * s
+    rh = _choice_h[] * s
+    k = len[n.items]
+    id = 'choices:`n.id`'
+    room = h - 8.0 * s
+    most = max[0.0, (rh * k - room) / s]
     p.c = _shadow[p.c, x, y, w, h, 8.0 * s, look.shadow, s]
     p.c = lory.round_rect[p.c, x, y, w, h, _corner[p, 8.0], look.panel]
     p.c = lory.round_outline[p.c, x, y, w, h, _corner[p, 8.0], 1.0 * s, look.edge]
     held = p.held
+    --- (as they open the chosen one stands in their middle; an arrow keeps
+    --- the one it chooses within them)
+    chosen = _chosen_of[n]
+    if held.opened
+        held.scrolls[id] = max[0.0, min[most, (chosen + 0.5) * _choice_h[] - room / s / 2.0]]
+    else
+        to = _arrowed[lory.events[p.c], chosen, k]
+        if to ne chosen
+            top = to * _choice_h[]
+            held.scrolls[id] = max[top + _choice_h[] - room / s, min[top, _held_at[held, id]]]
+    p.held = held
+    p = _turned[p, id, x, y, w, h, most]
+    at = _scroll_of[p, id] * s
+    held = p.held
     chose = false
+    kept = lory.clipped[p.c]
+    p.c = lory.clip[p.c, x, y + 4.0 * s, w, room]
     i = 0
-    while i lt len[n.items]
+    while i lt k
         o = n.items[i]
-        oy = y + 4.0 * s + rh * i
-        if _pointer_in[p, x, oy, w, rh]
-            p.c = lory.rect[p.c, x + 4.0 * s, oy, w - 8.0 * s, rh, look.hover]
-        for e in lory.events[p.c]
-            if e.on eq 'up' and _inside[e.x, e.y, x, oy, w, rh] and not held.opened
-                p = _event[p, n.id, 'choose', o, i + 0.0]
-                chose = true
-        color = look.ink
-        if o eq n.words
-            color = _readable[look.accent, look.panel]
-        p.c = lory.text[p.c, x + 12.0 * s, oy + (rh - lory.line_height[p.c, 15.0 * s]) / 2.0, o, 15.0 * s, color]
+        oy = y + 4.0 * s + rh * i - at
+        --- (the part of it the list shows)
+        top = max[oy, y + 4.0 * s]
+        tall = min[oy + rh, y + 4.0 * s + room] - top
+        if tall gt 0.0
+            if _pointer_in[p, x, top, w, tall]
+                p.c = lory.rect[p.c, x + 4.0 * s, oy, w - 8.0 * s, rh, look.hover]
+            for e in lory.events[p.c]
+                scrolling = held.pan.going and e.device eq 'touch'
+                if e.on eq 'up' and e.button eq 0 and _inside[e.x, e.y, x, top, w, tall] and not held.opened and not scrolling
+                    p = _event[p, n.id, 'choose', o, i + 0.0]
+                    chose = true
+            color = look.ink
+            if o eq n.words
+                color = _readable[look.accent, look.panel]
+            p.c = lory.text[p.c, x + 12.0 * s, oy + (rh - lory.line_height[p.c, 15.0 * s]) / 2.0, o, 15.0 * s, color]
         i = i + 1
+    p.c = lory.unclip[p.c, kept]
+    if most gt 0.0
+        bar = room * room / (rh * k)
+        by = y + 4.0 * s + (room - bar) * at / s / most
+        p.c = lory.round_rect[p.c, x + w - 6.0 * s, by, 4.0 * s, bar, 2.0 * s, lory.fade[look.muted, 0.5]]
     for e in lory.events[p.c]
         if e.on eq 'down' and not _inside[e.x, e.y, x, y, w, h]
             if not held.opened
@@ -3233,6 +3388,11 @@ fn _choices[p, n, x, y, w]
     held.opened = false
     p.held = held
     p
+
+fn _held_at[held, id]
+    if id in held.scrolls
+        return held.scrolls[id]
+    0.0
 
 fn _table[p, n, x, y, w, h]
     s = p.s
@@ -3251,14 +3411,8 @@ fn _table[p, n, x, y, w, h]
     body_h = h - rh
     inner = rh * len[n.rows]
     most = max[0.0, inner - body_h]
+    p = _turned[p, n.id, x, y, w, h, most / s]
     at = _scroll_of[p, n.id] * s
-    for e in lory.events[p.c]
-        if e.on eq 'wheel' and _inside[e.x, e.y, x, y, w, h]
-            at = at + e.dy
-    at = max[0.0, min[most, at]]
-    held = p.held
-    held.scrolls[n.id] = at / s
-    p.held = held
     --- (a row is chosen where a press made on the rows is let go: one made
     --- elsewhere, a slider's drag that ends over the table, chooses none)
     body = _pressed_in[p, n.id, x, y + rh, w, body_h]
@@ -3326,10 +3480,12 @@ fn _drawn[p, n, x, y, w, h]
         got = _pressed_in[p, n.id, x, y, w, h]
         held = got.held
         pressed = got.pressed
-        --- (a press on it gives it the focus, as a slider's does)
+        --- (a press on it gives it the focus, as a slider's does, and a
+        --- finger drawn over it is its painter's, not the window's around it)
         for e in lory.events[p.c]
             if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
                 held.focus = n.id
+                held.pan = _no_pan[]
         p.held = held
         p.order = push[p.order, n.id]
     holding = live and p.held.press eq n.id
@@ -3380,7 +3536,13 @@ fn _painted[c, n, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, t
     d.c
 
 fn _fresh[]
-    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, ''], '', '', '']
+    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, ''], '', '', _no_pan[], '']
+
+fn _no_pan[]
+    Pan['', '', 0.0, false]
+
+fn _no_areas[]
+    slice[[Area['', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], 0, 0]
 
 fn _no_laid[]
     nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false]]
@@ -3409,6 +3571,37 @@ fn _tabbed[p]
             else
                 at = (at + 1) % k
             held.focus = order[at]
+    p.held = held
+    p
+
+--- the control the frame's keys moved the focus to brought into sight:
+--- each scrolled column it stands in scrolled as far as shows it, from the
+--- next frame (a reader without a pointer sees where they are)
+fn _in_sight[p, was]
+    held = p.held
+    keyed = false
+    for e in lory.events[p.c]
+        if e.on eq 'key'
+            keyed = true
+    f = held.focus
+    if not keyed or f eq '' or f eq was or not (f in p.boxes)
+        return p
+    b = p.boxes[f]
+    mark = '|`f`'
+    moved = 0.0
+    for id in p.ids
+        if starts[id, 'in:'] and ends[id, mark]
+            area = slice[id, 3, len[id] - len[mark]]
+            w = p.boxes[id]
+            top = b[1] - moved
+            by = 0.0
+            if top + b[3] gt w[1] + w[3]
+                by = top + b[3] - w[1] - w[3]
+            if top - by lt w[1]
+                by = top - w[1]
+            to = max[0.0, min[w[5], w[4] + by]]
+            held.scrolls[area] = to
+            moved = moved + to - w[4]
     p.held = held
     p
 
@@ -3807,6 +4000,7 @@ fn _passed[held, c, s]
     if f.verts eq 0 or drawn lt f.verts or lory.time[c] ne f.at
         if f.let_go
             held.press = ''
+            held.pan = _no_pan[]
         if f.dropped
             held.drag = ''
         f = Passed[lory.time[c], 0, 0, false, false, held.focus]
@@ -3846,7 +4040,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     present = _present[tree, held]
     if held.open ne ''
         present = push[present, 'choices:`held.open`']
-    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least]
+    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least, _no_areas[]]
     under = _above[p, '']
     given = lory.events[c]
     p.c = _given[p.c, _under[given, under]]
@@ -3856,8 +4050,10 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     p.covered = slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]
     p = _lay_all[p]
     p = _dismissals[p]
+    had_focus = p.held.focus
     p = _tabbed[p]
     p = _refocused[p]
+    p = _in_sight[p, had_focus]
     --- (the field typed in is gone from where this pass laid it: what was
     --- typed goes with it, and the keyboard that was up for it)
     held = p.held
@@ -3873,6 +4069,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
         p = _drawn_keys[p]
     held = p.held
     f = held.passed
+    kept = _areas_held[f, p.areas]
     f.verts = _verts_n[p.c]
     for e in lory.events[c]
         if e.on eq 'up' and e.button eq 0
@@ -4991,6 +5188,115 @@ test two_arrows_in_one_frame_are_two_steps[]
     _all_told[show[_frame_of[_in_one[[right, right]], '[]'], tree]] eq 't:choose:three'
     unfocus[]
 
+--- a scrolled column 100 high of ten buttons, and a button under it
+fn _scrolling_tree[]
+    rows = slice[_none[], 0, 0]
+    for i in range[10]
+        rows = push[rows, button['b`i`', 'B`i`']]
+    column[[scroll['area', 100.0, rows], button['under', 'Under']]]
+
+--- what has scrolled out of its window is not there to press: the button
+--- laid behind the one under the window had been pressed with it
+test what_is_scrolled_out_of_its_window_is_not_pressed[]
+    tree = _scrolling_tree[]
+    shown = show[_still[], tree]
+    b = shown.boxes['under']
+    hidden = shown.boxes['b2']
+    y = b[1] + 4.0
+    y gte hidden[1]
+    y lt hidden[1] + hidden[3]
+    _all_told[show[_frame_of[_press_at[b[0] + 5.0, y], '[]'], tree]] eq 'under:press:Under'
+
+--- a window that scrolls in another moves alone while it can, and then
+--- the one around it
+test a_wheel_moves_the_innermost_window_that_can[]
+    inner = scroll['inner', 60.0, [area['i', 100.0, 100.0]]]
+    tree = column[[scroll['outer', 100.0, [inner, area['o', 100.0, 400.0]]]]]
+    at = show[_still[], tree].boxes['inner']
+    turned = _in_one[[_wheel_at[at[0] + 5.0, at[1] + 5.0, 40]]]
+    show[_frame_of[turned, '[]'], tree]
+    shown = show[_frame_of['[]', '[]'], tree]
+    shown.boxes['in:inner|i'][4] eq 40.0
+    shown.boxes['in:outer|o'][4] eq 0.0
+    show[_frame_of[turned, '[]'], tree]
+    shown = show[_frame_of['[]', '[]'], tree]
+    shown.boxes['in:inner|i'][4] eq 40.0
+    shown.boxes['in:outer|o'][4] eq 40.0
+
+--- a panel shown over a page, each by its own pass: a wheel over it
+--- turns what scrolls in the panel, not the page's list under it as well
+test a_wheel_over_a_panel_turns_the_panel_alone[]
+    page = scroll['page_list', 300.0, [area['p', 100.0, 900.0]]]
+    panel = scroll['panel_list', 100.0, [area['q', 100.0, 400.0]]]
+    at = 0.0
+    under = 0.0
+    for given in ['[]', _in_one[[_wheel_at[80.0, 80.0, 40]]], '[]']
+        first = show_at[_frame_of[given, '[]'], page, 20.0, 20.0, 300.0, dark[], board = false]
+        second = show_at[first.canvas, panel, 40.0, 40.0, 200.0, dark[], board = false]
+        at = second.boxes['in:panel_list|q'][4]
+        under = first.boxes['in:page_list|p'][4]
+    at eq 40.0
+    under eq 0.0
+
+--- a wheel turns a window as far on a dense screen as on any other
+test a_wheel_turns_a_window_as_far_on_any_screen[]
+    tree = scroll['dense', 100.0, [area['in_it', 100.0, 400.0]]]
+    frame = '{"t": 0, "width": 1800, "height": 1400, "ratio": 2, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1800, "height": 1400, "projection": [], "camera": []}], "input": [`_wheel_at[100.0, 100.0, 60]`], "pointers": [], "controllers": [], "said": []}'
+    show[lory.begin[json[frame]], tree]
+    show[_still[], tree].boxes['in:dense|in_it'][4] eq 60.0
+
+--- a finger drawn along a window scrolls it, and lets go of what it
+--- pressed on the way; a tap that trembles is a press still
+test a_finger_drawn_along_a_window_scrolls_it[]
+    tree = _scrolling_tree[]
+    b = show[_still[], tree].boxes['b1']
+    x = b[0] + 5.0
+    y = b[1] + 20.0
+    show[_frame_of[_in_one[[_finger['down', x, y]]], '[]'], tree]
+    show[_frame_of[_in_one[[_finger['move', x, y - 30.0]]], '[]'], tree]
+    show[_frame_of[_in_one[[_finger['move', x, y - 50.0]]], '[]'], tree]
+    _all_told[show[_frame_of[_in_one[[_finger['up', x, y - 50.0]]], '[]'], tree]] eq ''
+    shown = show[_frame_of['[]', '[]'], tree]
+    shown.boxes['in:area|b1'][4] eq 50.0
+    now_at = shown.boxes['b2']
+    trembled = [_finger['down', now_at[0] + 5.0, now_at[1] + 10.0], _finger['move', now_at[0] + 6.0, now_at[1] + 13.0], _finger['up', now_at[0] + 6.0, now_at[1] + 13.0]]
+    _all_told[show[_frame_of[_in_one[trembled], '[]'], tree]] eq 'b2:press:B2'
+    show[_frame_of['[]', '[]'], tree].boxes['in:area|b1'][4] eq 50.0
+    --- (a table held short, and a slider in the window, which is moved
+    --- itself)
+    rows = slice[[['']], 0, 0]
+    for i in range[20]
+        rows = push[rows, ['row `i`']]
+    held_short = table['t', ['Row'], rows, 150.0]
+    t = show[_still[], held_short].boxes['t']
+    drawn_up = [_finger['down', t[0] + 20.0, t[1] + 100.0], _finger['move', t[0] + 20.0, t[1] + 40.0], _finger['up', t[0] + 20.0, t[1] + 40.0]]
+    _all_told[show[_frame_of[_in_one[drawn_up], '[]'], held_short]] eq ''
+    tapped = [_finger['down', t[0] + 20.0, t[1] + 35.0], _finger['up', t[0] + 20.0, t[1] + 35.0]]
+    _all_told[show[_frame_of[_in_one[tapped], '[]'], held_short]] eq 't:choose:row 2'
+    sliding = scroll['w', 60.0, [slider['v', 0.0, 0.0, 1.0], area['more', 100.0, 200.0]]]
+    v = show[_still[], sliding].boxes['v']
+    show[_frame_of[_in_one[[_finger['down', v[0] + 100.0, v[1] + 14.0]]], '[]'], sliding]
+    show[_frame_of[_in_one[[_finger['move', v[0] + 110.0, v[1] - 40.0]]], '[]'], sliding]
+    show[_still[], sliding].boxes['in:w|v'][4] eq 0.0
+
+--- Tab to a control scrolled out of its window brings it in, down and up
+test the_focus_moved_by_tab_is_brought_into_sight[]
+    tree = _scrolling_tree[]
+    show[_still[], tree]
+    for i in range[6]
+        show[_frame_of[_key_typed['Tab', false], '[]'], tree]
+    focused_id[] eq 'b5'
+    shown = show[_frame_of['[]', '[]'], tree]
+    seen = shown.boxes['in:area|b5']
+    b = shown.boxes['b5']
+    b[1] gte seen[1]
+    b[1] + b[3] lte seen[1] + seen[3]
+    for i in range[5]
+        show[_frame_of[_key_typed['Tab', true], '[]'], tree]
+    focused_id[] eq 'b0'
+    show[_frame_of['[]', '[]'], tree].boxes['in:area|b0'][4] eq 0.0
+    unfocus[]
+
 --- a table's row is chosen by a press made on the table: what was pressed
 --- elsewhere and let go over it chose the row under it
 test a_row_is_chosen_only_by_a_press_on_the_table[]
@@ -5092,6 +5398,38 @@ test a_slider_past_its_ends_and_one_from_high_to_low[]
     show[_frame_of[_key_typed['End', false], '[]'], down].events[0].num eq 0.0
     unfocus[]
 
+--- a layer stood at a place of the page is no wider and no taller than
+--- the page: its controls are scrolled in it where they do not fit
+test a_layer_fits_the_page_it_stands_on[]
+    asks = column[[modal['m', [label['Sure?'], button['yes', 'Yes']]], toast['n', [label['Saved']]]]]
+    small = show[_sized_frame[320, 480, '[]', '[]'], asks]
+    for id in ['m', 'n']
+        b = small.boxes[id]
+        b[0] gte 0.0
+        b[0] + b[2] lte 320.0
+    rows = slice[_none[], 0, 0]
+    for i in range[20]
+        rows = push[rows, button['row`i`', 'Row `i`']]
+    long = modal['long', rows]
+    show[_sized_frame[320, 480, '[]', '[]'], button['x', 'X']]
+    shown = show[_sized_frame[320, 480, '[]', '[]'], long]
+    b = shown.boxes['long']
+    b[1] gte 0.0
+    b[1] + b[3] lte 480.0
+    shown.boxes['row19'][1] gt 480.0
+    turned = _in_one[[_wheel_at[160.0, 240.0, 2000]]]
+    show[_sized_frame[320, 480, turned, '[]'], long]
+    last = show[_sized_frame[320, 480, '[]', '[]'], long].boxes['row19']
+    last[1] + last[3] lte b[1] + b[3]
+    _all_told[show[_sized_frame[320, 480, _press_at[last[0] + 5.0, last[1] + 5.0], '[]'], long]] eq 'row19:press:Row 19'
+    --- (a drawer as tall as the page scrolls too, to the page's foot)
+    drawer = layer['side', rows, place = 'left']
+    show[_sized_frame[320, 480, '[]', '[]'], button['x', 'X']]
+    side = show[_sized_frame[320, 480, '[]', '[]'], drawer]
+    side.boxes['side'][3] eq 480.0
+    'in:side/scroll|row19' in side.boxes
+    show[_still[], button['x', 'X']]
+
 --- a layer moved stands as far from its place as it was moved
 test a_layer_moved_stands_beside_its_place[]
     one = layer['at_place', [label['Here']]]
@@ -5099,6 +5437,36 @@ test a_layer_moved_stands_beside_its_place[]
     beside = show[_still[], column[[moved[one, 40.0, 10.0]]]].boxes['at_place']
     beside[0] eq stood[0] + 40.0
     beside[1] eq stood[1] + 10.0
+
+--- more choices than the page has room for scroll: the chosen one is in
+--- sight as they open, the last is reached by the wheel and the arrows
+--- keep their choice in sight
+test a_long_list_of_choices_scrolls_within_the_page[]
+    many = slice[[''], 0, 0]
+    for i in range[60]
+        many = push[many, 'option `i`']
+    tree = column[[select['s', many, 'option 30']]]
+    at = show[_still[], tree].boxes['s']
+    opened = show[_frame_of[_press_at[at[0] + 5.0, at[1] + 5.0], '[]'], tree]
+    list = opened.boxes['choices:s']
+    list[1] gte 0.0
+    list[1] + list[3] lte 700.0
+    open_at = recall['lory.gui', _fresh[]].scrolls['choices:s']
+    open_at lt 30.0 * _choice_h[]
+    open_at + list[3] - 8.0 gt 31.0 * _choice_h[]
+    turned = _in_one[[_wheel_at[list[0] + 5.0, list[1] + 50.0, 4000]]]
+    show[_frame_of[turned, '[]'], tree]
+    foot = _press_at[list[0] + 5.0, list[1] + list[3] - 10.0]
+    _all_told[show[_frame_of[foot, '[]'], tree]] eq 's:choose:option 59'
+    not layer_open['choices:s']
+    show[_frame_of[_press_at[at[0] + 5.0, at[1] + 5.0], '[]'], tree]
+    for i in range[20]
+        shown = show[_frame_of[_key_typed['ArrowDown', false], '[]'], column[[select['s', many, 'option `30 + i`']]]]
+        shown.events[0].words eq 'option `31 + i`'
+    kept_at = recall['lory.gui', _fresh[]].scrolls['choices:s']
+    kept_at + list[3] - 8.0 gte 51.0 * _choice_h[]
+    show[_frame_of[_key_typed['Escape', false], '[]'], tree]
+    unfocus[]
 
 --- under a modal layer with nothing to come to, Tab goes nowhere (it had
 --- moved the focus among the controls it covers)
