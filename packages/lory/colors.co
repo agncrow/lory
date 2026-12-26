@@ -91,13 +91,17 @@ fn _missing[h]
 fn _lerp[a, b, t]
     a + t * (b - a)
 
---- a hue in degrees brought into [0, 360)
+--- a hue in degrees brought into [0, 360) (one a hair under 0 is 0: 360
+--- and it is 360 again)
 fn _turned[h]
     if h gte 0.0 and h lt 360.0
         return h
+    t = h - 360.0 * floor[h / 360.0]
     if h lt 0.0 and h gt -360.0
-        return h + 360.0
-    h - 360.0 * floor[h / 360.0]
+        t = h + 360.0
+    if t gte 360.0
+        return 0.0
+    t
 
 --- a hue, or 0 where it is missing, as a missing hue is read when a
 --- colour turns back into sRGB
@@ -249,12 +253,19 @@ fn _oklab_of_linear[r, g, b, alpha]
     sc = _cube_root[0.0883024591900564 * r + 0.2817188391361215 * g + 0.6299787016738222 * b]
     Lab[0.210454268309314 * lc + 0.7936177747023054 * mc - 0.0040720430116193 * sc, 1.9779985324311684 * lc - 2.4285922420485799 * mc + 0.450593709617411 * sc, 0.0259040424655478 * lc + 0.7827717124575296 * mc - 0.8086757549230774 * sc, alpha]
 
+--- whether two channels, a colour's largest and smallest, are equal but
+--- for what arithmetic loses, so that the colour is a gray: two grays
+--- mixed are one, whose channels differ in their last digits and would
+--- lean to a hue that means nothing
+fn _level[most, least]
+    most - least lte 0.000000001
+
 --- the colour in OKLab; a gray in sRGB (three equal channels) has no a or
 --- b at all, so that it has no hue
 fn to_oklab[c]
     x = to_linear[c]
     lab = _oklab_of_linear[x.r, x.g, x.b, c.a]
-    if c.r eq c.g and c.g eq c.b
+    if _level[_most[c], _least[c]]
         return Lab[lab.l, 0.0, 0.0, c.a]
     lab
 
@@ -309,7 +320,7 @@ fn _least[c]
 --- channels: the sixth of the circle the largest channel names and how far
 --- along it the other two lean; a gray has none
 fn _hue_of[c, most, least]
-    if most eq least
+    if _level[most, least]
         return nan
     d = most - least
     if most eq c.r
@@ -326,7 +337,7 @@ fn to_hsl[c]
     most = _most[c]
     least = _least[c]
     s = 0.0
-    if most ne least
+    if not _level[most, least]
         s = (most - least) / (1.0 - abs[most + least - 1.0])
     Hsl[_hue_of[c, most, least], s, 0.5 * (most + least), c.a]
 
@@ -348,7 +359,7 @@ fn to_hsv[c]
     most = _most[c]
     least = _least[c]
     s = 0.0
-    if most ne 0.0
+    if not _level[most, least]
         s = 1.0 - least / most
     Hsv[_hue_of[c, most, least], s, most, c.a]
 
@@ -427,6 +438,14 @@ fn mix[a, b, t, space = 'oklab']
 fn in_gamut[c]
     c.r gte 0.0 and c.r lte 1.0 and c.g gte 0.0 and c.g lte 1.0 and c.b gte 0.0 and c.b lte 1.0
 
+--- whether a colour lies inside sRGB but for what arithmetic loses: one on
+--- sRGB's own edge (blue, cyan) comes back from OKLCH with a channel a hair
+--- past it
+fn _nearly_in[c]
+    lowest = -0.000000001
+    highest = 1.000000001
+    c.r gte lowest and c.r lte highest and c.g gte lowest and c.g lte highest and c.b gte lowest and c.b lte highest
+
 --- the colour with each channel held into 0 to 1
 fn _clipped[c]
     lory.Color[_unit[c.r], _unit[c.g], _unit[c.b], c.a]
@@ -438,8 +457,8 @@ fn _clipped[c]
 --- under 0.4 / 2^13, keeping the last that fits. Lightness and hue stay.
 fn _fit[x]
     whole = from_oklch[x]
-    if in_gamut[whole]
-        return whole
+    if _nearly_in[whole]
+        return _clipped[whole]
     gray = from_oklch[Lch[x.l, 0.0, x.h, x.alpha]]
     if not in_gamut[gray]
         return _clipped[gray]
@@ -497,8 +516,8 @@ fn over[top, bottom]
         return lory.Color[0.0, 0.0, 0.0, 0.0]
     lory.Color[_over_part[top.r, bottom.r, top.a, bottom.a, alpha], _over_part[top.g, bottom.g, top.a, bottom.a, alpha], _over_part[top.b, bottom.b, top.a, bottom.a, alpha], alpha]
 
---- the opacity one channel needs to reach `s` from `b`, as far as a colour
---- inside sRGB can take it
+--- the opacity one channel needs to reach `s` from `b`, both from 0 to 1,
+--- as far as a colour inside sRGB can take it
 fn _reach[s, b]
     if s gt b
         return (s - b) / (1.0 - b)
@@ -509,8 +528,12 @@ fn _reach[s, b]
 --- the translucent colour that, laid over an opaque `background`, gives
 --- `solid`: the least opacity, in whole 255ths, at which every channel can
 --- reach the solid from the background, and the colour that does at that
---- opacity (a scale's alpha step is this over the appearance's page)
+--- opacity (a scale's alpha step is this over the appearance's page). Both
+--- colours are held inside sRGB first: a mix may leave it by a hair, and
+--- no opacity reaches past black or white
 fn translucent[solid, background]
+    solid = _clipped[solid]
+    background = _clipped[background]
     need = max[_reach[solid.r, background.r], max[_reach[solid.g, background.g], _reach[solid.b, background.b]]]
     alpha = min[1.0, ceil[need * 255.0 - 0.000001] / 255.0]
     if alpha lte 0.0
@@ -1293,6 +1316,25 @@ test grays_have_no_hue[]
     not _missing[to_oklch[parse['#777778']].h]
     _same_color[from_oklch[to_oklch[parse['#777777']]], parse['#777777'], 0.000000000001]
 
+test two_grays_mixed_are_a_gray[]
+    blue = parse['#0000ff']
+    for t in [0.37, 0.61]
+        gray = mix[parse['#222222'], parse['#cccccc'], t]
+        _missing[to_oklch[gray].h]
+        _missing[to_hsl[gray].h]
+        _missing[to_hsv[gray].h]
+        --- (so what it is mixed with gives the mix its hue)
+        _near[to_oklch[mix[gray, blue, 0.5, 'oklch']].h, to_oklch[blue].h, 0.000001]
+        _near[to_hsl[mix[gray, blue, 0.5, 'hsl']].h, 240.0, 0.000001]
+    white = to_hsl[mix[_white[], _white[], 0.3]]
+    white.s eq 0.0
+
+test a_hue_is_never_a_whole_turn[]
+    _turned[-0.00000000000000001] eq 0.0
+    _turned[-90.0] eq 270.0
+    _turned[720.0] eq 0.0
+    _turned[-450.0] eq 270.0
+
 test hues_of_the_primaries[]
     _near[to_hsl[parse['#ff0000']].h, 0.0, 0.0000001]
     _near[to_hsl[parse['#00ff00']].h, 120.0, 0.0000001]
@@ -1327,6 +1369,14 @@ test lighter_darker_and_saturated_move_one_thing[]
     to_oklch[saturated[c, -1.0]].c lt 0.000001
     hex_of[lighter[_white[], 0.2]] eq '#ffffff'
 
+test a_colour_on_the_edge_of_srgb_stays_as_it_is[]
+    for h in ['#0000ff', '#000080', '#00ffff', '#ff0000', '#00ff00', '#ffff00', '#ff00ff', '#ffffff', '#000000']
+        c = parse[h]
+        hex_of[lighter[c, 0.0]] eq h
+        hex_of[saturated[c, 0.0]] eq h
+        x = to_oklch[c]
+        hex_of[oklch[x.l, x.c, x.h]] eq h
+
 test fitting_lowers_chroma_alone[]
     wild = from_oklch[Lch[0.7, 0.35, 150.0, 1.0]]
     not in_gamut[wild]
@@ -1349,6 +1399,19 @@ test a_translucent_colour_over_its_background_is_the_solid[]
     translucent[page, page].a eq 0.0
     half = over[lory.Color[0.0, 0.0, 0.0, 0.5], page]
     _same_color[half, lory.Color[0.5, 0.5, 0.5, 1.0], 0.0000000001]
+
+--- (blue mixed halfway to black has a red a hair under 0, and green mixed
+--- halfway to white a green past 1)
+test a_colour_past_the_edge_of_srgb_is_laid_translucent_as_the_edge[]
+    dusk = mix[parse['#0000ff'], _black[], 0.5]
+    not in_gamut[dusk]
+    glass = translucent[dusk, _black[]]
+    hex_of[over[glass, _black[]]] eq hex_of[dusk]
+    pale = mix[parse['#00ff00'], _white[], 0.5]
+    not in_gamut[pale]
+    glass = translucent[pale, _white[]]
+    hex_of[over[glass, _white[]]] eq hex_of[pale]
+    hex_of[over[translucent[pale, dusk], dusk]] eq hex_of[pale]
 
 test contrast_by_ratio_and_by_lightness_contrast[]
     contrast_ratio[_black[], _white[]] eq 21.0
@@ -1426,6 +1489,9 @@ test a_custom_scale_keeps_its_colour_and_contrast[]
         hex_of[s[8]] eq '#7c3aed'
         abs[contrast_lc[s[10], s[1]]] gte 60.0
         abs[contrast_lc[s[11], s[1]]] gte 90.0
+    for h in ['#0000ff', '#000080', '#00ffff', '#ff0000', '#ffff00']
+        hex_of[scale_from[parse[h], 'light'][8]] eq h
+        hex_of[scale_from[parse[h], 'dark'][8]] eq h
 
 test semantic_colours_and_their_states[]
     len[semantic_names[]] eq 13
