@@ -355,4 +355,29 @@ elif "$CROW" run -i new.co "$work/odd" --id odd --port 3968 --host none --device
 else
   echo "   refused a folder that holds a design, and a device type it does not know, nothing written"
 fi
+# a folder with a project of its own in it: refused, and what it holds left as it is
+mkdir -p "$work/mine"
+echo "name = 'mine'" > "$work/mine/crowfile"
+if "$CROW" run -i new.co "$work/mine" --id mine --port 3968 --host none --myna "$MYNA" --magpie "$MAGPIE" --kit "$KIT" > "$work/mine.txt" 2>&1 || ! grep -q 'holds a crowfile already' "$work/mine.txt" \
+  || [ "$(cat "$work/mine/crowfile")" != "name = 'mine'" ] || [ "$(ls -A "$work/mine")" != crowfile ]; then
+  echo "   NOT refused a folder that holds a crowfile:"; cat "$work/mine.txt" "$work/mine/crowfile"; status=1
+else
+  echo "   refused a folder with a project of its own, which is left as it is"
+fi
+# packages in a folder whose name holds a quote (each the least new.co takes for one)
+mkdir -p "$work/the day's/myna" "$work/the day's/magpie" "$work/the day's/kit/manifests"
+touch "$work/the day's/myna/host.co" "$work/the day's/magpie/crowfile"
+"$CROW" run -i new.co "$work/the day's/app" --id app --port 3968 --host none --myna "$work/the day's/myna" --magpie "$work/the day's/magpie" --kit "$work/the day's/kit" > "$work/day.txt" 2>&1 || { echo "   NOT made in a folder whose name holds a quote:"; cat "$work/day.txt"; status=1; }
+"$CROW" run -i new.co "$work/beside" --id beside --port 3968 --host none --myna "$work/the day's/myna" --magpie "$work/the day's/magpie" --kit "$work/the day's/kit" > "$work/day2.txt" 2>&1 || { echo "   NOT made beside a folder whose name holds a quote:"; cat "$work/day2.txt"; status=1; }
+if grep -q "^deps = map\[magpie = '../the day\\\\'s/magpie', myna = '../the day\\\\'s/myna', kit = '../the day\\\\'s/kit'\]\$" "$work/beside/crowfile" && [ -d "$work/beside/crow_modules/kit/manifests" ] && [ -d "$work/the day's/app/crow_modules/kit/manifests" ]; then
+  echo "   the packages found in a folder whose name holds a quote"
+else
+  echo "   NOT the packages' folders:"; cat "$work/beside/crowfile"; ls -l "$work/beside/crow_modules"; status=1
+fi
+# what git keeps of an app: the queries its imports read and the notebooks its flows run, and not Myna's saved queries
+if grep -q '^queries/\*\.json$' "$work/alone/.gitignore" && ! grep -q '^queries/$\|^queries/\*$\|^notebooks' "$work/alone/.gitignore" && grep -q '^data/$' "$work/alone/.gitignore"; then
+  echo "   its imports' queries and its flows' notebooks are kept, what running it makes is not"
+else
+  echo "   NOT what the app keeps:"; cat "$work/alone/.gitignore"; status=1
+fi
 exit $status

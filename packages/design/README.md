@@ -2100,7 +2100,8 @@ crow run -i new.co <app folder> --id ID --name NAME --port PORT --host myna|none
     package is still linked: the page tests' design reader is Myna's).
     `--devices` the device types it is made for (app.yaml's `devices`, all
     four unless said). `--workspace` the Myna workspace a project with Myna
-    joins, noted as myna_data/.workspace. A folder that holds a design/, an
+    joins, noted as myna_data/.workspace. A folder that holds a design/, a
+    crowfile, a .gitignore, a css/app.css or a crow_modules/ already, an
     unknown device type or none is refused, nothing written. Then Build it,
     and `crow run -i main.co` in the app serves it
 ```
@@ -2176,8 +2177,10 @@ of its own columns and the reader's role, held and built), `rows.co`'s (and fort
 program that serves) and `shared.co`'s, Build over
 `tests/trial/design` against `tests/trial/expected/sim_trial.co`, `seed.co`
 over a copy of the kit sample (a table's folder emptied and its four rows
-written; a table of the app's own refused with 3), and a broken definition
-refused with nothing written. Each `crow test` runs in a
+written; a table of the app's own refused with 3), `runs.co` over runs that
+can and cannot be read, a broken definition refused with nothing written, a
+Build that cannot keep the manifest, write a page or make a link, and
+`new.co`'s apps, standing alone and hosted by Myna, each built. Each `crow test` runs in a
 copy, since a test run writes `.crow/` beside what it tests. The fixture's
 page is the trial's: `designer-trial/test.sh` holds the trial's app to it
 and runs the page's own tests there.
