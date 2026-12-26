@@ -306,15 +306,15 @@ struct Line [id, words, depth, folder, parent, under, off]
 --- what each tree holds between frames: its twigs laid flat, the folders
 --- open, each twig's tick (`on`, `off`, `indeterminate`), the
 --- twig the keys are on, the one last chosen, the letters typed ahead
---- and when
-struct Grove [lines, open, ticks, at, chosen, search, searched]
+--- and when, and the twig whose row is held pressed
+struct Grove [lines, open, ticks, at, chosen, search, searched, pressed]
 
 fn _no_lines[]
     nothing = [Line['', '', 0, false, -1, 0, false]]
     slice[nothing, 0, 0]
 
 fn _fresh_grove[]
-    Grove[_no_lines[], map['' = false], map['' = 'off'], '', '', '', -1000000.0]
+    Grove[_no_lines[], map['' = false], map['' = 'off'], '', '', '', -1000000.0, '']
 
 struct Groves [by]
 
@@ -447,7 +447,8 @@ fn tree_indent[]
 --- a tree of `twigs`, one stop of Tab, its rows each `tree_row` high: a
 --- press on a folder opens or closes it, on a leaf chooses it, on a
 --- checkbox (where `checks`) ticks it (and all under it); a double press on
---- a leaf tells `fold` (the program makes it a folder; Lory opens it).
+--- a leaf tells `fold` (the program makes it a folder; Lory opens it). A
+--- press is the main button's, begun and let go on the same row.
 --- With the focus: the arrows up and down move along the rows shown;
 --- right opens a closed folder, or goes to an open one's first twig;
 --- left closes an open folder, or goes to the twig's folder; Home and End
@@ -480,33 +481,45 @@ fn _tree_drawn[d]
     shown = _shown_rows[grove]
     box = [d.x / s, d.y / s, d.w / s, d.h / s]
     told = slice[[gui.Event['', '', '', 0.0]], 0, 0]
+    --- (the twig whose press the frame's last release ended: a double press
+    --- comes with its second release, and one that comes without it was
+    --- made on something over the tree)
+    ended = ''
     for e in evs
-        x = e.x / s
-        y = e.y / s
-        if (e.on eq 'up' or e.on eq 'double') and _inside[x, y, box]
-            k = int[floor[(y - box[1] - 2.0) / tree_row[]]]
-            if k gte 0 and k lt len[shown]
-                r = shown[k]
-                l = grove.lines[r]
-                if not l.off
-                    grove.at = l.id
-                    left = x - box[0] - 4.0 - l.depth * tree_indent[]
-                    if e.on eq 'double'
-                        if not l.folder and l.under eq 0
-                            told = push[told, gui.Event[d.id, 'fold', l.id, 0.0]]
-                            grove.open[l.id] = true
+        r = -1
+        if e.button eq 0 and (e.on eq 'down' or e.on eq 'up' or e.on eq 'double')
+            r = _row_under[grove, shown, e.x / s, e.y / s, box]
+        on_row = ''
+        if r gte 0
+            on_row = grove.lines[r].id
+        if e.on eq 'down'
+            grove.pressed = on_row
+            ended = ''
+        if e.on eq 'up'
+            ended = ''
+            if on_row eq grove.pressed
+                ended = on_row
+            grove.pressed = ''
+        if (e.on eq 'up' or e.on eq 'double') and on_row ne '' and on_row eq ended
+            l = grove.lines[r]
+            grove.at = l.id
+            left = e.x / s - box[0] - 4.0 - l.depth * tree_indent[]
+            if e.on eq 'double'
+                if not l.folder and l.under eq 0
+                    told = push[told, gui.Event[d.id, 'fold', l.id, 0.0]]
+                    grove.open[l.id] = true
+            else
+                if checks and left gte 22.0 and left lt 42.0
+                    on = _tick_of[grove, l.id] ne 'on'
+                    grove.ticks = ticked_after[grove.lines, grove.ticks, r, on]
+                    told = push[told, gui.Event[d.id, 'check', l.id, _one[on]]]
+                else
+                    if l.folder or l.under gt 0
+                        grove = _flipped[grove, l.id]
+                        told = push[told, gui.Event[d.id, 'toggle', l.id, _one[_is_open[grove, l.id]]]]
                     else
-                        if checks and left gte 22.0 and left lt 42.0
-                            on = _tick_of[grove, l.id] ne 'on'
-                            grove.ticks = ticked_after[grove.lines, grove.ticks, r, on]
-                            told = push[told, gui.Event[d.id, 'check', l.id, _one[on]]]
-                        else
-                            if l.folder or l.under gt 0
-                                grove = _flipped[grove, l.id]
-                                told = push[told, gui.Event[d.id, 'toggle', l.id, _one[_is_open[grove, l.id]]]]
-                            else
-                                grove.chosen = l.id
-                                told = push[told, gui.Event[d.id, 'choose', l.id, 0.0]]
+                        grove.chosen = l.id
+                        told = push[told, gui.Event[d.id, 'choose', l.id, 0.0]]
     if d.focused
         for e in evs
             if e.on eq 'key' and not (e.ctrl or e.alt or e.meta)
@@ -521,6 +534,18 @@ fn _tree_drawn[d]
         d.told = push[d.told, t]
     d.c = _tree_painted[d, grove, checks]
     d
+
+--- the row (its place among the lines) at a point of the page, -1 where
+--- there is none or its twig is set aside
+fn _row_under[grove, shown, x, y, box]
+    if not _inside[x, y, box]
+        return -1
+    k = int[floor[(y - box[1] - 2.0) / tree_row[]]]
+    if k lt 0 or k gte len[shown]
+        return -1
+    if grove.lines[shown[k]].off
+        return -1
+    shown[k]
 
 --- a folder opened where it was closed, closed where it was open
 fn _flipped[grove, id]
@@ -907,6 +932,48 @@ test a_press_opens_a_folder_and_a_double_press_makes_a_leaf_a_folder[]
     closed = _tree_page[96.0, _row_press[shown, 0, 60.0], false]
     _told_words[closed] eq 'files/toggle/src/0'
     _tree_page[112.0, '[]', false].boxes['files'][3] eq 4.0 * tree_row[] + 4.0
+
+--- one event of the pointer, by the button and the device given
+fn _one_event[on, x, y, button, device]
+    '{"type": "`on`", "device": "`device`", "id": 1, "x": `x`, "y": `y`, "button": `button`}'
+
+--- a tree is pressed by what is begun and let go on one of its rows: a
+--- press begun on another row, or beside the tree, and let go on it, a
+--- finger drawn along it, the right button, and a double press on a layer
+--- over it tell nothing
+test a_press_of_a_tree_is_begun_and_let_go_on_the_same_row[]
+    _begun[]
+    b = _tree_page[0.0, '[]', false].boxes['files']
+    x = b[0] + 80.0
+    from = b[1] + 2.0 + tree_row[] * 0.5
+    y = b[1] + 2.0 + tree_row[] * 2.5
+    ups = _one_event['up', x, y, 0, 'mouse']
+    away = _one_event['down', x, 600.0, 0, 'mouse']
+    _told_words[_tree_page[16.0, '[`away`, `ups`]', false]] eq ''
+    other = _one_event['down', x, from, 0, 'mouse']
+    _told_words[_tree_page[32.0, '[`other`, `ups`]', false]] eq ''
+    down = _one_event['down', x, from, 0, 'touch']
+    drawn = _one_event['move', x, y, 0, 'touch']
+    _tree_page[48.0, '[`down`]', false]
+    _tree_page[64.0, '[`drawn`]', false]
+    lifted = _one_event['up', x, y, 0, 'touch']
+    left = _one_event['leave', x, y, 0, 'touch']
+    _told_words[_tree_page[80.0, '[`lifted`, `left`]', false]] eq ''
+    right = _one_event['down', x, y, 2, 'mouse']
+    let_go = _one_event['up', x, y, 2, 'mouse']
+    _told_words[_tree_page[96.0, '[`right`, `let_go`]', false]] eq ''
+    --- (a finger's press on it, over two frames)
+    down = _one_event['down', x, y, 0, 'touch']
+    _told_words[_tree_page[112.0, '[`down`]', false]] eq ''
+    _told_words[_tree_page[128.0, '[`lifted`, `left`]', false]] eq 'files/choose/readme/0'
+    --- (a dialog over it takes the presses, but gui hands all a double)
+    _under_a_dialog[144.0, '[]']
+    _told_words[_under_a_dialog[160.0, _double[x, y]]] eq ''
+    _told_words[_tree_page[176.0, _double[x, y], false]] eq 'files/choose/readme/0 files/choose/readme/0 files/fold/readme/0'
+
+fn _under_a_dialog[t, given]
+    c = _frame_at[t, given]
+    gui.show[c, gui.column[[tree[c, 'files', _files[]], gui.layer['over', [gui.text['Wait']], place = 'center', modal = true, dismiss = false, wide = 800.0]]]]
 
 --- a tree's keys: down and up move along the rows shown
 --- (passing one set aside), right opens a closed folder and then goes to
