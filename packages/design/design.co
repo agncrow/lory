@@ -8404,10 +8404,11 @@ fn made_page_code[pg, every_flow, sources, samples, inputs, kept, kit_parts, pag
     for id in holders
         lines = push[lines, '']
         lines = concat[lines, turned_lines[id, flows, pg, kept]]
-    opens = opens_a_timer[flows, pg, kit_parts] or any_opening[flows]
+    lines = turning_told[lines, flows, kept]
+    opens = opens_a_timer[flows, pg, kit_parts] or any_opening[flows] or address_turns[flows, pg, every_flow]
     if opens
         lines = push[lines, '']
-        lines = concat[lines, opened_lines[flows, pg, kept, kit_parts]]
+        lines = concat[lines, opened_lines[flows, pg, kept, kit_parts, every_flow]]
     lines = push[lines, '']
     lines = push[lines, '--- ---- the page\'s groups ----']
     body_parts = no_texts[]
@@ -8594,9 +8595,55 @@ fn turned_lines[id, flows, pg, kept]
         lines = push[lines, '        `n`_held = `n`_counted[`n`_held, `n`_from, float[now[]]]']
     return lines
 
---- the page opened: each timer that runs from its start counts from now,
---- and each action of a flow that starts as the page opens runs, in order
-fn opened_lines[flows, pg, kept, kit_parts]
+--- a page's handlers, each line that sets an input which holds a timer
+--- followed by its turning: an action that fills, sets or empties a toggle
+--- turns it as a reader's press does, and one that leaves it as it was
+--- turns nothing
+fn turning_told[lines, flows, kept]
+    held = no_texts[]
+    for fl in flows
+        if is_timed[fl] and fl.starts.while_id ne 'always' and named[fl.starts.while_id, kept] not in held
+            held = push[held, named[fl.starts.while_id, kept]]
+    if len[held] eq 0
+        return lines
+    found = no_texts[]
+    for l in lines
+        v = ''
+        for one in held
+            if starts[l, '    '] and starts[trim[l], '`one` = ']
+                v = one
+        if v eq ''
+            found = push[found, l]
+        else
+            pad = split[l, v][0]
+            found = push[found, '`pad``v`_before = `v`']
+            found = push[found, l]
+            found = push[found, '`pad`if `v` ne `v`_before']
+            found = push[found, '`pad`    `v`_turned[]']
+    return found
+
+--- whether a link of the app hands a page's input in its address
+fn address_hands[every_flow, pg, id]
+    for fl in every_flow
+        for st in fl.steps
+            if st.verb eq 'go' and st.target eq pg.id
+                for p in st.go_with
+                    if p.column eq id
+                        return true
+    return false
+
+--- whether a link of the app hands a page the input that holds one of its
+--- timers: it may be on as the page opens, wherever it starts
+fn address_turns[flows, pg, every_flow]
+    for fl in flows
+        if is_timed[fl] and address_hands[every_flow, pg, fl.starts.while_id]
+            return true
+    return false
+
+--- the page opened: each timer that runs from its start counts from now
+--- (one whose input a link hands over, where it is on), and each action of
+--- a flow that starts as the page opens runs, in order
+fn opened_lines[flows, pg, kept, kit_parts, every_flow]
     lines = ['--- the page opened: each timer that runs from the start counts from now']
     if any_opening[flows]
         lines = ['--- the page opened: each timer that runs from the start counts from now, and each action that runs as the page opens runs']
@@ -8606,6 +8653,9 @@ fn opened_lines[flows, pg, kept, kit_parts]
             el = element_of[pg, fl.starts.while_id]
             if fl.starts.while_id eq 'always' or first_value[el, flows, kit_parts] eq 'true'
                 lines = push[lines, '    `named[fl.id, kept]`_from = float[now[]]']
+            else if address_hands[every_flow, pg, fl.starts.while_id]
+                lines = push[lines, '    if `named[fl.starts.while_id, kept]`']
+                lines = push[lines, '        `named[fl.id, kept]`_from = float[now[]]']
     for fl in flows
         if runs_opening[fl]
             for st in fl.steps
@@ -11944,7 +11994,7 @@ fn built[design, target, kit_said]
         wrote = push[wrote, file]
         routes = push[routes, pg.route]
         parts = push[parts, module_named[pg.id, kept]]
-        if opens_a_timer[mine, pg, kit_parts] or any_opening[mine]
+        if opens_a_timer[mine, pg, kit_parts] or any_opening[mine] or address_turns[mine, pg, flows]
             opening = push[opening, module_named[pg.id, kept]]
         for fl in mine
             for st in fl.steps
@@ -13886,6 +13936,24 @@ test build_writes_a_timer_from_the_clock_and_a_schedule_as_a_program[]
     assert[refresh_of[[fl]] eq 2 and refresh_of[no_flows[]] eq 10 and refresh_of[[timer_flow['{ every: 15, while: c-on }', good_ticks[]]]] eq 5, 'the refresh tick a whole number of each timer\'s interval']
     entry = main_code_timed['Clock', 3999, ['/c'], ['c'], [''], slice[[HandPage['', '', '']], 0, 0], 2, ['c']]
     assert['serve[3999, wide = true, refresh = 2, files = host.builds[]]' in entry and 'page[\'/c\', c.render, init = c.opened]' in entry, entry]
+
+test a_timers_input_turned_by_an_action_or_an_address_starts_it_from_now[]
+    --- (an action of the page fills the toggle: the timer it holds counts
+    --- from then, as from a press, and an answer that changes nothing
+    --- turns nothing)
+    fl = timer_flow['{ every: 2, while: c-on }', good_ticks[]]
+    filled = act_flow['flow:\n  id: begin\n  page: c\n  takes:\n    - { press: c-go }\n    - { element: c-on }\n  does:\n    - { id: begins, trigger: { press: c-go }, custom: clock.begun, with: [], gives: put, fills: [{ input: c-on, column: counting }] }\n  gives:\n    - { id: put, shape: row, reach: flow, columns: [counting] }\n']
+    pg = clock_page[]
+    pg.elements = push[pg.elements, Element['c-go', 'button', 'Go', 'g', false, false, no_texts[], no_texts[], '', no_texts[]]]
+    code = page_code[pg, [fl, filled], clock_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg]]
+    assert['        c_on_before = c_on\n        c_on = \'\`got.counting[0]\`\' eq \'true\'\n        if c_on ne c_on_before\n            c_on_turned[]\n' in code, code]
+    assert[len[split[code, 'c_on_turned[]']] eq 3 and 'fn opened[]' not in code, 'the one handler that fills it, and the turning itself']
+    --- (a link of another page hands it in the address: on, the timer
+    --- counts from the page's opening)
+    link = act_flow['flow:\n  id: there\n  page: d\n  takes:\n    - { press: d-go }\n    - { element: d-on }\n  does:\n    - { id: to-clock, trigger: { press: d-go }, go: c, with: [{ input: c-on, is: d-on }] }\n']
+    opened = page_code[pg, [fl, link], clock_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg]]
+    assert['fn opened[]\n    if c_on\n        count_from = float[now[]]\n' in opened and 'c_on_before' not in opened, opened]
+    assert[address_turns[[fl], pg, [fl, link]] and not address_turns[[fl], pg, [fl, filled]], 'the entry serves it with its opening']
 
 test describe_gives_how_a_flow_starts_and_its_graph_from_the_timer[]
     fl = timer_flow['{ every: 1, while: c-on, at-most: 5 }', good_ticks[]]

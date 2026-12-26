@@ -1721,7 +1721,9 @@ yes or no the flow takes (a `toggle` or a `checkbox`), or is `always`.
 its actions run: a `set` of a value with `from` and `by` (the value the
 flow gives the page counts from `from`, `by` more each run), an `again`.
 It stops when its `while` is off, when the page closes, or after
-`at-most` runs. Crow has no timer of its own, so Build counts the runs
+`at-most` runs; its `while` is turned by a reader's press, by an action
+that fills or empties it, and by a link that hands it over in the page's
+address. Crow has no timer of its own, so Build counts the runs
 from the clock: the page holds when its `while` was last turned on and the
 runs made before then, a derive reads `now[]`, and the server's refresh
 tick (`serve[..., refresh = N]`, N the whole seconds every timer of the app
