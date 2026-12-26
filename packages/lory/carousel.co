@@ -2295,41 +2295,65 @@ fn _mark_at[marks, index, down]
     x = marks.xs[key]
     x
 
---- each control's size laid out in a row (as a row measures its own, with
---- no room), measured: drawn unseen, untouched, one under another, three
---- marks round each (its top left, its right, its foot)
-fn _measuring[words, kids]
-    rows = slice[[gui.space[0.0]], 0, 0]
+--- the sizes of the controls of a row, as it measures them (with no
+--- room): each one's width and height (-1: not known yet), whether all are
+--- known, the controls they are the sizes of, and those to be measured
+--- this frame
+struct Measured [wides, talls, done, kids, asked]
+
+fn _unmeasured[]
+    Measured[_no_floats[], _no_floats[], true, slice[[gui.space[0.0]], 0, 0], _no_ints[]]
+
+--- those of `kids` this frame: each measured as it comes and again as it
+--- changes (the frame after, its old size until then), and what the last
+--- frame did not come to draw (`_measuring`) asked again
+fn _measured[words, kids]
+    key = 'lory.carousel.measured/`words`'
+    was = recall[key, _unmeasured[]]
+    m = was
+    marks = _marks_of[words]
+    asked = _no_ints[]
     i = 0
     while i lt len[kids]
-        rows = push[rows, gui.column[[gui.row[[_mark[words, 3 * i], kids[i], _mark[words, 3 * i + 1]], gap = 0.0, align = 'start'], _mark[words, 3 * i + 2]], gap = 0.0]]
-        i = i + 1
-    gui.faded[gui.disabled[gui.column[rows, gap = 0.0]], 0.0]
-
---- the sizes `_measuring` found: each control's width and height, -1
---- where it is not measured yet
-struct Measured [wides, talls, done]
-
-fn _measured[words, count]
-    marks = _marks_of[words]
-    wides = _no_floats[]
-    talls = _no_floats[]
-    done = true
-    i = 0
-    while i lt count
-        x0 = _mark_at[marks, 3 * i, false]
-        x1 = _mark_at[marks, 3 * i + 1, false]
-        y0 = _mark_at[marks, 3 * i, true]
-        y2 = _mark_at[marks, 3 * i + 2, true]
-        if x0 lt 0.0 or x1 lt 0.0 or y2 lt 0.0
-            done = false
-            wides = push[wides, -1.0]
-            talls = push[talls, -1.0]
+        if i gte len[m.kids]
+            m.wides = push[m.wides, -1.0]
+            m.talls = push[m.talls, -1.0]
+            asked = push[asked, i]
         else
-            wides = push[wides, max[0.0, x1 - x0 - 1.0]]
-            talls = push[talls, max[0.0, y2 - y0]]
+            missed = false
+            if i in m.asked
+                missed = true
+                if _has_mark[marks, 3 * i] and _has_mark[marks, 3 * i + 1] and _has_mark[marks, 3 * i + 2]
+                    missed = false
+                    m.wides[i] = max[0.0, _mark_at[marks, 3 * i + 1, false] - _mark_at[marks, 3 * i, false] - 1.0]
+                    m.talls[i] = max[0.0, _mark_at[marks, 3 * i + 2, true] - _mark_at[marks, 3 * i, true]]
+            if missed or m.kids[i] ne kids[i]
+                asked = push[asked, i]
         i = i + 1
-    Measured[wides, talls, done]
+    m.wides = slice[m.wides, 0, len[kids]]
+    m.talls = slice[m.talls, 0, len[kids]]
+    m.done = not (-1.0 in m.wides)
+    m.kids = kids
+    m.asked = asked
+    if len[was.asked] gt 0
+        remember[_marks_key[words], _no_marks[]]
+    if m ne was
+        remember[key, m]
+    m
+
+--- what of them is to be measured, each laid out in a row, drawn unseen
+--- and untouched, one under another, three marks round each (its top left,
+--- its right, its foot): before `block`, over nothing, so that what is
+--- shown of them is told as it stands there
+fn _measuring[words, m, block]
+    if len[m.asked] eq 0
+        return block
+    rows = slice[[gui.space[0.0]], 0, 0]
+    for i in m.asked
+        rows = push[rows, gui.column[[gui.row[[_mark[words, 3 * i], m.kids[i], _mark[words, 3 * i + 1]], gap = 0.0, align = 'start'], _mark[words, 3 * i + 2]], gap = 0.0]]
+    unseen = gui.faded[gui.disabled[gui.column[rows, gap = 0.0]], 0.0]
+    ground = gui.column[[gui.space[0.0]], gap = 0.0]
+    gui.column[[gui.overlay[ground, unseen, anchor = 'top_left'], block], gap = 0.0]
 
 --- a box's room measured by the control that catches its input: its
 --- width and height and where it was drawn, CSS pixels
@@ -2623,11 +2647,13 @@ fn pane_after[shown, id, index]
 --- (eased out on a quartic, at whole pixels); `snap` ('start', 'center',
 --- 'end' or '' for none) stops each scroll where a control's start,
 --- middle or end lines up as a scroll-snap does. A touch or a headset's
---- ray drags it along.
-struct Group [made, chosen, at_px, from_px, to_px, began, down, start_x, start_px, dragged, count, room, content, begins, finishes, mandatory, multiple, most, center, snap, distance]
+--- ray drags it along. By the keyboard, a control of it that takes the
+--- focus scrolls into view, and Enter or space, which press it, choose it;
+--- with the focus on the group itself the arrows, Home and End scroll it.
+struct Group [made, chosen, at_px, from_px, to_px, began, down, start_x, start_px, dragged, count, room, content, begins, finishes, mandatory, multiple, most, center, snap, distance, pointer, device, pressed, press_x, drawn, focused, presses]
 
 fn _no_group[]
-    Group[false, slice[[0], 0, 0], 0.0, 0.0, 0.0, -1000000.0, false, 0.0, 0.0, false, 0, 0.0, 0.0, _no_floats[], _no_floats[], false, false, 0, false, '', 0.0]
+    Group[false, slice[[0], 0, 0], 0.0, 0.0, 0.0, -1000000.0, false, 0.0, 0.0, false, 0, 0.0, 0.0, _no_floats[], _no_floats[], false, false, 0, false, '', 0.0, '', '', '', 0.0, 0.0, -1, false]
 
 fn _group_key[id]
     'lory.carousel.group/`id`'
@@ -2799,6 +2825,41 @@ fn _listed_ints[xs]
         i = i + 1
     words
 
+--- what kind of control of that id stands in `n` ('': none does)
+fn _tag_in[n, id]
+    if n.id eq id
+        return n.tag
+    for k in n.kids
+        tag = _tag_in[k, id]
+        if tag ne ''
+            return tag
+    ''
+
+--- the group as the focus leaves it: which of its controls has it (-1:
+--- none), and whether Enter and space press that control. One it comes to
+--- by the keyboard is scrolled into view (one pressed is, let go on)
+fn _group_focused[g, id, items, at]
+    was = g.focused
+    g.focused = -1
+    g.presses = false
+    focus = gui.focused_id[]
+    if focus eq '' or focus eq id
+        return g
+    i = 0
+    while i lt len[items] and g.focused lt 0
+        tag = _tag_in[items[i], focus]
+        if tag ne ''
+            g.focused = i
+            g.presses = tag in ['button', 'item', 'toggle', 'checkbox', 'drawn']
+        i = i + 1
+    if g.focused lt 0 or g.focused eq was or g.down
+        return g
+    target = max[0.0, min[_group_most[g], _group_target[g, g.focused, at]]]
+    if abs[target - g.to_px] lte 1.0
+        --- (it is on its way there)
+        return g
+    _group_scrolled[g, target, at]
+
 fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, center = false, arrows = 'auto', snap = '', distance = 0.0]
     at = _now[c]
     remember['lory.carousel.input', _input_of[c, at]]
@@ -2810,7 +2871,7 @@ fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, cent
     g.center = center
     g.snap = snap
     g.distance = distance
-    sized = _measured['`id`:group', count]
+    sized = _measured['`id`:group', items]
     begins = _no_floats[]
     finishes = _no_floats[]
     along = 0.0
@@ -2827,19 +2888,31 @@ fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, cent
     g.finishes = finishes
     g.content = along
     g.count = count
-    if not g.made
-        g.made = true
-        if mandatory and count gt 0
-            g.chosen = [0]
+    g.made = true
+    --- (a control that is gone is chosen no more)
+    chosen = slice[[0], 0, 0]
+    for one in g.chosen
+        if one lt count
+            chosen = push[chosen, one]
+    if mandatory and count gt 0 and len[chosen] eq 0
+        chosen = [0]
+    g.chosen = chosen
     room = _room_of[id]
     overflowing = room.wide + 1.0 lt g.content
-    px = _group_px[g, at]
-    scrolled = abs[px] gt 0.0
+    scrolled = abs[_group_px[g, at]] gt 0.0
     shows = arrows eq 'always' or (arrows eq 'auto' and (overflowing or scrolled))
     side = 0.0
     if shows
         side = 52.0
     g.room = max[0.0, room.wide - 2.0 * side]
+    if sized.done and room.wide gt 0.0
+        if g.to_px gt _group_most[g]
+            --- (it goes less far than it did: it has fewer controls)
+            g.from_px = _group_most[g]
+            g.to_px = _group_most[g]
+            g.began = at - 1000.0
+        g = _group_focused[g, id, items, at]
+    px = _group_px[g, at]
     remember[_group_key[id], g]
     cells = slice[[gui.space[0.0]], 0, 0]
     i = 0
@@ -2855,14 +2928,13 @@ fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, cent
         block = gui.column[[gui.sized[block, room.wide - 2.0 * side]], gap = 0.0, align = 'center']
         block = gui.overlay[block, gui.drawn['`id`:previous', 0.0, side, tall, _group_arrow, words = id], anchor = 'left']
         block = gui.overlay[block, gui.drawn['`id`:next', 1.0, side, tall, _group_arrow, words = id], anchor = 'right']
-    --- (each control measured unseen while one is not yet)
-    if not sized.done
-        block = gui.overlay[block, _measuring['`id`:group', items], anchor = 'top_left']
     catcher = gui.drawn[id, 0.0, 0.0, tall, _group_caught, words = id]
-    gui.column[[catcher, block], gap = 0.0 - tall]
+    _measuring['`id`:group', sized, gui.column[[catcher, block], gap = 0.0 - tall]]
 
 --- the group's own control: its room measured; a press and release on a
---- control (not a drag) chooses it; a touch's or a ray's drag scrolls it
+--- control (not a drag) chooses it, and so do Enter and space where it has
+--- the focus; a touch's or a ray's drag scrolls it, and the arrows, Home
+--- and End while the focus is on the group itself
 fn _group_caught[d]
     d = _roomed[d]
     id = d.words
@@ -2902,12 +2974,45 @@ fn _group_caught[d]
                         before = g.chosen
                         g = _group_chose[g, j]
                         if g.chosen ne before
-                            d.told = push[d.told, gui.Event[id, 'change', _listed_ints[g.chosen], len[g.chosen] + 0.0]]
+                            d.told = push[d.told, _choice_told[id, g]]
                         g = _group_scrolled[g, _group_target[g, j, at], at]
                     j = j + 1
         i = i + 1
+    if g.focused gte 0 and g.focused lt g.count and g.presses
+        for ev in lory.events[d.c]
+            if ev.on eq 'key' and (ev.key eq 'Enter' or ev.key eq ' ')
+                before = g.chosen
+                g = _group_chose[g, g.focused]
+                if g.chosen ne before
+                    d.told = push[d.told, _choice_told[id, g]]
+    i = 0
+    while i lt len[d.keys]
+        if d.keys[i] eq 'ArrowRight'
+            g = _group_paged[g, 1.0, at]
+        if d.keys[i] eq 'ArrowLeft'
+            g = _group_paged[g, -1.0, at]
+        if d.keys[i] eq 'Home'
+            g = _group_scrolled[g, 0.0, at]
+        if d.keys[i] eq 'End'
+            g = _group_scrolled[g, _group_most[g], at]
+        i = i + 1
     remember[_group_key[id], g]
     d
+
+--- what a group tells of what is chosen in it
+fn _choice_told[id, g]
+    gui.Event[id, 'change', _listed_ints[g.chosen], len[g.chosen] + 0.0]
+
+--- the group scrolled a page on (`way` 1) or back (-1)
+fn _group_paged[g, way, at]
+    page = g.room
+    if g.distance gt 0.0
+        page = g.distance
+    here = _group_px[g, at]
+    target = here + way * page
+    if g.snap ne ''
+        target = _snapped_page[g, here, way * page]
+    _group_scrolled[g, target, at]
 
 --- the snap position nearest `px`
 fn _snap_near[g, px]
@@ -2934,17 +3039,10 @@ fn _group_arrow[d]
     off = (not forward and abs[px] lte 1.0) or (forward and _group_most[g] - abs[px] lte 1.0)
     d = _chevron_drawn[d, forward, off, false]
     if _chosen_here[d] and not off
-        page = g.room
-        if g.distance gt 0.0
-            page = g.distance
-        way = page
+        way = 1.0
         if not forward
-            way = 0.0 - page
-        target = px + way
-        if g.snap ne ''
-            target = _snapped_page[g, px, way]
-        g = _group_scrolled[g, target, at]
-        remember[_group_key[id], g]
+            way = -1.0
+        remember[_group_key[id], _group_paged[g, way, at]]
     d
 
 --- ---- a ticker ----
@@ -3007,7 +3105,7 @@ fn ticker[c, id, items, velocity = 50.0, hover_factor = 1.0, gap = 10.0, vertica
     if count eq 0
         return gui.space[0.0]
     k = _ticker_of[id]
-    sized = _measured['`id`:ticker', count]
+    sized = _measured['`id`:ticker', items]
     begins = _no_floats[]
     finishes = _no_floats[]
     along = 0.0
@@ -3083,10 +3181,8 @@ fn ticker[c, id, items, velocity = 50.0, hover_factor = 1.0, gap = 10.0, vertica
         strip = gui.moved[gui.row[cells, gap = gap, align = 'center'], shown_at, 0.0]
         tall = max[1.0, tallest]
     block = gui.scroll['`id`:ticker', tall, [strip]]
-    if not sized.done
-        block = gui.overlay[block, _measuring['`id`:ticker', items], anchor = 'top_left']
     catcher = gui.drawn[id, k.offset, 0.0, tall, _ticker_caught, lo = hover_factor, words = id]
-    gui.column[[catcher, block], gap = 0.0 - tall]
+    _measuring['`id`:ticker', sized, gui.column[[catcher, block], gap = 0.0 - tall]]
 
 --- the ticker's own control: its room measured; the pointer resting on it
 --- eases its speed to `hover_factor` (its `lo`) and back; a drag moves it
@@ -3674,6 +3770,18 @@ fn _stood[kind, id, words, from, upto, asks = false]
         shown = _whole[c, _strip[c, kind, id, words], asks]
     shown
 
+--- one of the four after `given` at `t`
+fn _given[kind, id, words, t, given, asks = false]
+    c = _screen[t, given, '[]']
+    _whole[c, _strip[c, kind, id, words], asks]
+
+--- how a frame's events read: each `id act words num`
+fn _said[shown]
+    out = slice[[''], 0, 0]
+    for ev in shown.events
+        out = push[out, '`ev.id` `ev.act` `ev.words` `ev.num`']
+    out
+
 --- panes scrolled past their top are as tall as they are in sight, at rest
 --- and while one takes another's place: what is under them stays put
 test panes_scrolled_past_keep_what_is_under_them_in_place[]
@@ -3696,6 +3804,93 @@ test panes_scrolled_past_keep_what_is_under_them_in_place[]
         for p in places
             abs[p - first] lt 0.001
     moved = gui.scrolled_to['page', 0.0]
+
+--- a slide group and a ticker whose controls change are measured again: a
+--- press chooses the control it is on, and a ticker's line is as long as
+--- it is
+test controls_that_change_are_measured_again[]
+    gui.unfocus[]
+    short = ['a', 'b', 'c', 'd']
+    long = ['All of the messages', 'The unread messages only', 'Sent to me', 'Drafts']
+    for kind in ['group', 'ticker']
+        id = 'changed-`kind`'
+        shown = _stood[kind, id, short, 1000.0, 1048.0]
+        shown = _stood[kind, id, long, 1064.0, 1112.0]
+        b = _box_of[shown, '`id`:1']
+        total = _ticker_of[id].total
+        line = 30.0
+        for i in range[4]
+            line = line + _box_of[shown, '`id`:`i`'][2]
+        shown = _given[kind, id, long, 1128.0, _click[b[0] + b[2] - 5.0, b[1] + 5.0]]
+        chosen = chosen_of[id]
+        log['changed: `kind`: the second (`b`) pressed at its end: chosen `chosen`; a line of `line` taken for `total`']
+        (kind eq 'group' and chosen eq [1]) or (kind eq 'ticker' and abs[total - line] lt 0.001)
+
+--- `n` controls in a slide group where one always is chosen
+fn _fewer[t, given, n]
+    c = _screen[t, given, '[]']
+    _whole[c, slide_group[c, 'fewer', _chips[n], mandatory = true]]
+
+--- of a slide group's controls, those that are gone are chosen no more,
+--- one of those left chosen where one always is; and it is scrolled no
+--- further than those left go
+test controls_taken_away_are_chosen_no_more[]
+    gui.unfocus[]
+    t = 1000.0
+    shown = _fewer[t, '[]', 0]
+    while t lt 1096.0
+        t = t + 16.0
+        shown = _fewer[t, '[]', 12]
+    first = chosen_of['fewer']
+    t = t + 16.0
+    on = _box_of[shown, 'fewer:next']
+    k = 0
+    while k lt 4
+        shown = _fewer[t, _click[on[0] + 20.0, on[1] + 10.0], 12]
+        t = t + 300.0
+        k = k + 1
+    last = _box_of[shown, 'chip:11']
+    shown = _fewer[t, _click[last[0] + 20.0, last[1] + 10.0], 12]
+    pressed = chosen_of['fewer']
+    far = group_offset['fewer', t + 300.0]
+    t = t + 300.0
+    k = 0
+    while k lt 6
+        shown = _fewer[t, '[]', 2]
+        t = t + 16.0
+        k = k + 1
+    left = chosen_of['fewer']
+    at = group_offset['fewer', t]
+    log['fewer: of 12 that came late `first`, the last pressed `pressed` at `far`; 2 left: `left` at `at`']
+    first eq [0] and pressed eq [11] and far gt 300.0 and left eq [0] and at eq 0.0
+
+--- by the keyboard alone: Tab comes to the controls of a slide group, the
+--- one it comes to is scrolled into view, and Enter or space, which press
+--- it, choose it; on the group itself the arrows, Home and End scroll it
+test a_slide_group_is_used_by_the_keyboard_alone[]
+    gui.unfocus[]
+    words = _numbered[12]
+    shown = _stood['group', 'keyed', words, 1000.0, 1064.0]
+    focus = gui.focus_only['keyed:11']
+    shown = _stood['group', 'keyed', words, 1080.0, 1400.0]
+    b = _box_of[shown, 'keyed:11']
+    room = _room_of['keyed']
+    in_view = b[0] gte room.x and b[0] + b[2] lte room.x + room.wide
+    shown = _given['group', 'keyed', words, 1416.0, _key['Enter']]
+    said = _said[shown]
+    chosen = chosen_of['keyed']
+    shown = _given['group', 'keyed', words, 1432.0, _key[' ']]
+    again = chosen_of['keyed']
+    focus = gui.focus_only['keyed']
+    shown = _stood['group', 'keyed', words, 1448.0, 1700.0]
+    shown = _given['group', 'keyed', words, 1716.0, _key['Home']]
+    home = group_offset['keyed', 2000.0]
+    shown = _stood['group', 'keyed', words, 2000.0, 2016.0]
+    shown = _given['group', 'keyed', words, 2032.0, _key['ArrowRight']]
+    paged = group_offset['keyed', 2300.0]
+    page = _group_of['keyed'].room
+    log['keys: the last with the focus at `b` in `room.x` to `room.x + room.wide`; Enter: `said`, chosen `chosen`, space `again`; Home `home`, ArrowRight `paged` of `page`']
+    in_view and ('keyed change 11 1' in said) and chosen eq [11] and len[again] eq 0 and home eq 0.0 and paged eq page
 
 --- slides taken away while it moves to one of them, or a breakpoint
 --- crossed on the way: it stands at a slide that is there, its track where
