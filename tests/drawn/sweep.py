@@ -135,13 +135,23 @@ class Swept:
                 raise studio.Refused('the page did not load: ' + url)
             time.sleep(0.1)
 
+    def opened(self, url):
+        """A page opened, and there: one the browser could not open (it stands on an error page of
+        its own then) or the app answers with an error is said to be that, not read as the page."""
+        self.go(url)
+        kind, status = self.js("[location.protocol, (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0]")
+        if kind == 'chrome-error:':
+            raise studio.Refused('%s could not be opened' % url)
+        if status >= 400:
+            raise studio.Refused('the app answered %d at %s' % (status, url))
+
     def close(self):
         self.chrome.close()
 
     # ---- the HTML page ----
 
     def html_page(self, url):
-        self.go(url)
+        self.opened(url)
         time.sleep(self.args.settle)
         return self.js(r"""(() => {
           const shown = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
@@ -165,7 +175,7 @@ class Swept:
     # ---- the drawn page ----
 
     def drawn_page(self, url):
-        self.go(url)
+        self.opened(url)
         ok = self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40)
         if not ok:
             raise studio.Refused('the drawn page drew nothing to press in 30 s')
@@ -242,7 +252,7 @@ class OnQuest(Swept):
         self.js(self.src + '\n1')
 
     def drawn_page(self, url):
-        self.go(url)
+        self.opened(url)
         if not self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40):
             raise studio.Refused('the drawn page drew nothing to press in 30 s (is the headset\'s browser in front?)')
         try:
