@@ -948,6 +948,8 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
     p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[]]
     if len[order] gt 0
         p.at = order[0]
+    if len[sections] eq 0
+        p.at = -1
     p.responsive = _under_bounds[o, view_w, view_h]
     if p.responsive
         p = _tell[p, 'after_responsive', t, -1, -1, -1, -1, '', '', 1.0]
@@ -1292,9 +1294,12 @@ fn _x_at[p, i, t]
 --- `t`: told `before_leave` and `on_leave`, the hash written, the media
 --- loaded; `how` is `move` (over the options' speed) or `silent` (at
 --- once). A move asked while one runs replaces it:
---- the one replaced tells no end.
+--- the one replaced tells no end. A section hidden, or not there, is not
+--- moved to.
 fn _go[p, to, slide, t, trigger, how]
-    if to lt 0
+    if to lt 0 or to gte len[p.sections]
+        return p
+    if p.sections[to].hidden
         return p
     if to eq p.at
         if slide gte 0
@@ -1484,6 +1489,8 @@ fn _up[p, t, trigger]
 --- to the first where the slides loop
 fn _slide_step[p, t, trigger, delta]
     i = p.at
+    if i lt 0
+        return p
     n = p.sections[i].slides
     if n eq 0
         return p
@@ -1504,6 +1511,8 @@ fn _slide_step[p, t, trigger, delta]
 
 --- the inner scroll of a section taller than the page: how far it goes
 fn _inner_most[p, i]
+    if i lt 0
+        return 0.0
     s = p.sections[i]
     if s.noscroll or s.content lte 0.0
         return 0.0
@@ -1515,6 +1524,8 @@ fn _inner_most[p, i]
 fn page_inner[p, y, t]
     p = pages_at[p, t]
     i = p.at
+    if i lt 0
+        return p
     was = p.inner[i]
     at = _clamped[0.0, _inner_most[p, i], y]
     if at eq was
@@ -1858,12 +1869,31 @@ fn page_responsive[p, yes, t]
         p.y = p.top
     p
 
+--- (a move under way goes on between the places its sections or slides
+--- have on the page as it is now)
 fn page_resized[p, w, h, t]
     p.view_w = w
     p.view_h = h
     p = page_responsive[p, _under_bounds[p.o, w, h], t]
     p.top = _offset_of[p, p.at]
-    p.y = p.top
+    m = p.move
+    if m.what eq 'section'
+        m.from_y = _offset_in[p, p.order, m.origin]
+        m.to_y = _offset_in[p, p.order, m.to]
+        p.top = m.to_y
+    if m.what eq 'fit'
+        m.to_y = p.top
+    if m.what eq 'slide'
+        m.from_x = (0.0 + m.slide_origin) * w
+        m.to_x = (0.0 + m.slide_to) * w
+    p.move = m
+    p.y = _y_at[p, t]
+    inner = p.inner
+    i = 0
+    while i lt len[inner]
+        inner[i] = min[inner[i], _inner_most[p, i]]
+        i = i + 1
+    p.inner = inner
     p
 
 --- ---- what the sections show ----
@@ -1882,12 +1912,17 @@ fn page_index[p]
 
 --- the slide shown in the section shown (-1: it has none)
 fn page_slide[p]
+    if p.at lt 0
+        return -1
     if p.sections[p.at].slides eq 0
         return -1
     p.slides_at[p.at]
 
---- the menu's item shown active: the anchor of the section shown
+--- the menu's item shown active: the anchor of the section shown ('':
+--- there is no section)
 fn page_menu_active[p]
+    if p.at lt 0
+        return ''
     p.sections[p.at].name
 
 --- the navigation dots' box (x, y, w, h, CSS pixels in the page): 28
@@ -1937,6 +1972,8 @@ fn page_slide_dot_box[p, k]
 --- the first or the last
 fn page_arrow_shown[p, side]
     i = p.at
+    if i lt 0
+        return false
     n = p.sections[i].slides
     if n eq 0 or not p.o.arrows
         return false
@@ -2017,7 +2054,7 @@ fn pages_view[p, faces, id = 'pages', fading = false]
         else
             laid = push[laid, _section_drawn[p, faces, i, firsts[i], id]]
     column = gui.moved[gui.sized[gui.column[laid, gap = 0.0], p.view_w], 0.0, 0.0 - p.y]
-    if fading
+    if fading and p.at gte 0
         f = page_fading[p, p.now]
         left = _section_drawn[p, faces, f.from, firsts[f.from], id]
         column = gui.sized[gui.column[[left], gap = 0.0], p.view_w]
@@ -2026,7 +2063,7 @@ fn pages_view[p, faces, id = 'pages', fading = false]
             column = gui.overlay[column, gui.sized[gui.column[[come], gap = 0.0], p.view_w], anchor = 'top_left']
     body = gui.scroll[id, p.view_h, [gui.overlay[_ground[p.view_w, p.view_h, ''], column, anchor = 'top_left']]]
     i = p.at
-    if p.sections[i].slides gt 0 and p.move.what ne 'section'
+    if page_slide[p] gte 0 and p.move.what ne 'section'
         if page_arrow_shown[p, 'prev']
             body = gui.overlay[body, gui.drawn['`id`:prev', 0.0, 49.0, 76.0, _arrow_painted, words = 'prev `p.o.arrow_color`'], anchor = 'left']
         if page_arrow_shown[p, 'next']
@@ -3232,6 +3269,40 @@ test in_a_headset_the_stick_scrolls_the_sections_and_the_ray_reaches_the_dots[]
     p = _framed[p, _headset_at[3200.0, x, y, [_ray['down'], _ray['up']]]]
     p = _framed[p, _headset_at[4200.0, x, y, []]]
     page_index[p] eq 0
+
+test a_page_of_no_sections_is_drawn_and_moved_by_nothing[]
+    p = pages[slice[_three[], 0, 0], 900.0, 700.0, page_options[nav = true], t = 0.0]
+    p = _framed[p, _frame_of[0.0, []]]
+    p = _framed[p, _frame_of[16.0, [_key_of['ArrowDown'], _key_of['ArrowRight'], _key_of['End'], _wheel_of[450.0, 350.0, 100.0]]]]
+    p = page_inner[page_slide_right[page_move_to[p, 0, 32.0], 32.0], 40.0, 32.0]
+    page_index[p] eq -1 and page_slide[p] eq -1 and page_menu_active[p] eq '' and page_offset[p] eq 0.0
+    shown = gui.show_at[_frame_of[48.0, []], pages_view[p, _faces[], fading = true], 0.0, 0.0, 900.0, gui.dark[]]
+    'pages' in shown.boxes
+
+test a_section_hidden_or_not_there_is_not_moved_to[]
+    p = pages[[section[name = 'one'], section[name = 'two', hidden = true], section[name = 'three']], 900.0, 700.0, page_options[], t = 0.0]
+    p = pages_at[page_move_to[p, 1, 0.0], 1000.0]
+    p.at eq 0 and page_offset[p] eq 0.0
+    p = pages_at[page_silent_to[page_move_to[p, 7, 1000.0], 1, 1000.0], 2000.0]
+    p.at eq 0 and p.hash eq ''
+    p = pages_at[page_down[p, 2000.0], 3000.0]
+    p.at eq 2 and page_index[p] eq 1 and page_offset[p] eq 700.0
+
+--- (half way in a move of 700 ms, then the page made lower, and narrower)
+test a_page_resized_in_a_move_goes_on_to_where_its_section_now_is[]
+    p = page_move_to[pages[_three[], 900.0, 700.0, page_options[easing = 'linear'], t = 0.0], 1, 0.0]
+    p = page_resized[pages_at[p, 350.0], 900.0, 300.0, 350.0]
+    abs[p.y - 150.0] lt 0.001
+    abs[pages_at[p, 525.0].y - 225.0] lt 0.001
+    pages_at[p, 700.0].y eq 300.0
+    p = page_slide_right[page_silent_to[p, 2, 1000.0], 1000.0]
+    p = page_resized[pages_at[p, 1350.0], 400.0, 300.0, 1350.0]
+    abs[page_x_at[p, 2, 1350.0] - 200.0] lt 0.001
+    page_x_at[p, 2, 1700.0] eq 400.0
+    --- (a section scrolled to its foot, on a page then higher)
+    p = page_inner[pages[[section[content = 1400.0]], 900.0, 700.0, page_options[], t = 0.0], 700.0, 0.0]
+    p.inner eq [700.0]
+    page_resized[p, 900.0, 1000.0, 0.0].inner eq [400.0]
 
 fn _rows[n]
     out = [gui.text['row 0']]
