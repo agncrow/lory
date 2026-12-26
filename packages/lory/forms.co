@@ -1418,8 +1418,8 @@ fn passes[rule, value, fields]
         if not (arg in fields)
             return false
         if name eq 'match'
-            return v eq fields[arg]
-        return v ne fields[arg]
+            return v eq trim[fields[arg]]
+        return v ne trim[fields[arg]]
     if name eq 'regExp'
         return _found_by[v, arg]
     if name eq 'minCount' or name eq 'exactCount' or name eq 'maxCount'
@@ -2454,8 +2454,8 @@ fn masked_after[id, s, mask, shown]
 --- ---- a form: its fields' values, checked by their rules ----
 
 --- a form being filled: each field's value by its id, the words shown
---- under each (its first failed rule, '' none), the field the focus was
---- last seen in, when a field in error is to be checked again (200
+--- under each (its first failed rule, '' none), the field the focus is
+--- in, when a field in error is to be checked again (200
 --- milliseconds after typing stops), and what happened this
 --- frame: `sent` (checked and passing), `failed` (checked and not)
 struct Form [fields, errors, at, due, sent, failed]
@@ -2469,19 +2469,17 @@ fn form_of[fields]
 --- in a field (the first field that fails given the focus, where
 --- `focus_first`). A field is checked on its own as it is left (`on`
 --- 'blur'), as it is typed in ('input'), or, `on` 'submit', only once it
---- shows an error, after it is typed in or as it is left. A press on a
---- field's label (`labelled`) gives the field the focus.
+--- shows an error, after it is typed in or as it is left; one in error
+--- whose rule names another field (`match`), after that one is changed
+--- too. A press on a field's label (`labelled`) gives the field the focus.
 fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = true]
-    c = shown.canvas
-    px = lory.px[c]
-    t = lory.time[c]
+    t = lory.time[shown.canvas]
     f.sent = false
     f.failed = false
     sending = false
     filled = f.fields
     errors = f.errors
     due = f.due
-    left = ''
     for e in shown.events
         if _wanted[wants, e.id]
             changed = false
@@ -2496,13 +2494,13 @@ fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = t
             if e.act eq 'submit'
                 sending = true
             if changed
-                if f.at ne '' and f.at ne e.id
-                    left = f.at
-                f.at = e.id
                 if on eq 'input' or (e.act ne 'edit' and _showing[errors, e.id])
                     errors[e.id] = _first_failure[wants, e.id, filled]
                 else if _showing[errors, e.id]
                     due[e.id] = t + 200.0
+                for w in wants
+                    if w.field ne e.id and _names[w, e.id] and _showing[errors, w.field]
+                        due[w.field] = t + 200.0
         if e.id eq submit and e.act eq 'press'
             sending = true
         if e.act eq 'press' and ends[e.id, ':label']
@@ -2512,25 +2510,10 @@ fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = t
                 if named in filled
                     kept = filled[named]
                 gui.focus[named, kept]
-                f.at = named
     --- (the field the focus was in left: a press elsewhere, or Tab)
-    evs = lory.events[c]
-    i = 0
-    while i lt len[evs]
-        e = evs[i]
-        if e.on eq 'down' and f.at ne ''
-            if f.at in shown.boxes
-                b = shown.boxes[f.at]
-                x = e.x / px
-                y = e.y / px
-                if not (x gte b[0] and y gte b[1] and x lt b[0] + b[2] and y lt b[1] + b[3])
-                    left = f.at
-                    f.at = ''
-        if e.on eq 'key' and e.key eq 'Tab' and f.at ne ''
-            left = f.at
-            f.at = ''
-        i = i + 1
-    if left ne '' and (on eq 'blur' or _showing[errors, left])
+    left = f.at
+    f.at = _field_in[wants, gui.focused_id[], shown]
+    if left ne '' and left ne f.at and (on eq 'blur' or _showing[errors, left])
         errors[left] = _first_failure[wants, left, filled]
         due[left] = 0.0
     for w in wants
@@ -2549,15 +2532,55 @@ fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = t
         else
             f.failed = true
             if focus_first
-                kept = ''
-                if first in filled
-                    kept = filled[first]
-                gui.focus[first, kept]
+                part = _part_to_focus[first, shown]
+                if part eq first and first in filled
+                    gui.focus[first, filled[first]]
+                else
+                    gui.focus_only[part]
                 f.at = first
     f.fields = filled
     f.errors = errors
     f.due = due
     f
+
+--- whether one of the field's rules is measured against the other field
+fn _names[w, field]
+    for rule in w.rules
+        name = rule_name[rule]
+        if (name eq 'match' or name eq 'different') and rule_value[rule] eq field
+            return true
+    false
+
+--- the field a control of that id is, or is a part of (`code:2` of
+--- `code`), the longest name it begins with; '' for none. An open
+--- select's choices are the select's, though they hold no focus.
+fn _field_in[wants, at, shown]
+    best = ''
+    for w in wants
+        if w.field ne ''
+            if at eq w.field or (at eq '' and 'choices:`w.field`' in shown.boxes)
+                return w.field
+            if starts[at, '`w.field`:'] and len[w.field] gt len[best]
+                best = w.field
+    best
+
+--- the control a field's focus goes to: the field of a stepper or a
+--- combobox, the box of a code or the button of a group it holds, a
+--- masked field under its turn, else the control of that id
+fn _part_to_focus[field, shown]
+    held = recall['lory.gui', gui._fresh[]]
+    if field in held.roved and field in shown.boxes
+        return held.roved[field]
+    for id in keys[shown.boxes]
+        if starts[id, '`field`:field:']
+            return id
+    if field in shown.boxes
+        return field
+    for id in keys[shown.boxes]
+        if starts[id, '`field`:']
+            if int[slice[id, len[field] + 1, len[id]]].ok
+                return id
+    field
 
 fn _wanted[wants, id]
     hit = false
@@ -3784,6 +3807,66 @@ test a_form_checks_a_field_as_it_is_left_when_asked_to[]
     typing = form_after[typing, _wants[], _shown[_signup[typing], _press_on[first, 'email']], on = 'input']
     typing = form_after[typing, _wants[], _shown[_signup[typing], _one_of[_text['a']]], on = 'input']
     error_of[typing, 'email'] eq rule_says['email', 'Email']
+
+test a_field_entered_and_left_untouched_is_checked_when_asked_to[]
+    f = form_of[map['name' = '', 'email' = '', 'agree' = '']]
+    first = _first[_signup[f]]
+    f = form_after[f, _wants[], _shown[_signup[f], _press_on[first, 'name']], on = 'blur']
+    f.at eq 'name' and error_of[f, 'name'] eq ''
+    f = form_after[f, _wants[], _shown[_signup[f], _one_of[_key['Tab']]], on = 'blur']
+    f.at eq 'email'
+    error_of[f, 'name'] eq rule_says['empty', 'Name']
+    error_of[f, 'email'] eq ''
+    f = form_after[f, _wants[], _shown[_signup[f], _press[899.0, 699.0]], on = 'blur']
+    error_of[f, 'email'] eq rule_says['email', 'Email']
+
+fn _twice[]
+    [want['secret', 'A password', ['minLength[3]']], want['again', 'The password again', ['match[secret]']]]
+
+fn _secrets[f]
+    gui.column[[gui.field['secret', f.fields['secret']], gui.field['again', f.fields['again']], gui.button['submit', 'Send']]]
+
+test a_field_that_must_match_another_is_checked_again_as_the_other_changes[]
+    f = form_of[map['secret' = 'abcd', 'again' = 'abc']]
+    first = _first[_secrets[f]]
+    f = form_after[f, _twice[], _shown[_secrets[f], _press_on[first, 'submit']]]
+    f.failed and error_of[f, 'again'] ne ''
+    f = form_after[f, _twice[], _shown[_secrets[f], _press_on[first, 'secret'], t = 1000.0]]
+    f = form_after[f, _twice[], _shown[_secrets[f], _one_of[_key['Backspace']], t = 1100.0]]
+    f.fields['secret'] eq 'abc'
+    f = form_after[f, _twice[], _shown[_secrets[f], [], t = 1400.0]]
+    error_of[f, 'again'] eq ''
+    --- (white space round either is left out, as it is of every value)
+    passes['match[secret]', 'abc ', map['secret' = 'abc ']]
+    not passes['different[secret]', 'abc', map['secret' = ' abc']]
+
+fn _parted[]
+    [want['size', 'A size', ['empty']], want['country', 'A country', ['empty']], want['pin', 'The code', ['exactLength[4]']], want['tel', 'A phone', ['empty']]]
+
+fn _parted_page[]
+    size = gui.select['size', ['Small', 'Large'], '']
+    gui.column[[size, combobox['country', combo_of[''], ['Chile', 'Peru']], otp['pin', code_of['1'], size = 4], masked['tel', masked_of['', 'phone'], 'phone'], gui.button['submit', 'Send']]]
+
+--- where the focus stands once a form of these values is sent
+fn _focus_sent[size, country, pin]
+    f = form_of[map['size' = size, 'country' = country, 'pin' = pin, 'tel' = '']]
+    first = _first[_parted_page[]]
+    form_after[f, _parted[], _shown[_parted_page[], _press_on[first, 'submit']]]
+    gui.focused_id[]
+
+test a_form_sent_gives_the_focus_to_a_failing_control_of_several_parts[]
+    _focus_sent['', '', ''] eq 'size'
+    _focus_sent['Small', '', ''] eq 'country:field:0'
+    _focus_sent['Small', 'Peru', '1'] eq 'pin:0'
+    _focus_sent['Small', 'Peru', '1234'] eq 'tel:0'
+    --- (and tells which field a part is of: the combobox left is checked)
+    f = form_of[map['size' = 'Small', 'country' = '', 'pin' = '', 'tel' = '']]
+    first = _first[_parted_page[]]
+    f = form_after[f, _parted[], _shown[_parted_page[], _press_on[first, 'country:field:0']], on = 'blur']
+    f.at eq 'country'
+    f = form_after[f, _parted[], _shown[_parted_page[], _one_of[_key['Tab']]], on = 'blur']
+    f.at eq 'pin' and error_of[f, 'country'] ne ''
+    gui.unfocus[]
 
 test fields_set_aside_together_take_no_input[]
     tree = fieldset['Delivery', [gui.field['street', ''], gui.button['send', 'Send']], disabled = true]
