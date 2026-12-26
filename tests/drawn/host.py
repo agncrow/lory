@@ -8,6 +8,7 @@ and a lost connection or a late answer is made on purpose:
 
 - a send is numbered, and the program told its number and its event; the
   server's answers are handed on, one that says only that number too;
+- a title that comes by itself is the tab's;
 
     python3 -I tests/drawn/host.py      (from the repository's root)
 
@@ -135,6 +136,7 @@ def checked(got, base):
         (got.get('sent'), [{'event': '__field:one', 'value': 'x', 'seq': 1}, {'event': 'add', 'seq': 2}], 'a send is numbered'),
         (got.get('numbers'), [{'type': 'sent', 'seq': 1, 'event': '__field:one'}, {'type': 'sent', 'seq': 2, 'event': 'add'}], 'and the program told its number and its event'),
         (got.get('answered'), [{'type': 'ack', 'ack': 2}], 'an answer that says only its number is handed on'),
+        (got.get('title_alone'), 'A, done · drawn', "a title that comes by itself is the tab's"),
         (got.get('token'), 'S1', 'and its session'),
         (got.get('anew'), ['ack'], 'what was sent on the one before is answered by it'),
     ]
@@ -208,7 +210,7 @@ def main():
         for f in failures:
             print('✗', f)
         if not failures:
-            print("✓ the drawn page's host: sends and answers")
+            print("✓ the drawn page's host: sends and answers, titles")
         return 1 if failures else 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)

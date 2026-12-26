@@ -309,8 +309,9 @@ function connect() {
         keep(ticks, { bytes, ms: null, kind: msg.type }, 400);
       }
       last_bytes = bytes;
-      if (msg.head && msg.head.title) document.title = msg.head.title + ' · drawn';
     }
+    // (with an answer, or alone where the title is all that changed)
+    if (msg.head) document.title = (msg.head.title || path) + ' · drawn';
     // (the last tree as it came: what a profile hands the program again,
     // `studio.py profile --each`)
     if (msg.type === 'tree') { heard_lately.length = 0; window.drawn_tree_text = e.data; }
