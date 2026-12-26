@@ -1901,17 +1901,22 @@ fn _tokens[t]
             i = i + 1
     out
 
---- whether a name is a cell's: one capital letter and one or two digits
-fn _is_cell_name[name]
-    chars = split[name, '']
-    if len[chars] lt 2 or len[chars] gt 3
-        return false
+--- the cell a word of a formula names, '' for none: one capital letter
+--- and the row's number, of one or two digits, or of more where the sheet
+--- has that row
+fn _cell_named[s, word]
+    chars = split[word, '']
+    if len[chars] lt 2 or len[chars] gt 8
+        return ''
     if not (chars[0] gte 'A' and chars[0] lte 'Z')
-        return false
+        return ''
     for ch in slice[chars, 1, len[chars]]
         if not _is_digit[ch]
-            return false
-    true
+            return ''
+    row = int[slice[word, 1, len[word]]]
+    if len[chars] gt 3 and row gte s.rows
+        return ''
+    '`chars[0]``row`'
 
 --- JavaScript's Number() of a cell's value
 fn _as_number[v]
@@ -1968,18 +1973,16 @@ fn _failed[rd]
     rd.value = _error[]
     rd
 
---- a primary: a number, a cell's name, or a formula in brackets
-fn _primary[s, rd, depth]
+--- a primary: a number, a cell's name (`known` holds what the cells a
+--- formula reads were worked out to), or a formula in brackets
+fn _primary[rd, known]
     tok = _token_at[rd]
     if starts[tok, '#']
         rd.value = dt.number[dt.text_number[slice[tok, 1, len[tok]]]]
         rd.at = rd.at + 1
         return rd
     if starts[tok, '@']
-        name = slice[tok, 1, len[tok]]
-        if not _is_cell_name[name]
-            return _failed[rd]
-        v = cell_result[s, name, depth + 1]
+        v = known[slice[tok, 1, len[tok]]]
         if v.is eq 'error'
             return _failed[rd]
         rd.value = v
@@ -1987,7 +1990,7 @@ fn _primary[s, rd, depth]
         return rd
     if tok eq '('
         rd.at = rd.at + 1
-        rd = _sum[s, rd, depth]
+        rd = _sum[rd, known]
         if rd.failed or _token_at[rd] ne ')'
             return _failed[rd]
         rd.at = rd.at + 1
@@ -1995,11 +1998,11 @@ fn _primary[s, rd, depth]
     _failed[rd]
 
 --- a sign before a primary (`-`, `+`), each a JavaScript unary operator
-fn _signed[s, rd, depth]
+fn _signed[rd, known]
     tok = _token_at[rd]
     if tok eq '-' or tok eq '+'
         rd.at = rd.at + 1
-        rd = _signed[s, rd, depth]
+        rd = _signed[rd, known]
         if rd.failed
             return rd
         x = _as_number[rd.value]
@@ -2009,26 +2012,26 @@ fn _signed[s, rd, depth]
                 x = -1.0 * _as_number[rd.value]
         rd.value = dt.number[x]
         return rd
-    _primary[s, rd, depth]
+    _primary[rd, known]
 
-fn _product[s, rd, depth]
-    rd = _signed[s, rd, depth]
+fn _product[rd, known]
+    rd = _signed[rd, known]
     while not rd.failed and (_token_at[rd] eq '*' or _token_at[rd] eq '/' or _token_at[rd] eq '%')
         op = _token_at[rd]
         left = rd.value
         rd.at = rd.at + 1
-        rd = _signed[s, rd, depth]
+        rd = _signed[rd, known]
         if not rd.failed
             rd.value = _applied[op, left, rd.value]
     rd
 
-fn _sum[s, rd, depth]
-    rd = _product[s, rd, depth]
+fn _sum[rd, known]
+    rd = _product[rd, known]
     while not rd.failed and (_token_at[rd] eq '+' or _token_at[rd] eq '-')
         op = _token_at[rd]
         left = rd.value
         rd.at = rd.at + 1
-        rd = _product[s, rd, depth]
+        rd = _product[rd, known]
         if not rd.failed
             rd.value = _applied[op, left, rd.value]
     rd
@@ -2041,9 +2044,39 @@ fn _sum[s, rd, depth]
 --- that reads a cell that reads itself again, is an error (`#ERROR`).
 --- Arithmetic is JavaScript's: `+` joins words, the rest read words as
 --- Number() does.
+--- (`depth` is read no more: a circle is known by its cells, not by how
+--- long the chain to it is.)
 fn cell_result[s, name, depth = 0]
-    if depth gt 64
-        return _error[]
+    _worked_out[s, [name]][name]
+
+--- a cell's words read into the tokens of its formula, each name in it
+--- the cell's it reads (`?` for a word that names none); no tokens for a
+--- cell that holds no formula
+fn _formula_of[s, name]
+    out = _no_texts[]
+    t = raw_of[s, name]
+    if starts[t, '=']
+        for tok in _tokens[slice[t, 1, len[t]]]
+            if starts[tok, '@']
+                named = _cell_named[s, slice[tok, 1, len[tok]]]
+                if named eq ''
+                    out = push[out, '?']
+                else
+                    out = push[out, '@`named`']
+            else
+                out = push[out, tok]
+    out
+
+--- the names of the cells a formula's tokens read, each once
+fn _cells_read[toks]
+    out = _no_texts[]
+    for tok in toks
+        if starts[tok, '@'] and not (slice[tok, 1, len[tok]] in out)
+            out = push[out, slice[tok, 1, len[tok]]]
+    out
+
+--- what a cell holds, the cells its formula reads being in `known`
+fn _result_from[s, name, toks, known]
     t = raw_of[s, name]
     if not starts[t, '=']
         if t ne ''
@@ -2051,13 +2084,50 @@ fn cell_result[s, name, depth = 0]
             if x eq x
                 return dt.number[x]
         return dt.words[t]
-    toks = _tokens[slice[t, 1, len[t]]]
     if len[toks] eq 0 or '?' in toks
         return _error[]
-    rd = _sum[s, Reading[toks, 0, dt.missing[], false], depth]
+    rd = _sum[Reading[toks, 0, dt.missing[], false], known]
     if rd.failed or rd.at ne len[toks]
         return _error[]
     rd.value
+
+--- What cells hold, by name, with every cell their formulas read: each
+--- worked out once, after the cells it reads. (A column that compounds
+--- reads the cell above it twice: worked out again for each reading, it
+--- would take twice as long with every row.) The cells that wait for
+--- others are kept in a list and not in calls inside calls, so a chain
+--- may be as long as the sheet. A cell met again while it waits reads
+--- itself, by whatever way round: an error, as is every cell on the way.
+fn _worked_out[s, names]
+    known = map['' = dt.missing[]]
+    waits = map['' = true]
+    waiting = _no_texts[]
+    for name in names
+        waiting = push[waiting, name]
+    while len[waiting] gt 0
+        name = waiting[len[waiting] - 1]
+        if name in known and name ne ''
+            waiting = pop[waiting]
+        else
+            toks = _formula_of[s, name]
+            circle = false
+            needs = _no_texts[]
+            if not (name in waits) or name eq ''
+                waits = set[waits, name, true]
+                for r in _cells_read[toks]
+                    if not (r in known)
+                        if r in waits
+                            circle = true
+                        needs = push[needs, r]
+            if circle
+                known = set[known, name, _error[]]
+                waiting = pop[waiting]
+            else if len[needs] gt 0
+                waiting = concat[waiting, needs]
+            else
+                known = set[known, name, _result_from[s, name, toks, known]]
+                waiting = pop[waiting]
+    known
 
 --- what a cell shows: its value as JavaScript writes it, or `#ERROR`
 fn cell_shown[s, name]
@@ -2070,7 +2140,22 @@ fn cell_shown[s, name]
 --- numbers' sum and their mean (NaN when none does).
 struct Tally [count, numbers, total, mean]
 
+--- the names of a rectangle's cells that hold something
+fn _names_in[s, top, bottom, left, right]
+    out = _no_texts[]
+    r = top
+    while r lte bottom
+        c = left
+        while c lte right
+            name = cell_name[c, r]
+            if raw_of[s, name] ne ''
+                out = push[out, name]
+            c = c + 1
+        r = r + 1
+    out
+
 fn sheet_tally[s, top, bottom, left, right]
+    known = _worked_out[s, _names_in[s, top, bottom, left, right]]
     count = 0
     numbers = 0
     total = 0.0
@@ -2081,7 +2166,7 @@ fn sheet_tally[s, top, bottom, left, right]
             name = cell_name[c, r]
             if raw_of[s, name] ne ''
                 count = count + 1
-                v = cell_result[s, name]
+                v = known[name]
                 if v.is eq 'number' and v.num eq v.num
                     numbers = numbers + 1
                     total = total + v.num
@@ -2102,6 +2187,7 @@ fn sheet_table[s]
         letter = slice[_letters[], i, i + 1]
         columns = push[columns, dt.column[letter, letter, sortable = false, size = 120.0]]
         i = i + 1
+    known = _worked_out[s, _names_in[s, 0, s.rows - 1, 0, s.columns - 1]]
     rows = _no_rows[]
     r = 0
     while r lt s.rows
@@ -2109,7 +2195,9 @@ fn sheet_table[s]
         c = 0
         while c lt s.columns
             name = cell_name[c, r]
-            v = cell_result[s, name]
+            v = dt.words['']
+            if name in known
+                v = known[name]
             if v.is eq 'error'
                 v = dt.words['#ERROR']
             cells = set[cells, slice[_letters[], c, c + 1], v]
@@ -3111,6 +3199,57 @@ test a_sheet_works_out_its_formulas_and_undoes_a_step[]
     tally = sheet_tally[s, 0, 1, 0, 1]
     tally.count eq 3
     tally.total eq 14.0
+
+--- a sheet of `n` rows whose column A each reckons from the cell above it
+fn _chained[n, first, rest]
+    s = sheet[columns = 5, rows = n]
+    s = sheet_set[s, 'A0', first]
+    i = 1
+    while i lt n
+        s = sheet_set[s, 'A`i`', replace[rest, 'above', 'A`i - 1`']]
+        i = i + 1
+    s
+
+test a_column_that_compounds_is_worked_out_a_cell_at_a_time[]
+    --- (each cell reads the one above twice: worked out again for every
+    --- reading, forty rows would take two to the fortieth readings)
+    s = _chained[40, '1', '=above+above']
+    cell_shown[s, 'A39'] eq '549755813888'
+    tally = sheet_tally[s, 0, 39, 0, 4]
+    tally.numbers eq 40
+    tally.total eq 1099511627775.0
+    sheet_table[s].rows[39].cells['A'].num eq 549755813888.0
+
+test a_chain_of_cells_may_be_as_long_as_the_sheet[]
+    s = _chained[90, '1', '=above+1']
+    cell_shown[s, 'A64'] eq '65'
+    cell_shown[s, 'A65'] eq '66'
+    cell_shown[s, 'A89'] eq '90'
+
+test a_formula_reads_a_row_past_the_hundredth_and_a_row_written_with_a_nought[]
+    s = sheet[columns = 5, rows = 200]
+    s = sheet_set[s, 'A100', '7']
+    s = sheet_set[s, 'A7', '3']
+    s = sheet_set[s, 'B0', '=A100+1']
+    s = sheet_set[s, 'B1', '=A07+1']
+    s = sheet_set[s, 'B2', '=A200']
+    cell_shown[s, 'B0'] eq '8'
+    cell_shown[s, 'B1'] eq '4'
+    cell_shown[s, 'B2'] eq '#ERROR'
+    sheet_table[s].rows[0].cells['B'].num eq 8.0
+
+test cells_that_read_each_other_in_a_circle_are_errors_and_the_rest_are_not[]
+    s = sheet[]
+    for cell in [['A0', '=A1'], ['A1', '=A2+1'], ['A2', '=A0'], ['B0', '=A1*2'], ['B1', '=B1'], ['C0', '5'], ['C1', '=C0+C0'], ['C2', '=C1+C0']]
+        s = sheet_set[s, cell[0], cell[1]]
+    for name in ['A0', 'A1', 'A2', 'B0', 'B1']
+        cell_shown[s, name] eq '#ERROR'
+    cell_shown[s, 'C1'] eq '10'
+    cell_shown[s, 'C2'] eq '15'
+    --- (the circle broken, every cell of it reads again)
+    s = sheet_set[s, 'A2', '4']
+    cell_shown[s, 'A0'] eq '5'
+    cell_shown[s, 'B0'] eq '10'
 
 test a_feed_changes_cells_in_place_and_they_flash_the_way_they_went[]
     g = grid['live', _sample[]]
