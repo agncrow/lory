@@ -1,23 +1,35 @@
 --- CRUD: names (surname, then name) in a list filtered by the start of
 --- the surname; the one chosen fills the fields, and Create, Update and
---- Delete change the list as the fields say.
+--- Delete change the list as the fields say. No name is in the list twice
+--- (spaces round a name do not make it another), and Update and Delete
+--- are for the entry chosen: one the filter hides is chosen no more.
 use lory
 use lory.gui
 use common
 
-struct Crud [names, selected, prefix, first, last]
+--- an entry of the list
+struct Person [last, first]
+
+--- the entries, the one chosen (as the list writes it, '' for none), the
+--- filter, and the two fields
+struct Crud [people, selected, prefix, first, last]
 
 fn fresh[]
-    Crud[['Emil, Hans', 'Mustermann, Max', 'Tisch, Roman'], '', '', '', '']
+    Crud[[Person['Emil', 'Hans'], Person['Mustermann', 'Max'], Person['Tisch', 'Roman']], '', '', '', '']
+
+--- an entry as the list writes it
+fn _whole[p]
+    '`p.last`, `p.first`'
 
 fn ticked[s, c]
     s
 
---- the names whose start is the prefix (in either case)
+--- the entries' names whose start is the prefix (in either case)
 fn filtered[s]
     want = lower[s.prefix]
     out = slice[[''], 0, 0]
-    for n in s.names
+    for p in s.people
+        n = _whole[p]
         if starts[lower[n], want]
             out = push[out, n]
     out
@@ -28,29 +40,36 @@ fn controls[s, c, room]
         rows = push[rows, gui.item['crud:names:`n`', [gui.text[n]], chosen = n eq s.selected, words = n]]
     list = common.named[gui.sized[gui.panel[[gui.scroll['crud:list', 5.0 * 32.0 + 4.0 * 2.0, rows]], gap = 0.0, pad = 2.0], 224.0], 'crud:names']
     fields = gui.column[[gui.row[[gui.sized[gui.text['Name:'], 70.0], gui.field['crud:first', s.first]], gap = 8.0], gui.row[[gui.sized[gui.text['Surname:'], 70.0], gui.field['crud:last', s.last]], gap = 8.0]], gap = 10.0]
-    buttons = gui.row[[gui.button['crud:create', 'Create'], gui.button['crud:update', 'Update'], gui.button['crud:delete', 'Delete']], gap = 6.0]
-    gui.column[[gui.sized[gui.field['crud:prefix', s.prefix, hint = 'Filter prefix'], 224.0], gui.row[[list, fields], gap = 16.0, align = 'start'], buttons], gap = 12.0]
+    update = gui.button['crud:update', 'Update']
+    delete = gui.button['crud:delete', 'Delete']
+    if s.selected eq ''
+        update = gui.disabled[update]
+        delete = gui.disabled[delete]
+    buttons = gui.row[[gui.button['crud:create', 'Create'], update, delete], gap = 6.0]
+    gui.column[[gui.sized[gui.field['crud:prefix', s.prefix, hint = 'Filter prefix'], 224.0], gui.row[[list, fields], gap = 16.0, align = 'start', wrap = true], buttons], gap = 12.0]
 
---- the choice changed: the fields filled from it (the surname before
---- ', ', the name after it: a name of no ', ' fills the surname alone)
+--- an entry chosen: the fields filled from it
 fn _chosen[s, name]
-    if name eq s.selected
+    i = _place[s.people, name]
+    if i lt 0
         return s
     s.selected = name
-    parts = split[name, ', ']
-    s.last = parts[0]
-    s.first = ''
-    if len[parts] gt 1
-        s.first = parts[1]
+    s.last = s.people[i].last
+    s.first = s.people[i].first
     s
 
 fn _valid[s]
     trim[s.first] ne '' and trim[s.last] ne ''
 
-fn _place[names, name]
+--- what the fields hold, as an entry
+fn _typed[s]
+    Person[trim[s.last], trim[s.first]]
+
+--- the place of the entry the list writes so, or -1
+fn _place[people, name]
     i = 0
-    while i lt len[names]
-        if names[i] eq name
+    while i lt len[people]
+        if _whole[people[i]] eq name
             return i
         i = i + 1
     -1
@@ -65,36 +84,27 @@ fn handled[s, shown, c]
             s.last = ev.words
         if starts[ev.id, 'crud:names:'] and ev.act eq 'press'
             s = _chosen[s, ev.words]
+        whole = _whole[_typed[s]]
+        i = _place[s.people, s.selected]
         if ev.id eq 'crud:create' and ev.act eq 'press' and _valid[s]
-            whole = '`s.last`, `s.first`'
-            if not (whole in s.names)
-                s.names = push[s.names, whole]
+            if _place[s.people, whole] lt 0
+                s.people = push[s.people, _typed[s]]
+                s.selected = ''
                 s.first = ''
                 s.last = ''
-        if ev.id eq 'crud:update' and ev.act eq 'press' and _valid[s] and s.selected ne ''
-            i = _place[s.names, s.selected]
-            whole = '`s.last`, `s.first`'
-            if i gte 0
-                names = s.names
-                names[i] = whole
-                s.names = names
-            s = _chosen[s, whole]
-        if ev.id eq 'crud:delete' and ev.act eq 'press' and s.selected ne ''
-            i = _place[s.names, s.selected]
-            --- (a name not in the list takes the last away)
-            if i lt 0
-                i = len[s.names] - 1
-            if i gte 0
-                kept = slice[[''], 0, 0]
-                j = 0
-                while j lt len[s.names]
-                    if j ne i
-                        kept = push[kept, s.names[j]]
-                    j = j + 1
-                s.names = kept
+        if ev.id eq 'crud:update' and ev.act eq 'press' and _valid[s] and i gte 0
+            if whole eq s.selected or _place[s.people, whole] lt 0
+                people = s.people
+                people[i] = _typed[s]
+                s.people = people
+                s = _chosen[s, whole]
+        if ev.id eq 'crud:delete' and ev.act eq 'press' and i gte 0
+            s.people = concat[slice[s.people, 0, i], slice[s.people, i + 1, len[s.people]]]
             s.selected = ''
             s.first = ''
             s.last = ''
+    if not (s.selected in filtered[s])
+        s.selected = ''
     s
 
 fn seen[s, tree]
@@ -113,6 +123,39 @@ fn seen[s, tree]
     out['last'] = common.words_by[tree, 'crud:last']
     out['prefix'] = common.words_by[tree, 'crud:prefix']
     out
+
+--- ---- tests ----
+
+--- the state after events of the page's controls: each its id's end, its
+--- act and its words
+fn _after[s, events]
+    c = lory.begin[json['{"t": 0, "width": 800, "height": 600, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 800, "height": 600, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+    told = for e in events
+        gui.Event['crud:`e[0]`', e[1], e[2], 0.0]
+    handled[s, gui.Shown[c, told, map['' = [0.0]]], c]
+
+test a_name_is_in_the_list_once[]
+    s = _after[fresh[], [['names:Emil, Hans', 'press', 'Emil, Hans'], ['last', 'edit', 'Tisch'], ['first', 'edit', ' Roman '], ['update', 'press', '']]]
+    filtered[s] eq ['Emil, Hans', 'Mustermann, Max', 'Tisch, Roman']
+    s = _after[s, [['create', 'press', '']]]
+    len[s.people] eq 3
+
+test delete_takes_no_name_the_filter_hides[]
+    s = _after[fresh[], [['names:Emil, Hans', 'press', 'Emil, Hans'], ['prefix', 'edit', 'T']]]
+    s.selected eq ''
+    s = _after[s, [['delete', 'press', '']]]
+    len[s.people] eq 3
+
+test a_name_with_a_comma_fills_the_fields_as_it_was_typed[]
+    s = _after[fresh[], [['last', 'edit', 'Smith, Jr'], ['first', 'edit', 'John'], ['create', 'press', '']]]
+    s = _after[s, [['names:Smith, Jr, John', 'press', 'Smith, Jr, John']]]
+    s.last eq 'Smith, Jr'
+    s.first eq 'John'
+    --- (created with an entry chosen, the fields are emptied and nothing is
+    --- chosen: pressed again, it fills them again)
+    s = _after[s, [['first', 'edit', 'Jane'], ['create', 'press', ''], ['names:Smith, Jr, John', 'press', 'Smith, Jr, John']]]
+    s.first eq 'John'
+    len[s.people] eq 5
 
 --- (a tree shown here, though nothing calls this, lets Crow type the
 --- painters this module hands to gui: a function held in a node is typed
