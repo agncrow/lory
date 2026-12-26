@@ -156,11 +156,12 @@ def page_said(build, module, driver):
 def scales():
     """The knot scaled and mirrored by matrices, held to the same solids."""
     crow = os.environ.get('CROW') or shutil.which('crow')
-    built = subprocess.run([crow, 'build', '--target', 'web', SCALED], cwd=ROOT, capture_output=True, text=True)
+    beside = os.path.dirname(SCALED)    # (the page is written where crow is run)
+    built = subprocess.run([crow, 'build', '--target', 'web', os.path.basename(SCALED)], cwd=beside, capture_output=True, text=True)
     if built.returncode != 0:
         print('✗ tests/geometry/scaled.co does not build:\n' + (built.stderr or built.stdout)[-2000:])
         return 1
-    got = page_said(os.path.join(ROOT, 'tests', 'geometry', 'scaled_web'), 'scaled.wasm', HALVES)
+    got = page_said(os.path.join(beside, 'scaled_web'), 'scaled.wasm', HALVES)
     if got is None:
         return 1
     failures = []
