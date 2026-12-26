@@ -1,10 +1,12 @@
 --- A chart read from a chart configuration (`{type, data, options}`,
 --- parsed JSON): its datasets with their values in each of the forms
 --- a configuration takes (numbers, `{x, y, r}` points, `[start, end]` floating
---- bars, labels for a category axis), its axes as a configuration makes them
---- (those the options name, then those its datasets need), and the options
---- of its legend, titles, tooltip, interactions, layout, animation and
---- decimation. What a configuration leaves out takes its default.
+--- bars; a text is a label on a category axis, a date or milliseconds on
+--- a time axis and a number on any other), its axes as a configuration makes
+--- them (those the options name, then those its datasets need), and the
+--- options of its legend, titles, tooltip, interactions, layout, animation
+--- and decimation. What a configuration leaves out, or gives as something
+--- it cannot be, takes its default.
 ---
 --- A parsed object keeps no order, so the axes the options name come in
 --- the order of their ids, not in the order written. Where
@@ -13,6 +15,7 @@
 use math
 use lory
 use charts_model
+use charts_time
 
 --- the chart a configuration describes, kept under `id` (a
 --- bar chart of nothing where it cannot be read)
@@ -28,9 +31,10 @@ fn _chart_read[id, config]
     options = _part[config, 'options']
     labels = _labels_of[data]
     ch = charts_model.chart_of[id, kind, labels]
-    ch.index_axis = _text[options, 'indexAxis', 'x']
-    ch.axes = _axes_from[kind, ch.index_axis, data, options, labels]
-    ch.sets = _sets_from[ch, data, options]
+    ch.index_axis = _one_of[options, 'indexAxis', ['x', 'y'], 'x']
+    ch.axes = _axes_from[kind, ch.index_axis, data, options]
+    ch = _sets_from[ch, data]
+    ch.axes = _labels_bound[ch, _part[options, 'scales']]
     ch = _options_from[ch, options]
     ch
 
@@ -83,6 +87,13 @@ fn _text[j, name, default]
         return default
     '`v`'
 
+--- the text under `name` where it is one of `known`
+fn _one_of[j, name, known, default]
+    words = _text[j, name, default]
+    if words in known
+        return words
+    default
+
 fn _flag[j, name, default]
     v = j[name]
     if not v.ok
@@ -126,14 +137,20 @@ fn _words_item[list, i]
         return str[0.0 + v]
     ''
 
---- how many items the list under `name` holds (0 where it is none)
-fn _count[j, name]
-    v = j[name]
-    if not v.ok
-        return 0
-    if type[v] ne 'array'
-        return 0
-    len[v]
+--- the `i`th item of a list as a label: one of several lines written in one
+fn _label_item[list, i]
+    if _item_kind[list, i] ne 'array'
+        return _words_item[list, i]
+    lines = _item_list[list, i]
+    out = ''
+    k = 0
+    while k lt len[lines]
+        line = _words_item[lines, k]
+        if k gt 0
+            out = '`out` '
+        out = '`out``line`'
+        k = k + 1
+    out
 
 --- the lines under `name`: a text, or a list of texts
 fn _lines[j, name]
@@ -216,10 +233,9 @@ fn _colours[j, name]
     out = charts_model.no_colors[]
     k = _kind[j, name]
     if k eq 'array'
-        v = j[name]
-        n = _count[j, name]
+        v = _list_part[j, name]
         i = 0
-        while i lt n
+        while i lt len[v]
             out = push[out, charts_model.css[_words_item[v, i]]]
             i = i + 1
         return out
@@ -238,12 +254,9 @@ fn _numbers[j, name]
     k = _kind[j, name]
     if k eq 'int' or k eq 'float'
         return push[out, _num[j, name, 0.0]]
-    if k ne 'array'
-        return out
-    v = j[name]
-    n = _count[j, name]
+    v = _list_part[j, name]
     i = 0
-    while i lt n
+    while i lt len[v]
         out = push[out, _number_item[v, i]]
         i = i + 1
     out
@@ -252,27 +265,26 @@ fn _numbers[j, name]
 
 fn _labels_of[data]
     out = slice[[''], 0, 0]
-    if _kind[data, 'labels'] ne 'array'
-        return out
-    v = data['labels']
-    n = _count[data, 'labels']
+    v = _list_part[data, 'labels']
     i = 0
-    while i lt n
-        out = push[out, _words_item[v, i]]
+    while i lt len[v]
+        out = push[out, _label_item[v, i]]
         i = i + 1
     out
 
-fn _sets_from[ch, data, options]
-    out = slice[[charts_model.dataset['bar', '', charts_model.no_numbers[]]], 0, 0]
-    if _kind[data, 'datasets'] ne 'array'
-        return out
-    v = data['datasets']
-    n = _count[data, 'datasets']
+--- the chart with its datasets, and with each category their points name
+--- that is not among the labels put after them
+fn _sets_from[ch0, data]
+    ch = ch0
+    v = _list_part[data, 'datasets']
     i = 0
-    while i lt n
-        out = push[out, _set_from[ch, _item_part[v, i], options]]
+    while i lt len[v]
+        d = _item_part[v, i]
+        for along in ['x', 'y']
+            ch = _categories_met[ch, d, along]
+        ch.sets = push[ch.sets, _set_from[ch, d]]
         i = i + 1
-    out
+    ch
 
 --- the `i`th item of a list where it is an object, an empty object where
 --- it is not
@@ -284,52 +296,120 @@ fn _item_part[list, i]
         return _empty[list, '{}']
     v
 
---- the labels a dataset's texts are found among on the axis `id`: that
---- axis's own, or the chart's
-fn _labels_for[ch, id]
+--- how an axis reads what stands on it: its kind, its labels (its own, or
+--- the chart's) and, by their words, where each of those stands (`places`:
+--- -1 for one that stands more than once)
+struct Reading [form, labels, places]
+
+fn _reading_of[ch, id]
     k = charts_model.axis_at[ch, id]
-    if k gte 0 and len[ch.axes[k].labels] gt 0
-        return ch.axes[k].labels
-    ch.labels
+    form = 'linear'
+    labels = ch.labels
+    if k gte 0
+        form = ch.axes[k].form
+        if len[ch.axes[k].labels] gt 0
+            labels = ch.axes[k].labels
+    places = map[]
+    if form eq 'category'
+        for i in range[len[labels]]
+            words = labels[i]
+            if words in places
+                places[words] = -1
+            else
+                places[words] = i
+    Reading[form, labels, places]
 
---- where a text stands among labels: its place where it stands once, the
---- place it is given (`at`) where it stands more than once, nan where it
---- stands nowhere
-fn _label_place[labels, words, at]
-    first = -1
-    count = 0
-    i = 0
-    while i lt len[labels]
-        if labels[i] eq words
-            if first lt 0
-                first = i
-            count = count + 1
-        i = i + 1
-    if first lt 0
+--- where a label stands: its place where it stands once, the place it is
+--- given (`at`) where it stands more than once, nan where it stands nowhere
+fn _label_place[how, words, at]
+    if words not in how.places
         return nan
-    if count gt 1
+    if how.places[words] lt 0
         return at
-    0.0 + first
+    0.0 + how.places[words]
 
---- the value under `name` (or the list's `i`th): a number, or a text read
---- among the labels of its axis; nan for none
-fn _value_at[j, name, labels, at]
-    k = _kind[j, name]
-    if k eq 'str'
-        return _label_place[labels, _text[j, name, ''], at]
-    _num[j, name, nan]
+--- a text as an axis reads it: a label's place, a time, or a number
+fn _text_value[how, words, at]
+    if how.form eq 'category'
+        return _label_place[how, words, at]
+    if how.form eq 'time' or how.form eq 'timeseries'
+        return charts_time.time_read[words]
+    _parsed[words]
 
-fn _value_item[list, i, labels, at]
+--- a number as an axis reads it: the place of the label it is, where a
+--- category axis has one
+fn _number_value[how, v, at]
+    if how.form eq 'category' and v eq v
+        k = _label_place[how, str[v], at]
+        if k eq k
+            return k
+    v
+
+--- the value under `name` (or the list's `i`th) as its axis reads it; nan
+--- for none
+fn _value_at[j, name, how, at]
+    if _kind[j, name] eq 'str'
+        return _text_value[how, _text[j, name, ''], at]
+    _number_value[how, _num[j, name, nan], at]
+
+fn _value_item[list, i, how, at]
     v = list[i]
     if not v.ok
         return nan
     if type[v] eq 'str'
-        return _label_place[labels, '`v`', at]
+        return _text_value[how, '`v`', at]
     if type[v] ne 'int' and type[v] ne 'float'
         return nan
     0.0 + v
 
-fn _set_from[ch, d, options]
+--- the chart with each category a dataset's values name `along` its axis
+--- (x or y) that is not among that axis's labels put after them, in the
+--- order they come
+fn _categories_met[ch0, d, along]
+    ch = ch0
+    v = _list_part[d, 'data']
+    form = _text[d, 'type', ch.form]
+    if charts_model.round_kind[form]
+        return ch
+    id = _text[d, '`along`AxisID', '']
+    if id eq ''
+        id = charts_model.axis_id_of[ch, charts_model.dataset[form, '', charts_model.no_numbers[]], along]
+    how = _reading_of[ch, id]
+    if how.form ne 'category'
+        return ch
+    bare = _one_of[d, 'indexAxis', ['x', 'y'], ch.index_axis] ne along
+    labels = how.labels
+    known = len[labels]
+    i = 0
+    while i lt len[v]
+        k = _item_kind[v, i]
+        words = ''
+        named = false
+        if k eq 'map'
+            item = _item_part[v, i]
+            named = _kind[item, along] eq 'str'
+            words = _text[item, along, '']
+        else if k eq 'str' and bare
+            named = true
+            words = _words_item[v, i]
+        if named and words not in how.places
+            how.places[words] = len[labels]
+            labels = push[labels, words]
+        i = i + 1
+    if len[labels] eq known
+        return ch
+    k = charts_model.axis_at[ch, id]
+    if len[ch.axes[k].labels] eq 0
+        ch.labels = labels
+        return ch
+    axes = ch.axes
+    a = axes[k]
+    a.labels = labels
+    axes[k] = a
+    ch.axes = axes
+    ch
+
+fn _set_from[ch, d]
     kind = _text[d, 'type', '']
     form = kind
     if form eq ''
@@ -338,7 +418,7 @@ fn _set_from[ch, d, options]
     s.form = kind
     s.x_axis = _text[d, 'xAxisID', '']
     s.y_axis = _text[d, 'yAxisID', '']
-    index_axis = _text[d, 'indexAxis', ch.index_axis]
+    index_axis = _one_of[d, 'indexAxis', ['x', 'y'], ch.index_axis]
     s = _values_from[ch, s, d, form, index_axis]
     s.stack = _words[d, 'stack']
     s.order = _num[d, 'order', 0.0]
@@ -354,7 +434,8 @@ fn _set_from[ch, d, options]
     s.fill = _fill_of[d, s.fill]
     s.span_gaps = _span_of[d]
     s.show_line = _flag[d, 'showLine', s.show_line]
-    s.point_style = _text[d, 'pointStyle', s.point_style]
+    if _has[d, 'pointStyle']
+        s.point_style = _words[d, 'pointStyle']
     s.point_radius = _num[d, 'pointRadius', _num[d, 'radius', s.point_radius]]
     s.hover_radius = _num[d, 'pointHoverRadius', _num[d, 'hoverRadius', s.hover_radius]]
     s.hit_radius = _num[d, 'pointHitRadius', _num[d, 'hitRadius', s.hit_radius]]
@@ -376,26 +457,25 @@ fn _set_from[ch, d, options]
     s
 
 --- the dataset's values in whichever form they come: numbers (and none),
---- points `{x, y, r}`, floating bars `[start, end]`, or labels of the axis
---- they are read against
+--- points `{x, y, r}`, floating bars `[start, end]`, or texts, as the axis
+--- they are read against reads them
 fn _values_from[ch, s0, d, form, index_axis]
     s = s0
     ys = charts_model.no_numbers[]
     xs = charts_model.no_numbers[]
     rs = charts_model.no_numbers[]
     froms = charts_model.no_numbers[]
-    if _kind[d, 'data'] ne 'array'
-        s.ys = ys
-        return s
-    v = d['data']
-    n = _count[d, 'data']
+    v = _list_part[d, 'data']
+    n = len[v]
     along = 'x'
     across = 'y'
     if index_axis eq 'y' and form ne 'scatter' and form ne 'bubble'
         along = 'y'
         across = 'x'
-    i_labels = _labels_for[ch, charts_model.axis_id_of[ch, s, along]]
-    v_labels = _labels_for[ch, charts_model.axis_id_of[ch, s, across]]
+    i_side = _reading_of[ch, charts_model.axis_id_of[ch, s, along]]
+    v_side = _reading_of[ch, charts_model.axis_id_of[ch, s, across]]
+    if charts_model.round_kind[form]
+        v_side = Reading['linear', ch.labels, map[]]
     points = false
     floating = false
     i = 0
@@ -403,6 +483,8 @@ fn _values_from[ch, s0, d, form, index_axis]
         k = _item_kind[v, i]
         if k eq 'map'
             points = true
+            if _kind[_item_part[v, i], across] eq 'array'
+                floating = true
         if k eq 'array'
             floating = true
         i = i + 1
@@ -410,25 +492,23 @@ fn _values_from[ch, s0, d, form, index_axis]
     while i lt n
         at = 0.0 + i
         k = _item_kind[v, i]
+        a = nan
+        b = nan
+        pair = _item_list[v, i]
         if points
             item = _item_part[v, i]
-            xs = push[xs, _value_at[item, along, i_labels, at]]
-            ys = push[ys, _value_at[item, across, v_labels, at]]
+            xs = push[xs, _value_at[item, along, i_side, at]]
             rs = push[rs, _num[item, 'r', nan]]
-        else if floating
-            a = nan
-            b = nan
-            if k eq 'array'
-                pair = _item_list[v, i]
-                if len[pair] gte 2
-                    a = _value_item[pair, 0, v_labels, at]
-                    b = _value_item[pair, 1, v_labels, at]
-            else
-                b = _value_item[v, i, v_labels, at]
+            b = _value_at[item, across, v_side, at]
+            pair = _list_part[item, across]
+        else if k ne 'array'
+            b = _value_item[v, i, v_side, at]
+        if floating and len[pair] gte 2
+            a = _value_item[pair, 0, v_side, at]
+            b = _value_item[pair, 1, v_side, at]
+        if floating
             froms = push[froms, a]
-            ys = push[ys, b]
-        else
-            ys = push[ys, _value_item[v, i, v_labels, at]]
+        ys = push[ys, b]
         i = i + 1
     s.ys = ys
     s.xs = xs
@@ -452,6 +532,15 @@ fn _item_list[list, i]
         return _empty[list, '[]']
     v
 
+--- the list under `name`, an empty one where there is none
+fn _list_part[j, name]
+    v = j[name]
+    if not v.ok
+        return _empty[j, '[]']
+    if type[v] ne 'array'
+        return _empty[j, '[]']
+    v
+
 fn _stepped[d]
     k = _kind[d, 'stepped']
     if k eq 'bool'
@@ -460,13 +549,19 @@ fn _stepped[d]
         return ''
     _text[d, 'stepped', '']
 
---- what a line is filled to, read from its `fill`
+--- what a line is filled to, read from its `fill`: a target, or an object
+--- of its `target` or of the `value` it is filled to
 fn _fill_of[d, default]
     k = _kind[d, 'fill']
     j = d
     name = 'fill'
     if k eq 'map'
         j = _part[d, 'fill']
+        if _kind[j, 'target'] eq 'map'
+            j = _part[j, 'target']
+        level = _num[j, 'value', nan]
+        if level eq level
+            return 'value:`level`'
         name = 'target'
         k = _kind[j, name]
     if k eq ''
@@ -517,8 +612,9 @@ fn _skipped_of[d, default]
 
 --- the chart's axes: those its options name (in the order of their ids),
 --- then those its datasets need that are not named, as a chart makes
---- each from its kind's defaults
-fn _axes_from[kind, index_axis, data, options, labels]
+--- each from its kind's defaults; an axis bars stand on has a bar chart's,
+--- whatever else is drawn against it
+fn _axes_from[kind, index_axis, data, options]
     named = _part[options, 'scales']
     out = slice[[charts_model.axis_of['x', 'linear', 'x', 'bottom']], 0, 0]
     ids = keys[named]
@@ -526,15 +622,14 @@ fn _axes_from[kind, index_axis, data, options, labels]
     while i lt len[ids]
         id = ids[i]
         o = _part[named, id]
-        out = push[out, _axis_from[kind, index_axis, id, o, labels]]
+        out = push[out, _axis_from[kind, index_axis, id, o, _bound_way[data, id]]]
         i = i + 1
-    n = _count[data, 'datasets']
-    sets = data['datasets']
+    sets = _list_part[data, 'datasets']
     d = 0
-    while d lt n
+    while d lt len[sets]
         ds = _item_part[sets, d]
         form = _text[ds, 'type', kind]
-        along = _text[ds, 'indexAxis', index_axis]
+        along = _one_of[ds, 'indexAxis', ['x', 'y'], index_axis]
         wanted = _default_ids[form, along]
         k = 0
         while k lt len[wanted]
@@ -546,9 +641,12 @@ fn _axes_from[kind, index_axis, data, options, labels]
                 id = _text[ds, 'yAxisID', 'y']
             if a eq 'r'
                 id = _text[ds, 'rAxisID', 'r']
-            if not _has_axis[out, id]
-                o = _part[named, id]
-                out = push[out, _axis_from[form, along, id, o, labels]]
+            o = _part[named, id]
+            at = _axis_place[out, id]
+            if at lt 0
+                out = push[out, _axis_from[form, along, id, o, a]]
+            else if form eq 'bar'
+                out[at] = _under_bars[out[at], o, along]
             k = k + 1
         d = d + 1
     out
@@ -567,18 +665,44 @@ fn _default_ids[form, along]
     out = push[out, along]
     push[out, charts_model.other_axis[along]]
 
-fn _has_axis[axes, id]
+--- the place of the axis of that id among `axes`, -1 for none
+fn _axis_place[axes, id]
     i = 0
     while i lt len[axes]
         if axes[i].id eq id
-            return true
+            return i
         i = i + 1
-    false
+    -1
+
+--- an axis bars laid `along` x or y stand on, as a bar chart has it unless
+--- its options say: room for a bar at each end of the one they are laid
+--- along, and naught on the one they are measured on
+fn _under_bars[a0, o, along]
+    a = a0
+    if a.axis eq along
+        a.offset = _flag[o, 'offset', true]
+        a.grid_offset = _flag[_part[o, 'grid'], 'offset', true]
+    else if a.axis ne 'r'
+        a.from_zero = _flag[o, 'beginAtZero', true]
+    a
+
+--- the way the axis of that id is used by the first dataset that names it
+--- (x or y), '' where none does
+fn _bound_way[data, id]
+    sets = _list_part[data, 'datasets']
+    i = 0
+    while i lt len[sets]
+        ds = _item_part[sets, i]
+        for way in ['x', 'y']
+            if _text[ds, '`way`AxisID', ''] eq id
+                return way
+        i = i + 1
+    ''
 
 --- the way an axis of that id runs: as its options say, as its side says,
---- or as its id begins
-fn _axis_way[id, o]
-    a = _text[o, 'axis', '']
+--- as a dataset uses it (`bound`), or as its id begins
+fn _axis_way[id, o, bound]
+    a = _one_of[o, 'axis', ['x', 'y', 'r'], '']
     if a ne ''
         return a
     p = _text[o, 'position', '']
@@ -586,27 +710,31 @@ fn _axis_way[id, o]
         return 'x'
     if p eq 'left' or p eq 'right'
         return 'y'
-    first = slice[id, 0, 1]
+    first = lower[slice[id, 0, 1]]
+    if bound ne '' and id ne 'x' and id ne 'y' and id ne 'r'
+        return bound
     if first eq 'x' or first eq 'y' or first eq 'r'
         return first
     'x'
 
-fn _axis_from[kind, index_axis, id, o, labels]
-    way = _axis_way[id, o]
+fn _axis_from[kind, index_axis, id, o, bound]
+    way = _axis_way[id, o, bound]
     along = index_axis
     if kind eq 'scatter' or kind eq 'bubble'
         along = '-'
     form = 'linear'
+    side = charts_model.side_of[way]
     if way eq 'r'
         form = 'radialLinear'
-    else if way eq along and kind ne 'scatter' and kind ne 'bubble'
-        form = 'category'
-    form = _text[o, 'type', form]
-    side = charts_model.side_of[way]
-    p = _text[o, 'position', side]
-    if way ne 'r' and _across[p] ne _across[side]
-        p = side
-    a = charts_model.axis_of[id, form, way, p]
+    else
+        if way eq along and kind ne 'scatter' and kind ne 'bubble'
+            form = 'category'
+        form = _one_of[o, 'type', ['category', 'linear', 'logarithmic', 'time', 'timeseries'], form]
+        sides = ['left', 'right']
+        if way eq 'x'
+            sides = ['top', 'bottom']
+        side = _one_of[o, 'position', sides, side]
+    a = charts_model.axis_of[id, form, way, side]
     if way eq along and (kind eq 'bar')
         a.offset = true
         a.grid_offset = true
@@ -617,23 +745,17 @@ fn _axis_from[kind, index_axis, id, o, labels]
         a.circular = true
         a.angle_lines = false
         a.point_labels_shown = false
-    _axis_options[a, o, labels]
-
-fn _across[p]
-    p eq 'top' or p eq 'bottom'
+    _axis_options[a, o]
 
 --- an axis's options read over its defaults
-fn _axis_options[a0, o, labels]
+fn _axis_options[a0, o]
     a = a0
     a.display = _flag[o, 'display', a.display]
-    a.labels = _lines[o, 'labels']
-    the_labels = labels
-    if len[a.labels] gt 0
-        the_labels = a.labels
-    a.min = _bound_of[a, o, 'min', the_labels]
-    a.max = _bound_of[a, o, 'max', the_labels]
-    a.soft_min = _bound_of[a, o, 'suggestedMin', the_labels]
-    a.soft_max = _bound_of[a, o, 'suggestedMax', the_labels]
+    a.labels = _labels_of[o]
+    a.min = _bound_of[a, o, 'min']
+    a.max = _bound_of[a, o, 'max']
+    a.soft_min = _bound_of[a, o, 'suggestedMin']
+    a.soft_max = _bound_of[a, o, 'suggestedMax']
     a.from_zero = _flag[o, 'beginAtZero', a.from_zero]
     g = _dimension[o, 'grace', 0.0, false]
     a.grace = g[0]
@@ -689,15 +811,15 @@ fn _axis_options[a0, o, labels]
     a.title_bottom = room[3]
     a.title_ink = _colour[ti, 'color', a.title_ink]
     tm = _part[o, 'time']
-    a.unit = _text[tm, 'unit', a.unit]
-    a.round = _text[tm, 'round', a.round]
-    a.min_unit = _text[tm, 'minUnit', a.min_unit]
+    a.unit = _one_of[tm, 'unit', charts_time.units[], a.unit]
+    a.round = _one_of[tm, 'round', charts_time.units[], a.round]
+    a.min_unit = _one_of[tm, 'minUnit', charts_time.units[], a.min_unit]
     a.tip_format = _text[tm, 'tooltipFormat', a.tip_format]
     formats = _part[tm, 'displayFormats']
-    names = keys[formats]
+    names = keys[a.formats]
     i = 0
     while i lt len[names]
-        a.formats[names[i]] = _text[formats, names[i], '']
+        a.formats[names[i]] = _text[formats, names[i], a.formats[names[i]]]
         i = i + 1
     a.start_angle = _num[o, 'startAngle', a.start_angle]
     pl = _part[o, 'pointLabels']
@@ -708,12 +830,36 @@ fn _axis_options[a0, o, labels]
     a.angle_lines = _flag[_part[o, 'angleLines'], 'display', a.angle_lines]
     a
 
---- an end of an axis's range as given: a number, a time, or (on a
---- category axis) a label's place; nan for none
-fn _bound_of[a, o, name, labels]
-    if a.form eq 'category' and _kind[o, name] eq 'str'
-        return _label_place[labels, _text[o, name, ''], nan]
+--- an end of an axis's range as given: a number, or a text read as the
+--- axis reads one (on a category axis, once its labels are all known:
+--- `_labels_bound`); nan for none
+fn _bound_of[a, o, name]
+    if _kind[o, name] eq 'str' and a.form ne 'category'
+        return _text_value[Reading[a.form, a.labels, map[]], _text[o, name, ''], nan]
     _num[o, name, nan]
+
+--- the chart's axes, each category axis's ends that are given as labels
+--- brought to where those stand
+fn _labels_bound[ch, named]
+    axes = ch.axes
+    k = 0
+    while k lt len[axes]
+        a = axes[k]
+        o = _part[named, a.id]
+        if a.form eq 'category'
+            how = _reading_of[ch, a.id]
+            a.min = _label_bound[how, o, 'min', a.min]
+            a.max = _label_bound[how, o, 'max', a.max]
+            a.soft_min = _label_bound[how, o, 'suggestedMin', a.soft_min]
+            a.soft_max = _label_bound[how, o, 'suggestedMax', a.soft_max]
+            axes[k] = a
+        k = k + 1
+    axes
+
+fn _label_bound[how, o, name, default]
+    if _kind[o, name] ne 'str'
+        return default
+    _label_place[how, _text[o, name, ''], nan]
 
 --- ---- the chart's options ----
 
@@ -733,6 +879,8 @@ fn _options_from[ch0, o]
     ch.circumference = _num[o, 'circumference', ch.circumference]
     r = _dimension[o, 'radius', ch.radius_share, true]
     ch.radius_share = r[0]
+    if r[1] eq 1.0
+        ch.radius_share = min[r[0], 1.0]
     k = _kind[o, 'animation']
     if k eq 'bool'
         ch.animated = _flag[o, 'animation', true]
@@ -759,7 +907,7 @@ fn _options_from[ch0, o]
 fn _legend_from[l0, o]
     l = l0
     l.shown = _flag[o, 'display', l.shown]
-    l.position = _text[o, 'position', l.position]
+    l.position = _one_of[o, 'position', ['top', 'left', 'bottom', 'right'], l.position]
     l.align = _text[o, 'align', l.align]
     l.reverse = _flag[o, 'reverse', l.reverse]
     l.max_width = _num[o, 'maxWidth', l.max_width]
@@ -785,7 +933,7 @@ fn _heading_from[h0, o]
     lines = _lines[o, 'text']
     if len[lines] gt 0
         h.lines = lines
-    h.position = _text[o, 'position', h.position]
+    h.position = _one_of[o, 'position', ['top', 'left', 'bottom', 'right'], h.position]
     h.align = _text[o, 'align', h.align]
     h.size = _font_size[o, h.size]
     h.bold = _font_bold[o, h.bold]
@@ -809,9 +957,9 @@ fn _tip_from[t0, o]
     t.caret_size = _num[o, 'caretSize', t.caret_size]
     t.caret_padding = _num[o, 'caretPadding', t.caret_padding]
     t.corner = _num[o, 'cornerRadius', t.corner]
-    t.title_size = _font_size[_part[o, 'titleFont'], t.title_size]
-    t.body_size = _font_size[_part[o, 'bodyFont'], t.body_size]
-    t.footer_size = _font_size[_part[o, 'footerFont'], t.footer_size]
+    t.title_size = _num[_part[o, 'titleFont'], 'size', t.title_size]
+    t.body_size = _num[_part[o, 'bodyFont'], 'size', t.body_size]
+    t.footer_size = _num[_part[o, 'footerFont'], 'size', t.footer_size]
     t.title_spacing = _num[o, 'titleSpacing', t.title_spacing]
     t.title_margin = _num[o, 'titleMarginBottom', t.title_margin]
     t.body_spacing = _num[o, 'bodySpacing', t.body_spacing]
@@ -848,3 +996,69 @@ test values_come_in_every_form_a_configuration_takes[]
     ch.sets[2].ys[0] eq 1.0
     ch.axes[0].grace eq 0.1
     ch.axes[0].grace_share
+
+fn _of_words[config]
+    chart_from['c', json[config]]
+
+test a_text_is_read_as_its_axis_reads_it[]
+    ch = _of_words['{"type": "line", "data": {"labels": ["a", "b"], "datasets": [{"data": ["1.5", 2, "x"]}]}, "options": {"scales": {"y": {"min": "1", "max": "4"}}}}']
+    ch.sets[0].ys[0] eq 1.5
+    ch.sets[0].ys[2] ne ch.sets[0].ys[2]
+    ch.axes[0].min eq 1.0
+    ch.axes[0].max eq 4.0
+    t = _of_words['{"type": "line", "data": {"datasets": [{"data": [{"x": "2026-01-05", "y": 1}, {"x": "2026-01-06T12:00:00Z", "y": 2}]}]}, "options": {"scales": {"x": {"type": "time", "min": "2026-01-04"}}}}']
+    t.sets[0].xs eq [1767571200000.0, 1767700800000.0]
+    t.axes[0].min eq 1767484800000.0
+
+test the_categories_points_name_join_the_labels[]
+    ch = _of_words['{"type": "bar", "data": {"labels": ["Jan"], "datasets": [{"data": [{"x": "Feb", "y": 2}, {"x": "Jan", "y": 1}]}, {"data": [{"x": "Mar", "y": [1, 3]}]}]}, "options": {"scales": {"x": {"min": "Feb"}}}}']
+    ch.labels eq ['Jan', 'Feb', 'Mar']
+    ch.sets[0].xs eq [1.0, 0.0]
+    ch.sets[1].starts eq [1.0]
+    ch.sets[1].ys eq [3.0]
+    ch.axes[0].min eq 1.0
+    y = _of_words['{"type": "line", "data": {"labels": ["a", "b"], "datasets": [{"data": ["ON", "OFF"]}]}, "options": {"scales": {"y": {"type": "category", "labels": ["OFF"]}}}}']
+    y.labels eq ['a', 'b']
+    y.axes[0].labels eq ['OFF', 'ON']
+    y.sets[0].ys eq [1.0, 0.0]
+    n = _of_words['{"type": "bar", "data": {"labels": [2020, 2021], "datasets": [{"data": [{"x": 2021, "y": 1}]}]}}']
+    n.sets[0].xs eq [1.0]
+
+test a_label_of_several_lines_is_written_in_one[]
+    ch = _of_words['{"data": {"labels": [["May", 2026], "June"]}}']
+    ch.labels eq ['May 2026', 'June']
+
+test an_axis_runs_the_way_its_datasets_use_it[]
+    ch = _of_words['{"type": "line", "data": {"labels": ["a"], "datasets": [{"data": [1], "yAxisID": "heat"}, {"data": [1], "yAxisID": "rain"}]}, "options": {"scales": {"heat": {}}}}']
+    ch.axes[0].axis eq 'y'
+    ch.axes[0].form eq 'linear'
+    ch.axes[2].id eq 'rain'
+    ch.axes[2].axis eq 'y'
+
+test what_an_option_cannot_be_is_left_at_its_default[]
+    ch = _of_words['{"type": "line", "data": {"datasets": [{"data": [1]}]}, "options": {"indexAxis": "z", "scales": {"x": {"type": "time", "time": {"unit": "fortnight", "minUnit": "age", "displayFormats": {"day": null}}}, "y": {"type": "spiral", "position": "center"}}, "plugins": {"legend": {"position": "middle"}}}}']
+    ch.index_axis eq 'x'
+    ch.axes[0].unit eq ''
+    ch.axes[0].min_unit eq 'millisecond'
+    ch.axes[0].formats['day'] eq 'MMM d'
+    ch.axes[1].form eq 'linear'
+    ch.axes[1].position eq 'left'
+    ch.legend.position eq 'top'
+
+test options_are_read_where_a_configuration_puts_them[]
+    ch = _of_words['{"type": "pie", "data": {"datasets": [{"data": [1], "pointStyle": false, "fill": {"target": {"value": 25}}}, {"data": [1], "fill": {"value": 2.5}}]}, "options": {"radius": "150%", "plugins": {"tooltip": {"titleFont": {"size": 20}, "bodyFont": {"size": 9}}}}}']
+    ch.radius_share eq 1.0
+    ch.sets[0].point_style eq 'false'
+    ch.sets[0].fill eq 'value:25'
+    ch.sets[1].fill eq 'value:2.5'
+    ch.tip.title_size eq 20.0
+    ch.tip.body_size eq 9.0
+
+test bars_beside_a_line_have_a_bar_chart_s_axes[]
+    ch = _of_words['{"type": "bar", "data": {"labels": ["a", "b"], "datasets": [{"type": "line", "data": [5, 6]}, {"data": [7, 8]}]}}']
+    ch.axes[0].offset
+    ch.axes[0].grid_offset
+    ch.axes[1].from_zero
+    asked = _of_words['{"type": "line", "data": {"labels": ["a"], "datasets": [{"type": "bar", "data": [5]}]}, "options": {"scales": {"x": {}, "y": {"beginAtZero": false}}}}']
+    asked.axes[0].offset
+    not asked.axes[1].from_zero
