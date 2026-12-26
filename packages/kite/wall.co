@@ -1000,8 +1000,11 @@ fn _no_candled[]
 
 --- room for this many candles past those a chart's shapes are built with
 --- (a playing chart of seconds is built again when they are taken, some
---- three minutes on)
-fn _more[]
+--- three minutes on; a small chart's come a minute at a time, and a page
+--- has dozens)
+fn _more[cell]
+    if cell.form eq 'mini'
+        return 16
     160
 
 --- a step of a number that moves as a chart plays — its slot, its depth,
@@ -1027,6 +1030,34 @@ fn _to_do[was, whole, first, last]
         return 1
     2
 
+--- how many of a chart's candles are done (the last may still grow)
+fn _done[k]
+    if k.growing
+        return len[k.s] - 1
+    len[k.s]
+
+--- whether a chart's candles go on from the ones it showed before: those
+--- done in both are the same, and none before the others' first is asked
+--- for. What is held of the ones is then the others' too. A page that
+--- steps through a day asks for its small charts' bars again at every
+--- step, the day so far with the new ones: held under the asking, every
+--- chart's shapes were built and handed over whole each time
+fn _goes_on[was, kk]
+    first = kk.first
+    upto = min[was.first + _done[was], first + _done[kk]]
+    if first lt was.first or upto lte first
+        return false
+    for at in range[first, upto]
+        i = at - was.first
+        j = at - first
+        if was.s[i] ne kk.s[j] or was.o[i] ne kk.o[j] or was.h[i] ne kk.h[j] or was.l[i] ne kk.l[j] or was.c[i] ne kk.c[j] or was.v[i] ne kk.v[j]
+            return false
+        --- (a candle of a day nothing traded in yet has no VWAP: not a
+        --- number, which is no other's equal)
+        if was.vw[i] ne kk.vw[j] and (was.vw[i] eq was.vw[i] or kk.vw[j] eq kk.vw[j])
+            return false
+    true
+
 --- a chart's candles done held in shapes a colour (bodies and their
 --- volumes), built from the window's first and added to as candles are
 --- done: a playing chart hands over its new candle, not its window again
@@ -1047,14 +1078,14 @@ fn candles_held[c, cell, kk, sp, key, slot, thin, done, under]
     if todo eq 2
         up = candles.bodies_of[kk, slot_b, most_b, thin_b, true, 0, done, 0]
         down = candles.bodies_of[kk, slot_b, most_b, thin_b, false, 0, done, 0]
-        c = space.mesh_with_room[c, '`name`:up', solid.shape[up], solid.corners[up] + _more[] * 60]
-        c = space.mesh_with_room[c, '`name`:down', solid.shape[down], solid.corners[down] + _more[] * 60]
+        c = space.mesh_with_room[c, '`name`:up', solid.shape[up], solid.corners[up] + _more[cell] * 60]
+        c = space.mesh_with_room[c, '`name`:down', solid.shape[down], solid.corners[down] + _more[cell] * 60]
         if under gt 0.0
             vup = candles.volumes_of[kk, slot_b, true, 0, done, 0]
             vdown = candles.volumes_of[kk, slot_b, false, 0, done, 0]
-            c = space.mesh_with_room[c, '`name`:vup', solid.shape[vup], solid.corners[vup] + _more[] * 30]
-            c = space.mesh_with_room[c, '`name`:vdown', solid.shape[vdown], solid.corners[vdown] + _more[] * 30]
-        remember['kite.wall.candled.`cell.id`', Candled[whole, first, last, _more[]]]
+            c = space.mesh_with_room[c, '`name`:vup', solid.shape[vup], solid.corners[vup] + _more[cell] * 30]
+            c = space.mesh_with_room[c, '`name`:vdown', solid.shape[vdown], solid.corners[vdown] + _more[cell] * 30]
+        remember['kite.wall.candled.`cell.id`', Candled[whole, first, last, _more[cell]]]
     if todo eq 1
         from = was.upto - first
         origin = was.o0 - first
@@ -1084,8 +1115,8 @@ fn line_held[c, cell, kk, key, slot, ky, done]
     if todo eq 2
         o0 = first
         g = candles.mean_line_of[kk, slot_b, 0.0, ky_b, 0.0, 0, done, 0]
-        c = space.mesh_with_room[c, '`name`:line', solid.shape[g], solid.corners[g] + _more[] * 18]
-        remember['kite.wall.lined.`cell.id`', Candled[whole, first, last, _more[]]]
+        c = space.mesh_with_room[c, '`name`:line', solid.shape[g], solid.corners[g] + _more[cell] * 18]
+        remember['kite.wall.lined.`cell.id`', Candled[whole, first, last, _more[cell]]]
     if todo eq 1
         g = candles.mean_line_of[kk, slot_b, 0.0, ky_b, 0.0, was.upto - first - 1, done, was.o0 - first]
         c = space.append[c, '`name`:line', solid.shape[g]]
@@ -1261,7 +1292,10 @@ fn candles_drawn[c, w, k, cell, box, there, x, y, edges]
             since = d.o[0]
         if d.prev gt 0.0
             since = d.prev
-        fold = Fold[sig, candles.folded[d, cell.span, lo, head, keep, wide], since]
+        now_folded = candles.folded[d, cell.span, lo, head, keep, wide]
+        if not _goes_on[fold.k, now_folded]
+            remember['kite.wall.begun.`cell.id`', Built[sig]]
+        fold = Fold[sig, now_folded, since]
         remember[fold_name, fold]
     kk = fold.k
     n = len[kk.s]
@@ -1285,9 +1319,11 @@ fn candles_drawn[c, w, k, cell, box, there, x, y, edges]
         done = n - 1
     thin = (sp.hi - sp.lo) * 0.004
     name = 'cell:`cell.id`'
-    c = candles_held[c, cell, kk, sp, key, slot, thin, done, under]
+    --- (held under the fold the candles go on from, see `_goes_on`)
+    begun = recall['kite.wall.begun.`cell.id`', Built['']].from
+    c = candles_held[c, cell, kk, sp, begun, slot, thin, done, under]
     if cell.vwap
-        c = line_held[c, cell, kk, key, slot, ky, done]
+        c = line_held[c, cell, kk, begun, slot, ky, done]
     --- (what is drawn in the wall's pixels over the candles, each shape
     --- built again only when what it shows moved: a playing head moves a
     --- second at a time, the chart folded again each time, and most of
@@ -2188,3 +2224,68 @@ test the_bars_of_older_askings_are_let_go[]
     aa.to = 15000.0
     back.cells = [aa]
     len[_asked_urls[_fetched[_room_at[200000, ''], w, [g, back]].c]] eq 1
+
+fn _close_at[i, corrected]
+    if i eq corrected
+        return 15
+    10 + (i * 3) % 5
+
+--- a symbol's minutes from the day's first up to a second, as the app
+--- answers a grid of small charts that asks for them up to there (the
+--- minute `corrected` with another close, -1 for none)
+fn _minutes[to, corrected]
+    n = int[(to - 14400.0) / 60.0]
+    s = for i in range[n]
+        14400 + i * 60
+    o = for i in range[n]
+        10 + (i * 7) % 5
+    c = for i in range[n]
+        _close_at[i, corrected]
+    h = for i in range[n]
+        16
+    l = for i in range[n]
+        9
+    v = for i in range[n]
+        100
+    pv = for i in range[n]
+        1200
+    '{"t0": 0, "symbols": ["AA"], "counts": [`n`], "s": `s`, "o": `o`, "h": `h`, "l": `l`, "c": `c`, "v": `v`, "pv": `pv`}'
+
+--- a page of one small chart stepped to a second of the day: its candles
+--- up to there asked for, answered and drawn
+fn _stepped[w, to, corrected]
+    aa = _mini_grid[].cells[0]
+    aa.to = to
+    aa.head = to
+    g = Grid[0, 300.0, 100.0, 900.0, 160.0, 200.0, 4, 160.0, [aa], '/app/bars', '/app/candles']
+    got = _fetched[_room[''], w, [g]]
+    came = _fetched[_room[_answer_of['batch:m|2026-11-06|60|14400|`int[to]`', 200, _minutes[to, corrected]]], got.w, [g]]
+    Both[_drawn[came.c, came.w, [g]], came.w]
+
+--- how much of shapes a frame hands over to the page
+fn _handed_over[c]
+    much = 0
+    for ask in c.asks
+        for word in ask
+            if starts[word, 'base64f32:']
+                much = much + len[word]
+    much
+
+--- a small chart's candles are asked for again at each step of its page,
+--- and the shapes held go on: a step hands over the minute that is new,
+--- and the whole again only where a bar before it was corrected
+test a_small_charts_shapes_go_on_from_one_asking_to_the_next[]
+    one = _stepped[fresh[], 14400.0 + 70.0 * 60.0, -1]
+    whole = _handed_over[one.c]
+    whole gt 50000
+    two = _stepped[one.w, 14400.0 + 71.0 * 60.0, -1]
+    _handed_over[two.c] gt 0
+    _handed_over[two.c] lt whole / 5
+    recall['kite.wall.candled.m-AA', _no_candled[]].upto eq 71
+    recall['kite.wall.lined.m-AA', _no_candled[]].upto eq 71
+    three = _stepped[two.w, 14400.0 + 72.0 * 60.0, 40]
+    _handed_over[three.c] gt whole / 2
+    recall['kite.wall.candled.m-AA', _no_candled[]].upto eq 72
+    --- (and one step on from there, the new minute alone again)
+    four = _stepped[three.w, 14400.0 + 73.0 * 60.0, 40]
+    _handed_over[four.c] lt whole / 5
