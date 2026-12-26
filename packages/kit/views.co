@@ -304,14 +304,16 @@ fn span_wide[began, ended, lo, hi]
 
 --- ---- tiles (tiles.yaml): a grid of cards, a card a row of an output ----
 
---- the words of a column's cells, in order (a tile's key, its kind)
+--- the words of a column's cells, in order (a tile's key, its kind), ''
+--- for a cell that is missing (read by itself such a cell is a failure,
+--- which would be the whole list's)
 fn tile_texts[f, col]
     found = slice[[''], 0, 0]
-    i = 0
-    cells = f.`col`
-    while i lt len[f]
-        found = push[found, '`cells[i]`']
-        i = i + 1
+    for c in f.`col`
+        if c.ok
+            found = push[found, '`c`']
+        else
+            found = push[found, '']
     return found
 
 --- whether each tile is the first of its kind: the first carries the
@@ -328,69 +330,98 @@ fn tile_firsts[kinds]
     return out
 
 --- a bars tile's labels and amounts, from the rows of its bars (a row a
---- bar: `tile`, `label`, `amount`) whose tile is `key`
+--- bar: `tile`, `label`, `amount`) whose tile is `key` (a key is compared
+--- as the text it shows, so a tile numbered 3 is the tile `3`)
 fn tile_labels[bars, key]
-    found = slice[[''], 0, 0]
-    i = 0
-    while i lt len[bars]
-        if '`bars.tile[i]`' eq key
-            found = push[found, '`bars.label[i]`']
-        i = i + 1
-    return found
+    return tile_texts[bars[str[bars.tile] eq key], 'label']
 
 fn tile_amounts[bars, key]
     found = slice[[0.0], 0, 0]
-    i = 0
-    while i lt len[bars]
-        if '`bars.tile[i]`' eq key
-            n = float[bars.amount[i]]
-            if n.ok
-                found = push[found, n]
-            else
-                found = push[found, 0.0]
-        i = i + 1
+    mine = bars[str[bars.tile] eq key]
+    for c in mine.amount
+        n = float[c]
+        if n.ok
+            found = push[found, n]
+        else
+            found = push[found, 0.0]
     return found
 
 --- a table tile's rows, from its cells (a row a cell: `tile`, `at` its
 --- row's place, `name` its column, `cell` its words) whose tile is `key`:
---- the columns in the order they first come, a row a place
+--- the columns in the order they first come, a row a place, in the order
+--- of the places. A row that has no cell of a column (a rate with nothing
+--- to divide by) is blank there; cells that name no places are placed in
+--- the order each column gives them
 fn tile_table[cells, key]
-    names = slice[[''], 0, 0]
     f = frames.new[]
-    mine = cells[cells.tile eq key]
-    if not mine.ok
-        return f
-    for c in mine.name
-        if '`c`' not in names
-            names = push[names, '`c`']
+    for c in ['tile', 'name', 'cell']
+        if c not in cells.columns
+            return f
+    mine = cells[str[cells.tile] eq key]
+    columns_of = tile_texts[mine, 'name']
+    said = tile_texts[mine, 'cell']
+    placed = 'at' in cells.columns
+    ats = columns_of
+    if placed
+        ats = tile_texts[mine, 'at']
+    names = slice[[''], 0, 0]
+    places = slice[[0], 0, 0]
+    given = map[]
+    held = map[]
+    i = 0
+    while i lt len[said]
+        n = columns_of[i]
+        at = 0
+        if n in given
+            at = given[n]
+        else
+            names = push[names, n]
+        given = set[given, n, at + 1]
+        if placed
+            at = int[number_in[ats[i]]]
+        if at not in places
+            places = push[places, at]
+        held = set[held, '`at` `n`', said[i]]
+        i = i + 1
+    places = sort[places]
     for n in names
-        col = mine[mine.name eq n]
-        said = slice[[''], 0, 0]
-        for c in col.cell
-            said = push[said, '`c`']
-        f.`n` = said
+        down = slice[[''], 0, 0]
+        for at in places
+            spot = '`at` `n`'
+            if spot in held
+                down = push[down, held[spot]]
+            else
+                down = push[down, '']
+        f.`n` = down
     return f
 
 --- a number in a short form: whole where it is whole, else as it is
 fn tile_number[v]
+    if v - v ne 0.0
+        return '`v`'
     if v eq float[int[v]]
         return '`int[v]`'
     return '`v`'
 
 --- a bars tile: a bar a label, its share of the largest (the vocabulary's
---- progress, drawn as a bar in a headset too), its amount
+--- progress, drawn as a bar in a headset too), its amount: none where it
+--- is under zero or no number, the whole where it has no end
 view tile_bar[said, v, top]
     share = 0
-    if top gt 0.0
-        share = int[v / top * 100.0]
+    if v gt 0.0
+        share = 100
+        if v lt top
+            share = int[v / top * 100.0]
     return row[p[said, size = 'xs', width = '96px', class = 'kit-tile-label'], stack[progress[share, 100], fill = 'true', class = 'kit-tile-track'], p[tile_number[v], size = 'xs', font = 'mono', width = '64px', class = 'kit-tile-value'], gap = 's', align = 'center']
 
 view tile_bars[labels, amounts]
     if len[amounts] eq 0
         return p['the answer has no column of numbers to draw', color = 'muted', size = 's']
+    --- (the largest that has an end: beside one that has none the others
+    --- would all be empty)
     top = 0.0
     for v in amounts
-        if v gt top
+        if v gt top and v - v eq 0.0
             top = v
     bars = for i in range[len[amounts]]
         tile_bar[labels[i], amounts[i], top]
