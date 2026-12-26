@@ -2136,14 +2136,17 @@ fn _lzf[packed, size]
 --- ---- VTK ----
 
 --- the model of a legacy VTK file's text (its bytes): a POLYDATA's points, its polygons (each fanned from its first
---- corner) and triangle strips, and from its point or cell data colours
---- (`COLOR_SCALARS name 3`, in sRGB, taken into linear light) and normals.
+--- corner) and triangle strips, its points' colours (`COLOR_SCALARS name
+--- 3`, in sRGB, taken into linear light) and normals, and its cells'
+--- colours. What else it holds (its vertices and lines, its cells'
+--- normals, other arrays) is passed over.
 --- A colour a cell makes each triangle's corners their own (its colour
---- taken into linear light twice over). VTK's binary and XML forms
---- are not read (a model that says so)
+--- taken into linear light twice over). VTK's binary and XML forms, and
+--- cells written as offsets (version 5.1's), are not read (a model that
+--- says so)
 fn read_vtk[data]
-    n = len[data]
-    head = _decoded[sys.slice[data, 0, min[250, n]]]
+    --- (its second line is a title of up to 256 characters)
+    head = _decoded[sys.slice[data, 0, min[1200, len[data]]]]
     meta = split[head, '\n']
     if 'xml' in meta[0]
         return _failed['VTK\'s XML form is not read (Lory reads its legacy text)']
@@ -2154,11 +2157,12 @@ fn read_vtk[data]
     _vtk_text[_decoded[data]]
 
 --- whether a line of a VTK file begins with a word (not a digit, a point,
---- a minus or space), so is no line of numbers
+--- a sign or space, nor `nan` or `inf`), so is no line of numbers
 fn _vtk_word[line]
-    if line eq ''
+    if line eq '' or slice[line, 0, 1] in '0123456789.+-'
         return false
-    not (slice[line, 0, 1] in '0123456789.-')
+    begins = lower[slice[line, 0, min[4, len[line]]]]
+    not (begins eq 'nan' or begins eq 'nan ' or begins eq 'inf' or begins eq 'inf ')
 
 --- the numbers of a line of a VTK file
 fn _vtk_floats[line]
@@ -2168,134 +2172,155 @@ fn _vtk_floats[line]
             out = push[out, js_float[w]]
     out
 
---- a legacy VTK file's text
+--- what the rows after a line of a VTK file are, where its first word is
+--- in capitals and so begins a section: `points`, `polygons`, `strips`,
+--- `colors` or `normals`, or `other` for one that Lory passes over (a
+--- line that begins none says '')
+fn _vtk_section[line]
+    word = js_fields[line][0]
+    if matches[word, '[^A-Z0-9_]']
+        return ''
+    if word eq 'POINTS'
+        return 'points'
+    if word eq 'POLYGONS'
+        return 'polygons'
+    if word eq 'TRIANGLE_STRIPS'
+        return 'strips'
+    if matches[line, '^COLOR_SCALARS[ ]+[A-Za-z0-9_]+[ ]+3']
+        return 'colors'
+    if matches[line, '^NORMALS[ ]+[A-Za-z0-9_]+[ ]+[A-Za-z0-9_]']
+        return 'normals'
+    'other'
+
+--- three numbers in sRGB, colour after colour, in linear light
+fn _all_linear[xs]
+    out = []
+    k = 0
+    while k + 2 lt len[xs]
+        lit = linear_color[xs[k], xs[k + 1], xs[k + 2]]
+        out = push[out, lit[0]]
+        out = push[out, lit[1]]
+        out = push[out, lit[2]]
+        k = k + 3
+    out
+
+--- a legacy VTK file's text: its sections in any order, each to the line
+--- that begins the next. A file that holds fewer points or cells than it
+--- counts, or a cell of fewer corners, cannot be read
 fn _vtk_text[t]
     indices = []
+    --- (the cell each triangle is of)
+    cell_of = slice[[0], 0, 0]
     positions = []
     colors = []
+    cell_colors = []
     normals = []
-    in_points = false
-    in_polygons = false
-    in_strips = false
-    in_point_data = false
-    in_cell_data = false
-    in_color = false
-    in_normals = false
+    section = ''
+    of_cells = false
+    dataset = ''
+    points_said = 0.0
+    cells_said = 0.0
+    cells = 0
     connected = '^([0-9]+)[\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]+([0-9\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]*)'
     for raw in split[t, '\n']
         line = _js_trim[raw]
-        if starts[line, 'DATASET']
-            dataset = _piece[split[line, ' '], 1]
-            if dataset ne 'POLYDATA'
-                return _failed['VTK\'s DATASET `dataset` is not read (Lory reads POLYDATA)']
-        else if in_points
-            if not _vtk_word[line]
-                numbers = _vtk_floats[line]
-                k = 0
-                while k + 2 lt len[numbers]
-                    positions = push[positions, numbers[k]]
-                    positions = push[positions, numbers[k + 1]]
-                    positions = push[positions, numbers[k + 2]]
-                    k = k + 3
-        else if in_polygons or in_strips
+        if _vtk_word[line]
+            begun = _vtk_section[line]
+            if begun ne ''
+                section = begun
+                said = js_fields[line]
+                if said[0] eq 'DATASET'
+                    dataset = _piece[said, 1]
+                    if dataset ne 'POLYDATA'
+                        return _failed['VTK\'s DATASET `dataset` is not read (Lory reads POLYDATA)']
+                else if said[0] eq 'OFFSETS'
+                    return _failed['VTK\'s cells written as OFFSETS and CONNECTIVITY are not read (Lory reads a cell a line, as VTK wrote them before version 5.1)']
+                else if said[0] eq 'POINT_DATA'
+                    of_cells = false
+                else if said[0] eq 'CELL_DATA'
+                    of_cells = true
+                else if section eq 'points'
+                    points_said = points_said + js_int[_piece[said, 1]]
+                else if section eq 'polygons' or section eq 'strips'
+                    cells_said = cells_said + js_int[_piece[said, 1]]
+        else if section eq 'points'
+            positions = concat[positions, _vtk_floats[line]]
+        else if section eq 'colors' and of_cells
+            cell_colors = concat[cell_colors, _vtk_floats[line]]
+        else if section eq 'colors'
+            colors = concat[colors, _vtk_floats[line]]
+        else if section eq 'normals' and not of_cells
+            normals = concat[normals, _vtk_floats[line]]
+        else if section eq 'polygons' or section eq 'strips'
             found = find[line, connected]
             if found.ok
                 n = js_int['`found.groups[1]`']
-                inds = js_fields['`found.groups[2]`']
-                if n gte 3.0
-                    if in_polygons
-                        first = js_int[_piece[inds, 0]]
-                        j = 0
-                        while 0.0 + j lt n - 2.0
-                            indices = push[indices, first]
-                            indices = push[indices, js_int[_piece[inds, j + 1]]]
-                            indices = push[indices, js_int[_piece[inds, j + 2]]]
-                            j = j + 1
-                    else
-                        j = 0
-                        while 0.0 + j lt n - 2.0
-                            indices = push[indices, js_int[_piece[inds, j]]]
-                            if j % 2 eq 1
-                                indices = push[indices, js_int[_piece[inds, j + 2]]]
-                                indices = push[indices, js_int[_piece[inds, j + 1]]]
-                            else
-                                indices = push[indices, js_int[_piece[inds, j + 1]]]
-                                indices = push[indices, js_int[_piece[inds, j + 2]]]
-                            j = j + 1
-        else if in_point_data or in_cell_data
-            if (in_color or in_normals) and not _vtk_word[line]
-                numbers = _vtk_floats[line]
-                k = 0
-                while k + 2 lt len[numbers]
-                    if in_color
-                        lit = linear_color[numbers[k], numbers[k + 1], numbers[k + 2]]
-                        colors = push[colors, lit[0]]
-                        colors = push[colors, lit[1]]
-                        colors = push[colors, lit[2]]
-                    else
-                        normals = push[normals, numbers[k]]
-                        normals = push[normals, numbers[k + 1]]
-                        normals = push[normals, numbers[k + 2]]
-                    k = k + 3
-        if starts[line, 'POLYGONS ']
-            in_polygons = true
-            in_points = false
-            in_strips = false
-        else if starts[line, 'POINTS ']
-            in_polygons = false
-            in_points = true
-            in_strips = false
-        else if starts[line, 'TRIANGLE_STRIPS ']
-            in_polygons = false
-            in_points = false
-            in_strips = true
-        else if matches[line, '^POINT_DATA[ ]+[0-9]']
-            in_point_data = true
-            in_points = false
-            in_polygons = false
-            in_strips = false
-        else if matches[line, '^CELL_DATA[ ]+[0-9]']
-            in_cell_data = true
-            in_points = false
-            in_polygons = false
-            in_strips = false
-        else if matches[line, '^COLOR_SCALARS[ ]+[A-Za-z0-9_]+[ ]+3']
-            in_color = true
-            in_normals = false
-            in_points = false
-            in_polygons = false
-            in_strips = false
-        else if matches[line, '^NORMALS[ ]+[A-Za-z0-9_]+[ ]+[A-Za-z0-9_]']
-            in_normals = true
-            in_color = false
-            in_points = false
-            in_polygons = false
-            in_strips = false
+                inds = slice[[''], 0, 0]
+                for w in js_fields['`found.groups[2]`']
+                    if w ne ''
+                        inds = push[inds, w]
+                if n gt 0.0 + len[inds]
+                    return _failed['the VTK file\'s cell `cells` counts `number_text[n]` corners but names `len[inds]`']
+                first = js_int[_piece[inds, 0]]
+                j = 0
+                while 0.0 + j lt n - 2.0
+                    a = js_int[inds[j]]
+                    b = js_int[inds[j + 1]]
+                    c = js_int[inds[j + 2]]
+                    if section eq 'polygons'
+                        a = first
+                    else if j % 2 eq 1
+                        b = js_int[inds[j + 2]]
+                        c = js_int[inds[j + 1]]
+                    indices = push[indices, a]
+                    indices = push[indices, b]
+                    indices = push[indices, c]
+                    cell_of = push[cell_of, cells]
+                    j = j + 1
+                cells = cells + 1
+    if dataset eq ''
+        return _failed['not a legacy VTK file: it names no DATASET']
+    if len[positions] / 3 lt points_said
+        return _failed['the VTK file counts `number_text[points_said]` points but holds `len[positions] / 3`']
+    if cells lt cells_said
+        return _failed['the VTK file counts `number_text[cells_said]` cells but holds `cells`']
+    colors = _all_linear[colors]
+    cell_colors = _all_linear[cell_colors]
     index = _index_kept[indices]
+    past = _past_all[index, len[positions] / 3]
+    if past gte 0
+        return _failed['the VTK file\'s cells name point `past`, past its `len[positions] / 3` points']
     kept_normals = []
     if len[normals] eq len[positions]
         kept_normals = normals
     kept_colors = []
-    expanded = false
-    if len[colors] ne len[indices]
-        if len[colors] eq len[positions]
-            kept_colors = colors
+    if len[colors] eq len[positions]
+        kept_colors = colors
     else
-        expanded = true
-        positions = _unindexed[positions, 3, index, 'float32']
-        if len[kept_normals] gt 0
-            kept_normals = _unindexed[kept_normals, 3, index, 'float32']
-        k = 0
-        while k + 2 lt len[colors]
-            lit = linear_color[colors[k], colors[k + 1], colors[k + 2]]
-            for corner in range[3]
-                kept_colors = push[kept_colors, lit[0]]
-                kept_colors = push[kept_colors, lit[1]]
-                kept_colors = push[kept_colors, lit[2]]
-            k = k + 3
-        index = slice[[0], 0, 0]
+        --- (a colour a cell is each of its triangles'; a file may give each
+        --- triangle of a strip its own)
+        by_triangle = cell_colors
+        if len[cell_colors] eq 3 * cells
+            by_triangle = []
+            for cell in cell_of
+                by_triangle = push[by_triangle, cell_colors[3 * cell]]
+                by_triangle = push[by_triangle, cell_colors[3 * cell + 1]]
+                by_triangle = push[by_triangle, cell_colors[3 * cell + 2]]
+        if len[by_triangle] gt 0 and len[by_triangle] eq len[indices]
+            positions = _unindexed[positions, 3, index, 'float32']
+            if len[kept_normals] gt 0
+                kept_normals = _unindexed[kept_normals, 3, index, 'float32']
+            again = _all_linear[by_triangle]
+            k = 0
+            while k + 2 lt len[again]
+                for corner in range[3]
+                    kept_colors = push[kept_colors, again[k]]
+                    kept_colors = push[kept_colors, again[k + 1]]
+                    kept_colors = push[kept_colors, again[k + 2]]
+                k = k + 3
+            index = slice[[0], 0, 0]
     form = 'points'
-    if len[index] gt 0 or (expanded and len[positions] gt 0)
+    if len[indices] gt 0
         form = 'mesh'
     _model_of[[Part['', form, geometry.Geometry[positions, kept_normals, [], index, []], kept_colors, [plain_material['']]]]]
 
@@ -3570,6 +3595,56 @@ test a_text_stl_that_is_cut_short_or_holds_no_solid_says_so[]
         triangles = set[triangles, k, sys.byte[letters, k]]
     vertex_total[read_stl[triangles]] eq 6
     vertex_total[read_stl[concat[triangles, sys.bytes[2]]]] eq 6
+
+test a_vtk_file_s_rows_are_what_the_section_they_stand_in_says[]
+    head = '# vtk DataFile Version 3.0\nt\nASCII\nDATASET POLYDATA\n'
+    points = 'POINTS 4 float\n0 0 0 1 0 0 0 1 0 0 0 1\n'
+    twelve = _triple[0.0, 0.0, 0.0]
+    for v in [_triple[1.0, 0.0, 0.0], _triple[0.0, 1.0, 0.0], _triple[0.0, 0.0, 1.0]]
+        twelve = concat[twelve, v]
+    --- (points alone are points)
+    alone = read_vtk[sys.bytes['`head``points`']].parts[0]
+    alone.form eq 'points'
+    alone.geometry.positions eq twelve
+    --- (rows of lines and of single points, which are passed over, are no
+    --- points, nor are polygons)
+    mixed = read_vtk[sys.bytes['`head``points`VERTICES 1 5\n4 0 1 2 3\nLINES 1 3\n2 100 101\nPOLYGONS 1 4\n3 0 1 2\nLINES 1 4\n3 1 2 3\n']].parts[0]
+    mixed.geometry.positions eq twelve
+    mixed.geometry.indices eq [0, 1, 2]
+    --- (nor are the numbers of an array after the normals more normals)
+    faces = 'POLYGONS 4 16\n3 0 2 1\n3 0 1 3\n3 1 2 3\n3 0 3 2\n'
+    ups = '0 0 1\n0 0 1\n0 0 1\n0 0 1\n'
+    shaded = read_vtk[sys.bytes['`head``points``faces`POINT_DATA 4\nNORMALS n float\n`ups`SCALARS s float 1\nLOOKUP_TABLE default\n0.1 0.2 0.3\n0.4\n']].parts[0]
+    len[shaded.geometry.normals] eq 12
+    --- (a colour a point stays the point's where there are as many
+    --- triangles as points; a cell's normals are no point's)
+    colors = 'COLOR_SCALARS c 3\n1 0 0\n0 1 0\n0 0 1\n1 1 1\n'
+    dotted = read_vtk[sys.bytes['`head``points``faces`CELL_DATA 4\nNORMALS n float\n`ups`POINT_DATA 4\n`colors`']].parts[0]
+    len[dotted.geometry.indices] eq 12
+    len[dotted.geometry.normals] eq 0
+    slice[dotted.colors, 3, 6] eq _triple[0.0, 1.0, 0.0]
+    --- (a colour a cell is each of its triangles')
+    square = read_vtk[sys.bytes['`head``points`POLYGONS 1 5\n4 0 1 2 3\nCELL_DATA 1\nCOLOR_SCALARS c 3\n1 0 0\n']].parts[0]
+    len[square.geometry.positions] eq 18
+    len[square.colors] eq 18
+    square.colors[15] eq 1.0
+
+test a_vtk_file_lory_reads_no_cells_of_says_so[]
+    head = '# vtk DataFile Version 5.1\nt\nASCII\nDATASET POLYDATA\nPOINTS 3 float\n0 0 0 1 0 0 0 1 0\n'
+    'OFFSETS' in read_vtk[sys.bytes['`head`POLYGONS 2 3\nOFFSETS vtktypeint64\n0 3\nCONNECTIVITY vtktypeint64\n0 1 2\n']].failure
+    'counts 4000000000 corners but names 3' in read_vtk[sys.bytes['`head`POLYGONS 1 4\n4000000000 0 1 2\n']].failure
+    'counts 2 cells but holds 1' in read_vtk[sys.bytes['`head`POLYGONS 2 8\n3 0 1 2\n']].failure
+    'name point 7, past its 3 points' in read_vtk[sys.bytes['`head`POLYGONS 1 4\n3 0 1 7\n']].failure
+    'counts 4 points but holds 3' in read_vtk[sys.bytes[replace[head, 'POINTS 3', 'POINTS 4']]].failure
+    'names no DATASET' in read_vtk[sys.bytes['a\nb\nASCII\nhello\n']].failure
+    --- (its title may be as long as the format lets it)
+    title = repeat['t', 256]
+    readable[read_vtk[sys.bytes[replace[head, '\nt\n', '\n`title`\n']]]]
+    --- (numbers with signs, and points that are none, keep their places)
+    signed = read_vtk[sys.bytes['# vtk DataFile Version 3.0\nt\nASCII\nDATASET  POLYDATA\nPOINTS 3 float\n+1.5 -2 0\nnan nan nan\n3 4 5\n']]
+    len[signed.parts[0].geometry.positions] eq 9
+    signed.parts[0].geometry.positions[0] eq 1.5
+    signed.parts[0].geometry.positions[6] eq 3.0
 
 test a_short_stl_reads_as_text_and_a_short_vtk_reads[]
     --- (an STL file shorter than its 84-byte binary header is text; a VTK
