@@ -2280,17 +2280,18 @@ fn _mark[words, index]
 fn _mark_moved[words, index, dx, dy]
     gui.drawn['', index + 0.0, 1.0, 0.0, _marked, lo = dx, hi = dy, words = words]
 
---- where mark `index` was drawn, along x or (`down`) y, -1 where it has
---- not been
+--- whether mark `index` was drawn, and where, along x or (`down`) y (it
+--- may be left of the page or above it)
+fn _has_mark[marks, index]
+    '`index`' in marks.xs
+
 fn _mark_at[marks, index, down]
     key = '`index`'
+    if not (key in marks.xs)
+        return 0.0
     if down
-        if not (key in marks.ys)
-            return -1.0
         y = marks.ys[key]
         return y
-    if not (key in marks.xs)
-        return -1.0
     x = marks.xs[key]
     x
 
@@ -2447,16 +2448,20 @@ fn panes[c, id, slides, index, backward = false, vertical = false, continuous = 
     if duration gt 0.0
         turn = max[0.0, min[1.0, (at - p.began) / duration]]
     eased = motion.ease_at['cubic-bezier(0.25, 0.8, 0.5, 1)', turn]
+    --- (the marks: the panes' top first, then each pane's foot)
     marks = _marks_of['`id`:panes']
-    tall_new = _mark_at[marks, shown, true]
-    tall_old = _mark_at[marks, p.from, true]
-    top = _mark_at[marks, 1000000, true]
+    known = _has_mark[marks, 0]
+    new_known = _has_mark[marks, shown + 1]
+    old_known = _has_mark[marks, p.from + 1]
+    top = _mark_at[marks, 0, true]
+    tall_new = _mark_at[marks, shown + 1, true]
+    tall_old = _mark_at[marks, p.from + 1, true]
     moving = turn lt 1.0 and p.from ne shown and p.from lt count and wide gt 0.0
     tall = 0.0
     block = gui.space[0.0]
     if not moving
-        block = gui.column[[slides[shown], _mark['`id`:panes', shown]], gap = 0.0]
-        if tall_new gte 0.0 and top gte 0.0 and wide gt 0.0
+        block = gui.column[[slides[shown], _mark['`id`:panes', shown + 1]], gap = 0.0]
+        if new_known and known and wide gt 0.0
             tall = tall_new - top
             block = gui.scroll['`id`:panes', tall, [block]]
     else
@@ -2469,26 +2474,26 @@ fn panes[c, id, slides, index, backward = false, vertical = false, continuous = 
         incoming = gui.space[0.0]
         leaving = gui.space[0.0]
         if vertical
-            incoming = gui.moved[gui.column[[slides[shown], _mark_moved['`id`:panes', shown, 0.0, ahead]], gap = 0.0], 0.0, ahead]
-            leaving = gui.moved[gui.sized[gui.column[[slides[p.from], _mark_moved['`id`:panes', p.from, 0.0, behind]], gap = 0.0], wide], 0.0, behind]
+            incoming = gui.moved[gui.column[[slides[shown], _mark_moved['`id`:panes', shown + 1, 0.0, ahead]], gap = 0.0], 0.0, ahead]
+            leaving = gui.moved[gui.sized[gui.column[[slides[p.from], _mark_moved['`id`:panes', p.from + 1, 0.0, behind]], gap = 0.0], wide], 0.0, behind]
         else
-            incoming = gui.moved[gui.column[[slides[shown], _mark_moved['`id`:panes', shown, ahead, 0.0]], gap = 0.0], ahead, 0.0]
-            leaving = gui.moved[gui.sized[gui.column[[slides[p.from], _mark_moved['`id`:panes', p.from, behind, 0.0]], gap = 0.0], wide], behind, 0.0]
+            incoming = gui.moved[gui.column[[slides[shown], _mark_moved['`id`:panes', shown + 1, ahead, 0.0]], gap = 0.0], ahead, 0.0]
+            leaving = gui.moved[gui.sized[gui.column[[slides[p.from], _mark_moved['`id`:panes', p.from + 1, behind, 0.0]], gap = 0.0], wide], behind, 0.0]
         pair = gui.overlay[incoming, leaving, anchor = 'top_left']
         --- (the height moves from the old pane's to the new one's; a pane
         --- not measured yet stands at the other's)
         old_tall = tall_old - top
         new_tall = tall_new - top
-        if tall_old lt 0.0
+        if not old_known
             old_tall = new_tall
-        if tall_new lt 0.0
+        if not new_known
             new_tall = old_tall
         tall = max[1.0, old_tall + (new_tall - old_tall) * eased]
-        if top lt 0.0
+        if not known
             tall = 1.0
         block = gui.scroll['`id`:panes', tall, [pair]]
     --- (the mark at the panes' top: each pane's foot is measured from it)
-    block = gui.column[[_mark['`id`:panes', 1000000], block], gap = 0.0]
+    block = gui.column[[_mark['`id`:panes', 0], block], gap = 0.0]
     shows = arrows eq 'always' or (arrows eq 'hover' and kept_hovered[id])
     if shows and count gt 1
         back_shown = continuous or shown gt 0
@@ -3626,6 +3631,71 @@ test a_ticker_moves_at_its_velocity_slows_when_hovered_and_follows_a_drag[]
 --- one finger's event (`on`: down, move or up)
 fn _touch[on, finger, x, y]
     '{"type": "`on`", "device": "touch", "id": `finger`, "x": `x`, "y": `y`, "button": 0}'
+
+--- a frame of `tree` drawn to its end, a dialog with a button Yes over it
+--- where `asks`
+fn _whole[c, tree, asks = false]
+    page = gui.column[[tree]]
+    if asks
+        page = gui.column[[tree, gui.layer['ask', [gui.text['Sure? The answer is kept.'], gui.button['yes', 'Yes, do it now']], place = 'top', modal = true]]]
+    shown = gui.show[c, page]
+    ended = lory.end[shown.canvas]
+    shown
+
+--- one of the four, `kind`, of buttons worded `words`, under `id`
+fn _strip[c, kind, id, words]
+    kids = slice[[gui.space[0.0]], 0, 0]
+    i = 0
+    for w in words
+        kids = push[kids, gui.button['`id`:`i`', w]]
+        i = i + 1
+    if kind eq 'group'
+        return slide_group[c, id, kids]
+    if kind eq 'panes'
+        return panes[c, id, kids, 1, continuous = true]
+    if kind eq 'ticker'
+        return ticker[c, id, kids, draggable = true]
+    carousel[c, id, kids, settings[]]
+
+fn _numbered[n]
+    out = slice[[''], 0, 0]
+    for i in range[n]
+        out = push[out, 'Choice number `i`']
+    out
+
+--- frames 16 ms apart from `from` up to `upto` of one of the four alone
+fn _stood[kind, id, words, from, upto, asks = false]
+    t = from
+    c = _screen[t, '[]', '[]']
+    shown = _whole[c, _strip[c, kind, id, words], asks]
+    while t lt upto
+        t = t + 16.0
+        c = _screen[t, '[]', '[]']
+        shown = _whole[c, _strip[c, kind, id, words], asks]
+    shown
+
+--- panes scrolled past their top are as tall as they are in sight, at rest
+--- and while one takes another's place: what is under them stays put
+test panes_scrolled_past_keep_what_is_under_them_in_place[]
+    gui.unfocus[]
+    for top in [0.0, 200.0]
+        moved = gui.scrolled_to['page', top]
+        index = 0
+        places = slice[[0.0], 0, 0]
+        t = 1000.0
+        while t lt 1300.0
+            if t gte 1100.0
+                index = 1
+            c = _screen[t, '[]', '[]']
+            kids = [gui.column[[gui.heading['Pane 0'], gui.item['', [gui.space[380.0]]]]], gui.column[[gui.heading['Pane 1'], gui.item['', [gui.space[380.0]]]]]]
+            shown = _whole[c, gui.scroll['page', 600.0, [gui.item['', [gui.space[80.0]]], panes[c, 'past-`top`', kids, index], gui.area['below', 100.0, 10.0], gui.item['', [gui.space[900.0]]]]]]
+            places = push[places, _box_of[shown, 'below'][1] + top]
+            t = t + 32.0
+        log['panes scrolled `top` past their top: what is under them stands at `places`']
+        first = places[0]
+        for p in places
+            abs[p - first] lt 0.001
+    moved = gui.scrolled_to['page', 0.0]
 
 --- slides taken away while it moves to one of them, or a breakpoint
 --- crossed on the way: it stands at a slide that is there, its track where
