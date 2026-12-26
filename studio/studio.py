@@ -131,21 +131,24 @@ def kit_files(design):
 class Tab:
     def __init__(self, ws_url, timeout=30):
         u = urllib.parse.urlparse(ws_url)
-        self.s = socket.create_connection((u.hostname, u.port), timeout=timeout)
-        key = base64.b64encode(os.urandom(16)).decode()
-        self.s.sendall(('GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                        'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % (u.path, u.hostname, u.port, key)).encode())
-        head = b''
-        while b'\r\n\r\n' not in head:
-            got = self.s.recv(4096)
-            if not got:
-                raise Refused('the browser closed its debugging socket')
-            head += got
-        if b' 101 ' not in head.split(b'\r\n', 1)[0]:
-            raise Refused('the browser refused its debugging socket: %s' % head.split(b'\r\n', 1)[0].decode('latin-1'))
-        self.rest = head.split(b'\r\n\r\n', 1)[1]
+        self.rest = bytearray()   # what has come and is not read yet
+        self.part = b''           # a message's frames so far, where it comes in several
         self.n = 0
         self.events = []
+        till = time.monotonic() + timeout
+        try:
+            self.s = socket.create_connection((u.hostname, u.port), timeout=timeout)
+            key = base64.b64encode(os.urandom(16)).decode()
+            self.s.sendall(('GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                            'Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % (u.path, u.hostname, u.port, key)).encode())
+            while b'\r\n\r\n' not in self.rest:
+                self._more(till)
+        except OSError as e:
+            raise Refused('the browser did not answer on its debugging socket: %s' % e)
+        head, _, self.rest = self.rest.partition(b'\r\n\r\n')
+        first = bytes(head.split(b'\r\n', 1)[0])
+        if b' 101 ' not in first:
+            raise Refused('the browser refused its debugging socket: %s' % first.decode('latin-1'))
 
     def _send(self, op, data):
         n = len(data)
@@ -158,43 +161,57 @@ class Tab:
         # (a client's frame is masked; a mask of zeros leaves the bytes as they are)
         self.s.sendall(h + b'\x00\x00\x00\x00' + data)
 
-    def _take(self, n):
-        while len(self.rest) < n:
-            got = self.s.recv(1 << 16)
-            if not got:
-                raise Refused('the browser closed its debugging socket')
-            self.rest += got
-        out, self.rest = self.rest[:n], self.rest[n:]
-        return out
+    def _more(self, till):
+        """What comes next, waited for until `till`."""
+        left = till - time.monotonic()
+        if left <= 0:
+            raise socket.timeout('timed out')
+        self.s.settimeout(left)
+        got = self.s.recv(1 << 18)
+        if not got:
+            raise Refused('the browser closed its debugging socket')
+        self.rest += got
 
-    def _message(self):
-        whole = b''
+    def _frame(self, till):
+        """The next frame: whether it is its message's last, its kind and its
+        bytes. It is taken once all of it has come: an asking given up part
+        way leaves what came for the next to read on from."""
         while True:
-            b0, b1 = self._take(2)
-            n = b1 & 0x7f
-            if n == 126:
-                n = struct.unpack('!H', self._take(2))[0]
-            elif n == 127:
-                n = struct.unpack('!Q', self._take(8))[0]
-            body = self._take(n)
-            op = b0 & 0x0f
+            r, n, at = self.rest, None, 2
+            if len(r) >= 2:
+                n = r[1] & 0x7f
+                if n >= 126:
+                    at = 4 if n == 126 else 10
+                    n = int.from_bytes(r[2:at], 'big') if len(r) >= at else None
+            if n is not None and len(r) >= at + n:
+                first, body = r[0], bytes(r[at:at + n])
+                del r[:at + n]
+                return bool(first & 0x80), first & 0x0f, body
+            self._more(till)
+
+    def _message(self, till):
+        while True:
+            last, op, body = self._frame(till)
             if op == 9:
                 self._send(10, body)
             elif op == 8:
                 raise Refused('the browser closed its debugging socket')
             elif op in (0, 1, 2):
-                whole += body
-                if b0 & 0x80:
+                self.part = self.part + body if self.part else body
+                if last:
+                    whole, self.part = self.part, b''
                     return json.loads(whole.decode('utf-8'))
 
+    # (`timeout` is for the answer, however much the page says meanwhile)
     def ask(self, method, params=None, timeout=30):
         self.n += 1
         mine = self.n
-        self.s.settimeout(timeout)
-        self._send(1, json.dumps({'id': mine, 'method': method, 'params': params or {}}).encode('utf-8'))
+        till = time.monotonic() + timeout
         try:
+            self.s.settimeout(timeout)
+            self._send(1, json.dumps({'id': mine, 'method': method, 'params': params or {}}).encode('utf-8'))
             while True:
-                m = self._message()
+                m = self._message(till)
                 if m.get('id') == mine:
                     if 'error' in m:
                         raise Refused('%s: %s' % (method, m['error'].get('message', m['error'])))
@@ -202,7 +219,9 @@ class Tab:
                 if 'method' in m:
                     self.events.append(m)
         except socket.timeout:
-            raise Refused('%s was not answered in %d s' % (method, timeout))
+            raise Refused('%s was not answered in %g s' % (method, timeout))
+        except OSError as e:
+            raise Refused('the browser is gone from its debugging socket: %s' % e)
 
     def evaluate(self, js, timeout=30, gesture=False):
         """An expression's value (a promise's, once kept), as JSON gives it."""
