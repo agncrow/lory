@@ -1582,8 +1582,9 @@ fn adapted_height[k]
 --- and its id: whether it is made, the settings it was handed and how
 --- many slides, its state, and what the reader is doing to it (whether the
 --- pointer rests on its list and on its dots, whether it has the focus, a
---- press held on its list and by which device, where the pointer was)
-struct Kept [made, given, slides, k, hovered, dots_hovered, focused, down, device, last_x, last_y]
+--- press held on its list and by which device, where the pointer was,
+--- which pointer holds it and which control of a slide it pressed)
+struct Kept [made, given, slides, k, hovered, dots_hovered, focused, down, device, last_x, last_y, pointer, pressed]
 
 --- what its painters measured as the last frame was drawn, under
 --- 'lory.carousel.sizes/' and its id: the list's width (CSS pixels) and
@@ -1596,7 +1597,7 @@ fn _no_sizes[]
 
 fn _no_kept[]
     s = settings[]
-    Kept[false, s, 0, _fresh[s, 1, 0.0, _no_floats[], _no_floats[], 0.0], false, false, false, false, '', 0.0, 0.0]
+    Kept[false, s, 0, _fresh[s, 1, 0.0, _no_floats[], _no_floats[], 0.0], false, false, false, false, '', 0.0, 0.0, '', '']
 
 fn _kept_key[id]
     'lory.carousel/`id`'
@@ -1634,7 +1635,8 @@ fn _dots_gap[]
 --- (slides drawn for the first time, as lazy loading loads them: `words` their indices, `num` how many)
 fn carousel[c, id, slides, s]
     at = _now[c]
-    remember['lory.carousel.input', _input_of[c, at]]
+    seen = _input_of[c, at]
+    remember['lory.carousel.input', seen]
     if s.plain
         kept = _kept_of[id]
         kept.made = false
@@ -1642,6 +1644,16 @@ fn carousel[c, id, slides, s]
         return gui.column[slides, gap = 0.0]
     count = grouped[s, len[slides]]
     kept = _kept_of[id]
+    if kept.down
+        k = kept.k
+        if _let_go_unseen[seen, kept.pointer, k.now]
+            kept.k = pointed[_moved_on[k, at], 'up', _swiped_by[kept.device], k.cur_x, k.cur_y, at]
+            kept.down = false
+        else
+            kept.pressed = _pressed_on[kept.pressed]
+            gone = _gone_to[seen, kept.pointer, kept.device, k.start_x, k.start_y, lory.px[c]]
+            if abs[gone[0]] gt 10.0 or (s.vertical_swiping and abs[gone[1]] gt 10.0)
+                kept.pressed = _dragged_off[kept.pressed]
     sizes = recall[_sizes_key[id], _no_sizes[]]
     wide = s.wide
     if wide lte 0.0
@@ -1653,7 +1665,7 @@ fn carousel[c, id, slides, s]
     heights = _heights_of[sizes, s, count]
     widths = _widths_of[slides, s, count]
     if not kept.made
-        kept = Kept[true, s, count, mount_at[s, count, wide, heights, widths, at], false, false, false, false, '', 0.0, 0.0]
+        kept = Kept[true, s, count, mount_at[s, count, wide, heights, widths, at], false, false, false, false, '', 0.0, 0.0, '', '']
     else
         k = _moved_on[kept.k, at]
         if kept.given ne s or kept.slides ne count
@@ -1967,17 +1979,20 @@ fn _caught[d]
         on_list = _within[got.x, got.y, list_x, d.y, list_w, d.h]
         on_arrow = shows and (_within[got.x, got.y, d.x, d.y + (d.h - side) / 2.0, side, side] or _within[got.x, got.y, d.x + d.w - side, d.y + (d.h - side) / 2.0, side, side])
         device = _swiped_by[got.device]
-        if got.on eq 'down' and on_list and not on_arrow and not kept.down
+        its = got.id eq kept.pointer
+        if got.on eq 'down' and got.main and on_list and not on_arrow and (not kept.down or its) and _reaches_it[d, got]
             kept.down = true
             kept.device = got.device
+            kept.pointer = got.id
+            kept.pressed = '?'
             k = pointed[k, 'down', device, got.x / px, got.y / px, at]
-        else if got.on eq 'move' and kept.down
+        else if got.on eq 'move' and kept.down and its
             if device eq 'mouse' and not on_list
                 k = pointed[k, 'leave', device, got.x / px, got.y / px, at]
                 kept.down = false
             else
                 k = pointed[k, 'move', device, got.x / px, got.y / px, at]
-        else if got.on eq 'up' and kept.down
+        else if got.on eq 'up' and got.main and kept.down and its
             clicked = k.clickable and on_list
             k = pointed[k, 'up', device, got.x / px, got.y / px, at]
             kept.down = false
@@ -1990,8 +2005,9 @@ fn _caught[d]
             kept.last_x = seen.x
             kept.last_y = seen.y
         i = i + 1
-    --- (a ray sends no moves: where it points, each frame, is its move)
-    if kept.down and kept.device eq 'ray'
+    --- (a ray sends no moves: where it points, each frame, is its move;
+    --- off the panel it points at nothing there)
+    if kept.down and kept.device eq 'ray' and seen.there
         x = seen.x
         y = seen.y
         if x ne kept.last_x or y ne kept.last_y
@@ -2046,14 +2062,17 @@ fn _now[c]
     t
 
 --- the frame's presses, moves and releases (what happened, the device,
---- where), where the pointer stands and the frame's time, as `carousel`
---- read them for its painters (what a frame read from the page holds is a
---- fallible kind, and a painter's answer may not be one)
-struct Press [on, device, x, y]
-struct Input [presses, x, y, there, at]
+--- where, by which pointer, and whether by its main button), where the
+--- pointer stands, whether it is held, the frame's time and the time of the
+--- frame before (no further back than a tenth of a second; 0: it is not
+--- known), as `carousel` read them for its painters (what a frame read from
+--- the page holds is a fallible kind, and a painter's answer may not be
+--- one)
+struct Press [on, device, x, y, id, main]
+struct Input [presses, x, y, there, at, held, since]
 
 fn _no_input[]
-    Input[slice[[Press['', '', 0.0, 0.0]], 0, 0], -1.0, -1.0, false, 0.0]
+    Input[slice[[Press['', '', 0.0, 0.0, '', true]], 0, 0], -1.0, -1.0, false, 0.0, false, 0.0]
 
 fn _input_of[c, at]
     out = _no_input[]
@@ -2065,12 +2084,69 @@ fn _input_of[c, at]
     while i lt len[given]
         got = given[i]
         if got.on eq 'down' or got.on eq 'move' or got.on eq 'up'
-            out.presses = push[out.presses, Press['`got.on`', '`got.device`', 0.0 + got.x, 0.0 + got.y]]
+            out.presses = push[out.presses, Press['`got.on`', '`got.device`', 0.0 + got.x, 0.0 + got.y, '`got.id`', got.button eq 0]]
         i = i + 1
     out.x = 0.0 + lory.pointer_x[c]
     out.y = 0.0 + lory.pointer_y[c]
     out.there = lory.pointing[c] eq true
+    out.held = lory.pressed[c] eq true
+    if lory.dt[c] gt 0.0
+        out.since = at - 1000.0 * lory.dt[c]
     out
+
+--- whether a press of the frame's reaches the control being drawn: gui
+--- takes out of the input it hands it what a layer over it has
+fn _reaches_it[d, got]
+    remember['lory.carousel.here', _input_of[d.c, 0.0]]
+    for one in recall['lory.carousel.here', _no_input[]].presses
+        if one eq got
+            return true
+    false
+
+--- how far this frame's moves take the pointer `id` from where it was
+--- pressed (x0, y0), across and down, CSS pixels (a ray tells no moves: it
+--- is where it points)
+fn _gone_to[seen, id, device, x0, y0, px]
+    gone = [0.0, 0.0]
+    for got in seen.presses
+        if got.on eq 'move' and got.id eq id
+            gone = [got.x / px - x0, got.y / px - y0]
+    if device eq 'ray' and seen.there
+        gone = [seen.x / px - x0, seen.y / px - y0]
+    gone
+
+--- whether the pointer `id` that held what was `drawn` last at that time
+--- was let go since, unseen: it was not drawn in the frame before this
+--- one (another page was shown), and now nothing is held, or is pressed
+--- anew
+fn _let_go_unseen[seen, id, drawn]
+    if drawn gte seen.since - 1.0
+        return false
+    pressed = false
+    for got in seen.presses
+        if got.on eq 'down'
+            pressed = true
+        else if got.id eq id
+            return false
+    pressed or not (seen.there and seen.held)
+
+--- the control a press was made on, as the frame after it tells (`was`,
+--- once that is known; '?': not yet)
+fn _pressed_on[was]
+    if was ne '?'
+        return was
+    recall['lory.gui', gui._fresh[]].press
+
+--- a press that has become a drag lets go of the control `was` it was made
+--- on: let go over it again (it moves along with the pointer), it is no
+--- press of it, as a page tells no click of what was dragged. Answers what
+--- it is on then: none
+fn _dragged_off[was]
+    held = recall['lory.gui', gui._fresh[]]
+    if was ne '' and held.press eq was
+        held.press = ''
+        remember['lory.gui', held]
+    ''
 
 fn _now_drawn[]
     recall['lory.carousel.input', _no_input[]].at
@@ -2401,10 +2477,10 @@ fn swipe_way[x0, y0, x1, y1]
 --- touch's or a headset ray's swipe
 --- tell `change` under its id, `num` the pane asked for: the program sets
 --- the index to it (`step` names it from the index and a way)
-struct Panes [made, shown, from, began, back, heights, way, down, device, start_x, start_y, count, continuous, rtl, vertical, backward]
+struct Panes [made, shown, from, began, back, heights, way, down, device, start_x, start_y, count, continuous, rtl, vertical, backward, pointer, pressed, drawn]
 
 fn _no_panes[]
-    Panes[false, 0, 0, -1000000.0, false, map['' = 0.0], 0, false, '', 0.0, 0.0, 0, false, false, false, false]
+    Panes[false, 0, 0, -1000000.0, false, map['' = 0.0], 0, false, '', 0.0, 0.0, 0, false, false, false, false, '', '', 0.0]
 
 fn _panes_key[id]
     'lory.carousel.panes/`id`'
@@ -2440,7 +2516,8 @@ fn _pane_way[p, back]
 
 fn panes[c, id, slides, index, backward = false, vertical = false, continuous = false, arrows = 'always', rtl = false, duration = 300.0]
     at = _now[c]
-    remember['lory.carousel.input', _input_of[c, at]]
+    seen = _input_of[c, at]
+    remember['lory.carousel.input', seen]
     count = len[slides]
     if count eq 0
         return gui.space[0.0]
@@ -2465,6 +2542,14 @@ fn panes[c, id, slides, index, backward = false, vertical = false, continuous = 
     p.rtl = rtl
     p.vertical = vertical
     p.backward = backward
+    if p.down and _let_go_unseen[seen, p.pointer, p.drawn]
+        p.down = false
+    p.drawn = at
+    if p.down
+        p.pressed = _pressed_on[p.pressed]
+        gone = _gone_to[seen, p.pointer, p.device, p.start_x, p.start_y, lory.px[c]]
+        if swipe_way[0.0, 0.0, gone[0], gone[1]] ne ''
+            p.pressed = _dragged_off[p.pressed]
     remember[_panes_key[id], p]
     room = _room_of[id]
     wide = room.wide
@@ -2562,14 +2647,19 @@ fn _panes_caught[d]
     while i lt len[seen.presses]
         got = seen.presses[i]
         inside = _within[got.x, got.y, d.x, d.y, d.w, d.h]
-        if got.on eq 'down' and inside and got.device ne 'mouse' and got.device ne 'pen'
+        if got.on eq 'down' and inside and not p.down and got.device ne 'mouse' and got.device ne 'pen' and _reaches_it[d, got]
             p.down = true
             p.device = got.device
+            p.pointer = got.id
+            p.pressed = '?'
             p.start_x = got.x / d.s
             p.start_y = got.y / d.s
-        else if got.on eq 'up' and p.down
+        else if got.on eq 'up' and p.down and got.id eq p.pointer
             p.down = false
             way = swipe_way[p.start_x, p.start_y, got.x / d.s, got.y / d.s]
+            --- (a ray let go off the panel points at no place on it)
+            if p.device eq 'ray' and not seen.there
+                way = ''
             --- (a swipe left asks the next pane, right the one before: the
             --- other way round where they are reversed across)
             across_reversed = p.backward ne p.rtl
@@ -2862,7 +2952,8 @@ fn _group_focused[g, id, items, at]
 
 fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, center = false, arrows = 'auto', snap = '', distance = 0.0]
     at = _now[c]
-    remember['lory.carousel.input', _input_of[c, at]]
+    seen = _input_of[c, at]
+    remember['lory.carousel.input', seen]
     count = len[items]
     g = _group_of[id]
     g.mandatory = mandatory
@@ -2897,6 +2988,14 @@ fn slide_group[c, id, items, mandatory = false, multiple = false, most = 0, cent
     if mandatory and count gt 0 and len[chosen] eq 0
         chosen = [0]
     g.chosen = chosen
+    if g.down and _let_go_unseen[seen, g.pointer, g.drawn]
+        g.down = false
+    g.drawn = at
+    if g.down and g.device ne 'mouse' and g.device ne 'pen'
+        g.pressed = _pressed_on[g.pressed]
+        gone = _gone_to[seen, g.pointer, g.device, g.press_x, 0.0, lory.px[c]]
+        if abs[gone[0]] gt 4.0
+            g.pressed = _dragged_off[g.pressed]
     room = _room_of[id]
     overflowing = room.wide + 1.0 lt g.content
     scrolled = abs[_group_px[g, at]] gt 0.0
@@ -2949,12 +3048,16 @@ fn _group_caught[d]
         got = seen.presses[i]
         x = got.x / d.s - d.x / d.s - side
         inside = _within[got.x, got.y, d.x + side * d.s, d.y, g.room * d.s, d.h]
-        if got.on eq 'down' and inside
+        if got.on eq 'down' and got.main and inside and (not g.down or got.id eq g.pointer) and _reaches_it[d, got]
             g.down = true
+            g.pointer = got.id
+            g.device = got.device
+            g.pressed = '?'
             g.dragged = false
+            g.press_x = got.x / d.s
             g.start_x = x
             g.start_px = _group_px[g, at]
-        else if got.on eq 'move' and g.down and got.device ne 'mouse' and got.device ne 'pen'
+        else if got.on eq 'move' and g.down and got.id eq g.pointer and got.device ne 'mouse' and got.device ne 'pen'
             if abs[x - g.start_x] gt 4.0
                 g.dragged = true
             if g.dragged
@@ -2962,15 +3065,17 @@ fn _group_caught[d]
                 g.from_px = target
                 g.to_px = target
                 g.began = at - 1000.0
-        else if got.on eq 'up' and g.down
+        else if got.on eq 'up' and got.main and g.down and got.id eq g.pointer
             g.down = false
             if g.dragged and g.snap ne ''
                 g = _group_scrolled[g, _snap_near[g, _group_px[g, at]], at]
             if not g.dragged and inside
+                --- (the one it was pressed on and let go on)
+                from = g.start_x + g.start_px
                 along = x + _group_px[g, at]
                 j = 0
                 while j lt g.count
-                    if along gte g.begins[j] and along lt g.finishes[j]
+                    if along gte g.begins[j] and along lt g.finishes[j] and from gte g.begins[j] and from lt g.finishes[j]
                         before = g.chosen
                         g = _group_chose[g, j]
                         if g.chosen ne before
@@ -3056,11 +3161,11 @@ fn _group_arrow[d]
 --- (eased there over 300 ms on `cubic-bezier(0.25, 0.1, 0.35, 1)`). `draggable`: a press drags it, and
 --- let go it is thrown on (`lory.motion`'s `glide`)
 --- before it ticks on again.
-struct Ticker [made, offset, last, factor_from, factor_to, factor_began, hovered, down, start, start_offset, last_x, last_at, speed, thrown, throw_at, glide, inertia, measured, total, room, vertical, draggable]
+struct Ticker [made, offset, last, factor_from, factor_to, factor_began, hovered, down, start, start_offset, last_x, last_at, speed, thrown, throw_at, glide, inertia, measured, total, room, vertical, draggable, pointer, device, pressed]
 
 fn _no_ticker[]
     thrown = motion.inertia[0.0, 0.0]
-    Ticker[false, 0.0, -1.0, 1.0, 1.0, -1000000.0, false, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, motion.glide[thrown], thrown, false, 0.0, 0.0, false, false]
+    Ticker[false, 0.0, -1.0, 1.0, 1.0, -1000000.0, false, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, motion.glide[thrown], thrown, false, 0.0, 0.0, false, false, '', '', '']
 
 fn _ticker_key[id]
     'lory.carousel.ticker/`id`'
@@ -3100,11 +3205,19 @@ fn ticker_offset[id]
 
 fn ticker[c, id, items, velocity = 50.0, hover_factor = 1.0, gap = 10.0, vertical = false, rtl = false, draggable = false]
     at = _now[c]
-    remember['lory.carousel.input', _input_of[c, at]]
+    seen = _input_of[c, at]
+    remember['lory.carousel.input', seen]
     count = len[items]
     if count eq 0
         return gui.space[0.0]
     k = _ticker_of[id]
+    if k.down and _let_go_unseen[seen, k.pointer, k.last]
+        k.down = false
+    if k.down
+        k.pressed = _pressed_on[k.pressed]
+        gone = _gone_to[seen, k.pointer, k.device, k.start, k.start, lory.px[c]]
+        if (vertical and abs[gone[1]] gt 3.0) or (not vertical and abs[gone[0]] gt 3.0)
+            k.pressed = _dragged_off[k.pressed]
     sized = _measured['`id`:ticker', items]
     begins = _no_floats[]
     finishes = _no_floats[]
@@ -3210,30 +3323,40 @@ fn _ticker_caught[d]
             along = got.x / d.s
             if k.vertical
                 along = got.y / d.s
-            if got.on eq 'down' and _within[got.x, got.y, d.x, d.y, d.w, d.h]
+            if k.device eq 'ray' and not seen.there
+                --- (a ray off the panel points at nothing there)
+                along = k.last_x
+            its = got.id eq k.pointer
+            if got.on eq 'down' and got.main and _within[got.x, got.y, d.x, d.y, d.w, d.h] and (not k.down or its) and _reaches_it[d, got]
                 k.down = true
+                k.pointer = got.id
+                k.device = got.device
+                k.pressed = '?'
                 k.thrown = false
                 k.start = along
                 k.start_offset = k.offset
                 k.last_x = along
                 k.last_at = at
                 k.speed = 0.0
-            else if got.on eq 'move' and k.down
+            else if got.on eq 'move' and k.down and its
                 if at gt k.last_at
                     k.speed = (along - k.last_x) / ((at - k.last_at) / 1000.0)
                 k.last_x = along
                 k.last_at = at
                 k.offset = k.start_offset + (along - k.start)
-            else if got.on eq 'up' and k.down
+            else if got.on eq 'up' and got.main and k.down and its
                 k.down = false
                 k.offset = k.start_offset + (along - k.start)
+                if at - k.last_at gt 100.0
+                    --- (held still before it was let go)
+                    k.speed = 0.0
                 k.inertia = motion.inertia[k.offset, k.speed]
                 k.glide = motion.glide[k.inertia]
                 k.thrown = true
                 k.throw_at = at
             i = i + 1
         --- (a ray sends no moves: where it points is its move)
-        if k.down and len[seen.presses] eq 0
+        if k.down and k.device eq 'ray' and seen.there and len[seen.presses] eq 0
             along = seen.x / d.s
             if k.vertical
                 along = seen.y / d.s
@@ -3728,6 +3851,12 @@ test a_ticker_moves_at_its_velocity_slows_when_hovered_and_follows_a_drag[]
 fn _touch[on, finger, x, y]
     '{"type": "`on`", "device": "touch", "id": `finger`, "x": `x`, "y": `y`, "button": 0}'
 
+--- a press and release by the mouse's right button
+fn _right_click[x, y]
+    down = '{"type": "down", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 2}'
+    up = '{"type": "up", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 2}'
+    '[`down`, `up`]'
+
 --- a frame of `tree` drawn to its end, a dialog with a button Yes over it
 --- where `asks`
 fn _whole[c, tree, asks = false]
@@ -3781,6 +3910,42 @@ fn _said[shown]
     for ev in shown.events
         out = push[out, '`ev.id` `ev.act` `ev.words` `ev.num`']
     out
+
+--- where each of the four is: a carousel's and a ticker's offset, a slide
+--- group's scroll
+fn _place_of[kind, id, t]
+    if kind eq 'group'
+        return group_offset[id, t]
+    if kind eq 'ticker'
+        return ticker_offset[id]
+    if kind eq 'carousel'
+        return track_drawn[state_of[id], t]
+    0.0
+
+--- a dialog over any of them has the presses made on it: Yes pressed
+--- chooses nothing of a slide group under it, and a finger set down on it
+--- and drawn across drags none of them
+test a_press_on_a_dialog_over_them_is_the_dialogs[]
+    gui.unfocus[]
+    words = _numbered[10]
+    for kind in ['group', 'panes', 'ticker', 'carousel']
+        id = 'under-`kind`'
+        shown = _stood[kind, id, words, 1000.0, 1080.0, asks = true]
+        yes = _box_of[shown, 'yes']
+        own = _box_of[shown, id]
+        x = yes[0] + yes[2] - 10.0
+        y = max[yes[1], own[1]] + 5.0
+        shown = _given[kind, id, words, 1096.0, _click[x, y], asks = true]
+        pressed = _said[shown]
+        chosen = len[chosen_of[id]]
+        shown = _given[kind, id, words, 1112.0, _one_event[_touch['down', 7, x, y]], asks = true]
+        before = _place_of[kind, id, 1112.0]
+        shown = _given[kind, id, words, 1128.0, _one_event[_touch['move', 7, x - 60.0, y]], asks = true]
+        moved = _place_of[kind, id, 1128.0] - before
+        shown = _given[kind, id, words, 1144.0, _one_event[_touch['up', 7, x - 180.0, y]], asks = true]
+        swiped = _said[shown]
+        log['under a dialog: `kind` at `own`, Yes at `yes`: pressed, told `pressed`, `chosen` chosen; a finger drawn off it: moved `moved`, told `swiped`']
+        pressed eq ['yes press Yes, do it now 0'] and chosen eq 0 and abs[moved] lt 2.0 and len[swiped] eq 0
 
 --- panes scrolled past their top are as tall as they are in sight, at rest
 --- and while one takes another's place: what is under them stays put
@@ -3891,6 +4056,158 @@ test a_slide_group_is_used_by_the_keyboard_alone[]
     page = _group_of['keyed'].room
     log['keys: the last with the focus at `b` in `room.x` to `room.x + room.wide`; Enter: `said`, chosen `chosen`, space `again`; Home `home`, ArrowRight `paged` of `page`']
     in_view and ('keyed change 11 1' in said) and chosen eq [11] and len[again] eq 0 and home eq 0.0 and paged eq page
+
+--- a ticker dragged and held still before it is let go is not thrown: it
+--- ticks on from there
+test a_ticker_held_still_is_not_thrown[]
+    gui.unfocus[]
+    words = _numbered[3]
+    shown = _stood['ticker', 'held', words, 1000.0, 1064.0]
+    y = _box_of[shown, 'held:0'][1] + 10.0
+    shown = _given['ticker', 'held', words, 1080.0, _one_event[_pointer['down', 'mouse', 600.0, y]]]
+    shown = _given['ticker', 'held', words, 1096.0, _one_event[_pointer['move', 'mouse', 560.0, y]]]
+    shown = _given['ticker', 'held', words, 1112.0, _one_event[_pointer['move', 'mouse', 500.0, y]]]
+    dragged = ticker_offset['held']
+    shown = _stood['ticker', 'held', words, 1128.0, 2100.0]
+    shown = _given['ticker', 'held', words, 2116.0, _one_event[_pointer['up', 'mouse', 500.0, y]]]
+    shown = _stood['ticker', 'held', words, 2132.0, 3116.0]
+    a_second_on = ticker_offset['held']
+    log['ticker: dragged to `dragged`, held still a second and let go: a second later `a_second_on`']
+    abs[a_second_on - (dragged - 50.0)] lt 2.0
+
+--- the same in a headset, the ray pointed at (x, y)
+fn _rayed[kind, id, words, t, x, y, given]
+    c = _headset[t, (x - 500.0) / 750.0, (275.0 - y) / 750.0, given]
+    _whole[c, _strip[c, kind, id, words]]
+
+--- a ray swept off the panel points at no place on it: what it holds
+--- stays where it was, and let go there it is swiped no way
+test a_ray_off_the_panel_drags_nothing[]
+    gui.unfocus[]
+    words = _numbered[8]
+    for kind in ['group', 'panes', 'ticker', 'carousel']
+        id = 'swept-`kind`'
+        t = 1000.0
+        shown = _rayed[kind, id, words, t, 500.0, 540.0, '[]']
+        while t lt 1064.0
+            t = t + 16.0
+            shown = _rayed[kind, id, words, t, 500.0, 540.0, '[]']
+        b = _box_of[shown, id]
+        y = b[1] + b[3] / 2.0
+        shown = _rayed[kind, id, words, t + 16.0, 700.0, y, _one_event[_ray['down']]]
+        began = _place_of[kind, id, t + 16.0]
+        shown = _rayed[kind, id, words, t + 32.0, 712.0, y, '[]']
+        shown = _rayed[kind, id, words, t + 48.0, 724.0, y, '[]']
+        before = _place_of[kind, id, t + 48.0]
+        shown = _rayed[kind, id, words, t + 64.0, 724.0, 5000.0, '[]']
+        off = _place_of[kind, id, t + 64.0] - before
+        shown = _rayed[kind, id, words, t + 80.0, 724.0, 5000.0, _one_event[_ray['up']]]
+        said = _said[shown]
+        log['a ray off the panel: `kind`, dragged from `began` to `before`, moved `off`, told `said`']
+        abs[off] lt 1.0 and len[said] eq 0
+        kind eq 'group' or kind eq 'panes' or abs[before - began - 24.0] lt 1.0
+
+--- one press at a time: a second finger set down while the first drags
+--- moves nothing, and its lifting does not end the drag; the right button
+--- drags and chooses nothing
+test a_second_finger_and_the_right_button_swipe_nothing[]
+    gui.unfocus[]
+    words = _numbered[8]
+    moved = slice[[0.0], 0, 0]
+    for kind in ['group', 'ticker', 'carousel']
+        id = 'fingers-`kind`'
+        shown = _stood[kind, id, words, 1000.0, 1064.0]
+        b = _box_of[shown, id]
+        y = b[1] + b[3] / 2.0
+        shown = _given[kind, id, words, 1080.0, _one_event[_touch['down', 1, 700.0, y]]]
+        shown = _given[kind, id, words, 1096.0, _one_event[_touch['move', 1, 660.0, y]]]
+        before = _place_of[kind, id, 1096.0]
+        shown = _given[kind, id, words, 1112.0, _one_event[_touch['down', 2, 200.0, y]]]
+        shown = _given[kind, id, words, 1128.0, _one_event[_touch['move', 2, 199.0, y]]]
+        shown = _given[kind, id, words, 1144.0, _one_event[_touch['up', 2, 199.0, y]]]
+        moved = push[moved, _place_of[kind, id, 1144.0] - before]
+        shown = _given[kind, id, words, 1160.0, _one_event[_touch['move', 1, 630.0, y]]]
+        moved = push[moved, _place_of[kind, id, 1160.0] - before]
+        shown = _given[kind, id, words, 1176.0, _one_event[_touch['up', 1, 630.0, y]]]
+    log['two fingers: moved by the second, then the first 30 on: `moved`']
+    moved eq [0.0, 30.0, 0.0, -30.0, 0.0, -30.0]
+    shown = _stood['group', 'right', words, 1000.0, 1064.0]
+    b = _box_of[shown, 'right:1']
+    shown = _given['group', 'right', words, 1080.0, _right_click[b[0] + 20.0, b[1] + 10.0]]
+    shown = _given['group', 'right', words, 1096.0, '[]']
+    by_right = len[chosen_of['right']]
+    shown = _given['group', 'right', words, 1112.0, _click[b[0] + 20.0, b[1] + 10.0]]
+    by_right eq 0 and chosen_of['right'] eq [1]
+
+--- where a button that is in view stands (a carousel's first slide is
+--- drawn again after its last: the one in view is at its list's left)
+fn _button_shown[shown, kind, id]
+    if kind eq 'carousel'
+        return _box_of[shown, '`id`:list']
+    _box_of[shown, '`id`:1']
+
+--- a drag begun on a control lets go of it: the control moves along with
+--- the finger, and let go over it again it is no press of it
+test a_control_swiped_on_is_not_pressed[]
+    gui.unfocus[]
+    words = _numbered[8]
+    for kind in ['group', 'panes', 'ticker', 'carousel']
+        id = 'pressed-`kind`'
+        shown = _stood[kind, id, words, 1000.0, 1064.0]
+        on = _button_shown[shown, kind, id]
+        x = on[0] + 140.0
+        y = on[1] + 10.0
+        shown = _given[kind, id, words, 1080.0, _one_event[_touch['down', 1, x, y]]]
+        shown = _given[kind, id, words, 1096.0, _one_event[_touch['move', 1, x - 12.0, y]]]
+        shown = _given[kind, id, words, 1112.0, _one_event[_touch['move', 1, x - 24.0, y]]]
+        shown = _given[kind, id, words, 1128.0, _one_event[_touch['up', 1, x - 24.0, y]]]
+        presses = 0
+        for ev in shown.events
+            if ev.act eq 'press'
+                presses = presses + 1
+        --- (one pressed and let go where it is, is)
+        shown = _stood[kind, id, words, 1144.0, 2400.0]
+        on = _button_shown[shown, kind, id]
+        shown = _given[kind, id, words, 2416.0, _one_event[_touch['down', 2, on[0] + 100.0, on[1] + 10.0]]]
+        shown = _given[kind, id, words, 2432.0, _one_event[_touch['up', 2, on[0] + 100.0, on[1] + 10.0]]]
+        taps = 0
+        for ev in shown.events
+            if ev.act eq 'press'
+                taps = taps + 1
+        log['swiped on a button: `kind`: `presses` presses; tapped: `taps`']
+        presses eq 0 and taps eq 1
+
+--- a swipe let go while the program showed another page is over as it is
+--- shown again
+test a_swipe_let_go_unseen_is_over[]
+    gui.unfocus[]
+    words = _numbered[8]
+    for kind in ['group', 'ticker', 'carousel']
+        id = 'away-`kind`'
+        shown = _stood[kind, id, words, 1000.0, 1064.0]
+        b = _box_of[shown, id]
+        y = b[1] + b[3] / 2.0
+        shown = _given[kind, id, words, 1080.0, _one_event[_pointer['down', 'mouse', 700.0, y]]]
+        shown = _given[kind, id, words, 1096.0, _one_event[_pointer['move', 'mouse', 690.0, y]]]
+        c = _screen[1112.0, _one_event[_pointer['up', 'mouse', 690.0, y]], '[]']
+        shown = _whole[c, gui.text['another page']]
+        t = 1128.0
+        while t lt 1400.0
+            c = _screen[t, '[]', '[{"x": 690, "y": 500, "down": false}]']
+            shown = _whole[c, gui.text['another page']]
+            t = t + 16.0
+        c = _screen[t, '[]', '[{"x": 690, "y": `y`, "down": false}]']
+        shown = _whole[c, _strip[c, kind, id, words]]
+        t = t + 600.0
+        c = _screen[t, '[]', '[{"x": 690, "y": `y`, "down": false}]']
+        shown = _whole[c, _strip[c, kind, id, words]]
+        before = _place_of[kind, id, t]
+        given = _one_event[_pointer['move', 'mouse', 500.0, y]]
+        c = _screen[t + 1.0, given, '[{"x": 500, "y": `y`, "down": false}]']
+        shown = _whole[c, _strip[c, kind, id, words]]
+        moved = _place_of[kind, id, t + 1.0] - before
+        log['let go on another page: `kind`: then moved `moved` by the mouse passing over it']
+        abs[moved] lt 1.0
 
 --- slides taken away while it moves to one of them, or a breakpoint
 --- crossed on the way: it stands at a slide that is there, its track where
