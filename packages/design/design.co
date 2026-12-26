@@ -10097,11 +10097,18 @@ fn tried[design, flow_id, ask_id, data, given]
 
 --- ---- Try for custom code: a Crow function called with the flow's inputs ----
 
---- an input's value as the literal of its component's kind
+--- an input's value as the literal of its component's kind: a number as
+--- it is written, or as it prints where Crow writes none so (1e3 is 1000),
+--- 0 where it is none
 fn kind_lit[v, holds]
     if holds eq 'whole' or holds eq 'number' or holds eq 'money'
-        if float[v].ok and trim[v] ne ''
-            return trim[v]
+        t = trim[v]
+        if t ne '' and sub[t, '^-?[0-9]+([.][0-9]+)?$', ''] eq ''
+            return t
+        x = float[t]
+        if x.ok
+            if x - x eq 0.0
+                return '`x`'
         return '0'
     if holds eq 'yes-no'
         return jbool[v eq 'true']
@@ -10163,14 +10170,23 @@ fn call_code[design, flow_id, step_id, data, given]
                 src = source_named[sources, q.source]
                 lines = concat[lines, asked_lines[brought_ask[q], kept, lit['`data`/`q.source`'], src.writable, '', starts[src.filled_by, 'notebooks/'], src]]
                 lines = push[lines, '']
+                --- (each input once, as the question takes it: two of one
+                --- value are two)
                 held = no_texts[]
+                seen = no_texts[]
                 for c in q.conds
-                    v = lit[given_for[given, c.source]]
-                    if v not in held
-                        held = push[held, v]
+                    if c.source not in seen
+                        seen = push[seen, c.source]
+                        held = push[held, lit[given_for[given, c.source]]]
                 handed = push[handed, '`named[q.id, kept]`_asked[`commas[held]`]']
             else
                 handed = push[handed, 'frame.new[]']
+        --- (an output custom code of the flow gives: none until it has run)
+        else if give_named[[fl], w].id ne ''
+            handed = push[handed, 'frame.new[]']
+        --- (a list the address holds: its values, as the page hands them)
+        else if address_list[fl, w]
+            handed = push[handed, 'split[`lit[given_for[given, w]]`, \'|\']']
         else
             el = element_of[pg, w]
             handed = push[handed, kind_lit[given_for[given, w], part_drawing[kit_parts, el.type].holds]]
@@ -14223,6 +14239,19 @@ test try_calls_a_question_asked_by_custom_code_as_an_action_is[]
     assert['"names": ' in code, code]
     --- (a question that is no question of the flow is said so)
     assert['no such' in tried[d, 'listed', 'nope', 'data', no_texts[]], 'none such']
+    --- (an action handed a question's answer: the question asked with each
+    --- of its inputs, two of one value too; and an output the flow's own
+    --- code gives, none until it has run)
+    w4 = write['`d`/data.yaml', 'tables:\n  - id: things\n    key: [id]\n    columns:\n      - { id: id, kind: whole }\n      - { id: name, kind: text }\n      - { id: kind, kind: text }\n']
+    w5 = write['`d`/flows/listed.yaml', 'flow:\n  id: listed\n  page: q\n  takes:\n    - { element: q-kind }\n    - { element: q-picked }\n    - { press: q-load }\n    - { press: q-clear }\n  asks:\n    - { id: found-rows, query: { table: things, rows: latest, columns: [id, name], where: [{ column: kind, is: q-kind }, { column: name, is: q-picked }, { column: name, is: q-kind, unless-empty: true }] } }\n  gives:\n    - { id: found-rows, shape: rows, reach: flow }\n    - { id: summed, shape: row, reach: flow, columns: [n] }\n  does:\n    - { id: sum-up, trigger: { press: q-load }, custom: lists.summed, as: function, with: [found-rows], gives: summed }\n    - { id: say-it, trigger: { press: q-clear }, custom: lists.said, as: function, with: [summed, q-kind] }\n']
+    bare = call_code[d, 'listed', 'sum-up', 'data', no_texts[]]
+    assert['got = custom_lists.summed[found_rows_asked[\'\', \'\']]' in bare, bare]
+    handed_none = call_code[d, 'listed', 'say-it', 'data', ['q-kind=Lamps']]
+    assert['got = custom_lists.said[frame.new[], \'Lamps\']' in handed_none, handed_none]
+    --- (a number however it is written, as Crow writes one)
+    numbers = for v in ['12', '-2.50', '1e3', '.5', 'nan', 'ten', '']
+        kind_lit[v, 'number']
+    numbers eq ['12', '-2.50', '1000', '0.5', '0', '0', '0']
     gone2 = rm[d]
 
 --- ---- an action handed the row picked, one run as the page opens, a
