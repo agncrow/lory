@@ -11,7 +11,8 @@
 --- did. An example that takes the focus as it opens (the element ref's
 --- input) is given it on its first frame, and one that scrolls a
 --- paragraph into view a frame later (the ref's callback) is scrolled on
---- its second.
+--- its second. A page in a hidden tab draws no frames, and what moves by
+--- itself stands meanwhile.
 
 use sys
 use memory
@@ -20,11 +21,10 @@ use lory.gui
 use gallery
 use shared
 
---- the program's record: the example's state, the frame time it was
---- opened at (-1 until a frame has drawn it), how many frames it has been
---- drawn, and where the scroll area it scrolls on its second frame stood
---- on its first, with the mark to bring to its top (`x, y, w, h, mark`)
-struct App [ex, since, frames, scroll]
+--- the program's record: the example's state, the frame time its clock
+--- began at (-1 until a frame has drawn it), how many frames it has been
+--- drawn, and the last one's time
+struct App [ex, since, frames, last]
 
 --- the draws an example opened now may take: chances from 0 to 1
 fn _draws[]
@@ -52,7 +52,7 @@ fn _two[n]
 
 --- the program with an example just opened
 fn opened_app[ex]
-    App[ex, -1.0, 0, shared.no_numbers[]]
+    App[ex, -1.0, 0, -1.0]
 
 fn _first[]
     opened_app[gallery.opened['hello-world', shared.no_numbers[], '2026-11-14', 0.0]]
@@ -69,20 +69,23 @@ fn framed[frame]
     c = lory.begin[frame]
     c = lory.clear[c, gui.dark[].page]
     at = lory.time[c]
+    s = a.ex
     if a.since lt 0.0
         a.since = at
+    else if gallery.moving[s.name]
+        --- (no frame for longer than a tenth of a second: the page was
+        --- hidden, and what moves goes on from where it stood)
+        a.since = a.since + max[0.0, at - a.last - 100.0]
+    a.last = at
     t = at - a.since
-    s = a.ex
     if a.frames eq 0 and gallery.focused_on_open[s.name] ne ''
         gui.focus[gallery.focused_on_open[s.name], '']
-    if a.frames eq 1 and len[a.scroll] eq 5
-        c = _scrolled_to_mark[c, a.scroll]
-    s = gallery.ticked[s, t]
+    s = gallery.settled[gallery.ticked[s, t], t]
     c = lory.title[c, 'Component patterns: `gallery.title_of[s.name]`']
     k = lory.px[c]
     shown = gui.show[c, gallery.page[s, t, lory.height[c] / k - 48.0, lory.width[c] / k - 48.0]]
     if a.frames eq 0
-        a.scroll = _scroll_of[shown, gallery.scrolled_on_open[s.name]]
+        _scrolled_into_view[shown, gallery.scrolled_on_open[s.name]]
     a.ex = s
     a.frames = a.frames + 1
     events = shown.events
@@ -101,24 +104,16 @@ fn framed[frame]
     remember['lory_patterns/app', a]
     shown
 
---- where a scroll area stood and the mark inside it to bring to its top
---- (none where the example scrolls none)
-fn _scroll_of[shown, named]
-    out = shared.no_numbers[]
-    if named[0] eq '' or not (named[0] in shown.boxes) or not (named[1] in shown.boxes)
-        return out
-    box = shown.boxes[named[0]]
-    mark = shown.boxes[named[1]]
-    [box[0], box[1], box[2], box[3], mark[1]]
-
---- the frame with the wheel turned over the scroll area as far as brings
---- the mark to its top (a scroll into view, which Lory's scroll area
---- has no call for: it is turned as a reader turns it)
-fn _scrolled_to_mark[c, where]
-    k = lory.px[c]
-    turn = lory.Ev['wheel', (where[0] + where[2] / 2.0) * k, (where[1] + where[3] / 2.0) * k, 0, 0.0, (where[4] - where[1]) * k, '', '', '', false, false, false, false, 'mouse', '']
-    c.events = push[c.events, turn]
-    c
+--- a scroll area scrolled so that the mark inside it is at its top, from
+--- the next frame (`named` holds both ids, '' where the example scrolls
+--- none). An example opened again finds the area where it was left, so the
+--- mark is as far from the top as it stands below it and `at` of
+--- `in:<area>|<mark>`, how far the area is scrolled already.
+fn _scrolled_into_view[shown, named]
+    held = 'in:`named[0]`|`named[1]`'
+    if held in shown.boxes and named[1] in shown.boxes
+        gui.scrolled_to[named[0], shown.boxes[held][4] + shown.boxes[named[1]][1] - shown.boxes[named[0]][1]]
+    named[0]
 
 fn draw[frame]
     shown = framed[frame]
@@ -191,6 +186,16 @@ test a_thumbstick_in_a_headset_scrolls_the_menu_the_ray_rests_on[]
     after = _drawn[_headset[116.0, x, y, false, 1.0]].boxes['menu-docs-slots']
     before[1] - after[1] gt 50.0
 
+test what_moves_stands_while_the_page_is_hidden[]
+    _opened_for_test['motion-list']
+    _drawn[_screen[0.0, '[]', '[]']]
+    _drawn[_screen[16.0, '[]', '[]']]
+    --- (a minute with no frame: the list has not turned once behind it)
+    _drawn[_screen[60016.0, '[]', '[]']]
+    a = recall['lory_patterns/app', _first[]]
+    shared.number_of[a.ex, 'count'] eq 0.0
+    60016.0 - a.since lte 116.0
+
 test ref_takes_the_focus_as_it_opens_and_scrolls_its_paragraph_a_frame_later[]
     _opened_for_test['directive-ref']
     first = _drawn[_screen[0.0, '[]', '[]']]
@@ -203,6 +208,11 @@ test ref_takes_the_focus_as_it_opens_and_scrolls_its_paragraph_a_frame_later[]
     --- (typed at once, with no press: the input has the focus)
     _drawn[_screen[32.0, '[{"type": "text", "text": "hi"}]', '[]']]
     recall['lory_patterns/app', _first[]].ex.texts['typed'] eq 'hi'
+    --- (opened again, the area is still scrolled: the paragraph stays)
+    _opened_for_test['directive-ref']
+    _drawn[_screen[48.0, '[]', '[]']]
+    again = _drawn[_screen[64.0, '[]', '[]']]
+    abs[again.boxes['ref-mark'][1] - again.boxes['ref-scroll'][1]] lt 2.0
 
 test the_task_waits_a_second_then_shows_the_package[]
     _opened_for_test['async-task']
