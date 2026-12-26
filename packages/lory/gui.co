@@ -113,8 +113,9 @@ struct Areas [laid, before]
 --- modal layer's controls begin (-1: none), the layers that will draw this
 --- frame, and the control that opens each layer Lory holds; the ids given
 --- boxes, in the order they were laid, and how many controls with a tip
---- were laid (what a part kept keeps: `kept_as`)
-struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas, dress]
+--- were laid (what a part kept keeps: `kept_as`; `whole`: the box of the
+--- canvas in which nothing was left out as too far out of sight)
+struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas, dress, whole]
 
 --- a layer as it was drawn: its id and box, whether it is modal, the box
 --- it was anchored to, whether the reader may dismiss it, whether it keeps
@@ -1314,6 +1315,20 @@ fn _given[c, events]
     c.events = events
     c
 
+--- the box in which a control is drawn: the window it stands in, and two
+--- thousand pixels over and under it
+fn _near[p]
+    k = lory.clipped[p.c]
+    [k[0], k[1] - 2000.0 * p.s, k[2], k[3] + 2000.0 * p.s]
+
+--- a box with nothing past it, and what two boxes share (each its left,
+--- its top, its right and its foot)
+fn _everywhere[]
+    [-1000000000.0, -1000000000.0, 1000000000.0, 1000000000.0]
+
+fn _shared[a, b]
+    [max[a[0], b[0]], max[a[1], b[1]], min[a[2], b[2]], min[a[3], b[3]]]
+
 --- a box no pointer reaches past: the whole page
 fn _whole[]
     [-1000000.0, -1000000.0, 2000000.0, 2000000.0]
@@ -1376,6 +1391,8 @@ fn _drawn_bare[p, n, x, y, w, mw, mh]
     h = m.h * s
     p = _box[p, n.id, x, y, w, h]
     if not _shows[p, x, y - 2000.0 * s, w, h + 4000.0 * s]
+        --- (left out, and a part kept with it is not whole past here)
+        p.whole = _shared[p.whole, _near[p]]
         return p
     if _is_words[n]
         size = _size_of[n]
@@ -3699,8 +3716,9 @@ struct KeptSize [sig, rooms, ws, hs]
 --- laid), its stops of Tab, the focus in it, whether it has tips, the
 --- caret's blink then, whether the reader held something of it
 --- (`_held_in`) or did something with it as it was laid (it shows that,
---- and is laid again after), and its windows that scroll
-struct Kept [sig, w, x, y, h, clip, ids, boxes, order, focus, tips, blink, hot, asks, hover, busy, areas]
+--- and is laid again after), its windows that scroll, and the box of the
+--- canvas in which nothing of it was left out (`Pass`)
+struct Kept [sig, w, x, y, h, clip, ids, boxes, order, focus, tips, blink, hot, asks, hover, busy, areas, whole]
 
 --- a kept part's vertices, as it was laid (gui's own record: a canvas
 --- read through the pass may hold a failure, and what is kept with it does)
@@ -3710,7 +3728,7 @@ fn _no_sizes[]
     KeptSize['', slice[[0.0], 0, 0], slice[[0.0], 0, 0], slice[[0.0], 0, 0]]
 
 fn _no_kept[]
-    Kept['', -1.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], slice[[''], 0, 0], map['' = [0.0]], slice[[''], 0, 0], '', false, 0, '', slice[[['']], 0, 0], '', false, _no_areas[]]
+    Kept['', -1.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], slice[[''], 0, 0], map['' = [0.0]], slice[[''], 0, 0], '', false, 0, '', slice[[['']], 0, 0], '', false, _no_areas[], _everywhere[]]
 
 --- what a kept part was made from, as its program says, the letters it
 --- is drawn with, its scale and what it is dressed in (`_dress_of`)
@@ -3815,7 +3833,7 @@ fn _kept_at[p, n, x, y, w]
     name = _said[n, 'kept']
     sig = _kept_sig[p, n]
     k = recall['lory.gui.kept/`name`', _no_kept[]]
-    if k.sig eq sig and k.w eq w and not _kept_touched[p, k, x, y]
+    if k.sig eq sig and k.w eq w and _whole_here[k, lory.clipped[p.c], x, y] and not _kept_touched[p, k, x, y]
         return _kept_back[p, k, name, x, y]
     --- (the canvas read through functions given it: read as a field of
     --- the pass, it is copied whole, every vertex drawn so far)
@@ -3835,7 +3853,11 @@ fn _kept_at[p, n, x, y, w]
     --- (what the reader did may change its size: an opened disclosure)
     if k.sig eq sig
         remember['lory.gui.size/`name`', _no_sizes[]]
+    around = p.whole
+    p.whole = _everywhere[]
     p = _drawn_bare[p, n, x, y, w, -1.0, 0.0]
+    whole = p.whole
+    p.whole = _shared[around, whole]
     --- (kept where it laid all it holds: none of its letters missing from
     --- the atlas, no layer met in it to be drawn over the rest)
     if _lacking[p.c] eq lacking and len[p.layers] eq layers_from and _images_n[p.c] eq images and len[p.openers] eq openers
@@ -3848,8 +3870,18 @@ fn _kept_at[p, n, x, y, w]
             if id eq p.held.focus
                 focus = id
         remember['lory.gui.verts/`name`', KeptVerts[_verts_from[p.c, from]]]
-        remember['lory.gui.kept/`name`', Kept[sig, w, x, y, m.h * p.s, clip, ids, boxes, slice[p.order, order_from, len[p.order]], focus, p.tips gt tips_from, _blink[p.c], _hot_in[p, ids, boxes, 0.0, 0.0], _asks_from[p.c, asks_from], _hover_in[p.held.hover, hover, boxes], _held_in[p.held, boxes] or len[p.events] gt told_from, slice[p.areas, areas_from, len[p.areas]]]]
+        remember['lory.gui.kept/`name`', Kept[sig, w, x, y, m.h * p.s, clip, ids, boxes, slice[p.order, order_from, len[p.order]], focus, p.tips gt tips_from, _blink[p.c], _hot_in[p, ids, boxes, 0.0, 0.0], _asks_from[p.c, asks_from], _hover_in[p.held.hover, hover, boxes], _held_in[p.held, boxes] or len[p.events] gt told_from, slice[p.areas, areas_from, len[p.areas]], whole]]
     p
+
+--- whether all of a kept part that the window it stands in shows, with
+--- its top left at (x, y) now, was laid: one first laid far under a
+--- window had been kept as the nothing that was drawn of it, and was
+--- still that where the reader had scrolled to it
+fn _whole_here[k, clip, x, y]
+    dx = x - k.x - 0.5
+    dy = y - k.y - 0.5
+    b = k.whole
+    clip[0] gte b[0] + dx and clip[1] gte b[1] + dy and clip[2] lte b[2] + dx + 1.0 and clip[3] lte b[3] + dy + 1.0
 
 --- the canvas's vertices so far (numbers), the letters it lacks, its asks
 --- and its images, and what was drawn and asked from a place on
@@ -3879,6 +3911,7 @@ fn _kept_back[p, k, name, x, y]
     dy = y - k.y
     laid = recall['lory.gui.verts/`name`', KeptVerts[slice[[0.0], 0, 0]]]
     p.c = lory.moved_onto[p.c, laid.verts, dx, dy, k.clip]
+    p.whole = _shared[p.whole, [k.whole[0] + dx, k.whole[1] + dy, k.whole[2] + dx, k.whole[3] + dy]]
     s = p.s
     for id in k.ids
         b = k.boxes[id]
@@ -4138,7 +4171,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     present = _present[tree, held]
     if held.open ne ''
         present = push[present, 'choices:`held.open`']
-    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least, _no_areas[], _dress_of[look, radius, least]]
+    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least, _no_areas[], _dress_of[look, radius, least], _everywhere[]]
     under = _above[p, '']
     given = lory.events[c]
     p.c = _given[p.c, _under[given, under]]
@@ -5841,6 +5874,41 @@ test what_is_asked_to_be_a_width_is_measured_in_it[]
         show[_still[], column[[row[[asked], wrap = true], button['next', 'Next']]]].boxes['next'][1] gte tall
         show[_still[], column[[asked, button['next', 'Next']], align = 'center']].boxes['next'][1] gte tall
         show[_still[], column[[row[[overlay[asked, text['new']]]], button['next', 'Next']]]].boxes['next'][1] gte tall
+
+--- how many of the vertices stand between two heights
+fn _in_view[vs, top, foot]
+    many = 0
+    i = 1
+    while i lt len[vs]
+        if vs[i] gt top and vs[i] lt foot
+            many = many + 1
+        i = i + 16
+    many
+
+--- a kept part is all there where the reader has scrolled to it: one that
+--- stood far down its window as it was first laid, and a long one of which
+--- only the near end was drawn, each in a part that is kept too
+test a_kept_part_is_all_there_when_it_is_scrolled_to[]
+    lines = slice[_none[], 0, 0]
+    for i in range[60]
+        lines = push[lines, column[[button['b`i`', 'B`i`'], space[50.0]]]]
+    far = column[[text['the end'], button['far', 'Far']]]
+    seen = slice[[0], 0, 0]
+    for kept in [false, true]
+        page = column[[column[lines], far]]
+        if kept
+            page = kept_as[column[[kept_as[column[lines], 'long', '1'], kept_as[far, 'far', '1']]], 'both', '1']
+        tree = scroll['win`kept`', 300.0, [page]]
+        show[_still[], tree]
+        for by in [1500.0, 1500.0, 1000.0, 2000.0, 9000.0]
+            show[_frame_of[_in_one[[_wheel_at[100.0, 100.0, by]]], '[]'], tree]
+            shown = show[_frame_of['[]', '[]'], tree]
+            seen = push[seen, _in_view[shown.canvas.verts, 24.0, 324.0]]
+            if by eq 9000.0
+                'far' in shown.boxes
+    for i in range[5]
+        seen[i] gt 10
+        seen[i + 5] eq seen[i]
 
 --- two controls a program gave one id do not hold the focus between them
 test shift_tab_leaves_two_controls_of_one_id[]
