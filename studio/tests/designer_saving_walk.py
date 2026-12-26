@@ -27,10 +27,13 @@ nothing on disk that the page has not read is written over unseen.
 7. The page opened again on a data.yaml that a hand broke: a table is added
    and saved twice, and the broken file stands as it was. A design with a
    file that is no text: the status says it is not read.
-8. The page opened with `?helper=` asks the helper it names where that is
+8. A copy of the project opened beside it, whose application has the same id,
+   is said and not shown: a flow changed and saved is the project's own, and
+   the copy stands as it was.
+9. The page opened with `?helper=` asks the helper it names where that is
    one of this machine, and never another's, whose answers it would show and
    frame as its own helper's.
-9. The helper and Chrome are stopped; the copy is kept, and its place said.
+10. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -38,6 +41,7 @@ import argparse
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -333,6 +337,28 @@ def cannot_be_read(me, ck, go):
     ck.that('not read' in me.status(), 'a file that is no text: the status says the design is not read (%s)' % me.status()[:90])
 
 
+def copy_beside(me, ck, go):
+    """A copy of the project opened beside it: two designs of one application id."""
+    flow, two = 'flows/add-thing.yaml', os.path.join(os.path.dirname(me.copy), 'a copy beside it')
+    subprocess.run(['cp', '-R', '-P', me.copy, two], check=True)
+    theirs = re.sub(r'(?m)^( +)label: .*$', r'\1label: The words of the copy', me.on_disk(flow))
+    with open(os.path.join(two, 'design', flow), 'w', encoding='utf-8') as f:
+        f.write(theirs)
+    me.js('helper("/project/open", { folder: %s }).then((r) => r.status)' % json.dumps(two))
+    go()
+    me.wait(OPENED, 60, 'the flows')
+    said = me.js('[...document.querySelectorAll("#problems li")].map((e) => e.textContent).find((x) => x.includes("a copy beside it")) || ""')
+    ck.that('is not shown' in said and '`%s`' % APP in said, 'a copy of the project opened beside it is said, and not shown (%s)' % said[-190:])
+    me.flow('add-thing')
+    me.press('flow.about')
+    me.type('fa.label', 'A thing is added, beside a copy')
+    me.press('fa.keep')
+    me.save()
+    now = me.on_disk(flow)
+    ck.that('A thing is added, beside a copy' in now and 'The words of the copy' not in now, 'a flow saved is the project\'s own, none of the copy\'s words in it')
+    ck.that(studio.read(os.path.join(two, 'design', flow)) == theirs, 'and the copy\'s stands as it was')
+
+
 def helper_named(me, ck, go):
     """The page opened with ?helper= of another machine's name, and of this one's: who is asked."""
     asked = []
@@ -407,7 +433,7 @@ def main():
         go()
         me.wait(OPENED, 60, 'the flows')
         for name, part in [('changed while it is written', lambda: changed_while_written(me, ck)), ('made again', lambda: made_again(me, ck)), ('another hand', lambda: another_hand(me, ck)),
-                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('a helper named', lambda: helper_named(me, ck, go)),
+                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('a copy beside', lambda: copy_beside(me, ck, go)), ('a helper named', lambda: helper_named(me, ck, go)),
                            ('cannot be read', lambda: cannot_be_read(me, ck, go))]:
             try:
                 part()

@@ -523,6 +523,7 @@
   function build(folders) {
     const model = { apps: [], faults: [] };
     for (const f of folders) {
+      const had = model.faults.length;
       const read = (name) => {
         try { return parse(f.files[name]); } catch (e) { model.faults.push({ app: '', file: name, at: '', says: e.message }); return null; }
       };
@@ -565,6 +566,11 @@
         // figures a chart is drawn with: the reader's, /flow/describe, never checked here)
         else if (!(v.flow || v.tables || v.inputs || (name.startsWith('samples/') && (v.samples || (v.sample && v.sample.id))))) model.faults.push({ app: app.id, file: name, at: '', says: 'the file is neither a `page:` in pages/ nor a `workflow:`' });
       }
+      // (an application is known by its id, in this page and in what Save writes. Of two designs open
+      // that say the same one, as a copy beside what it was copied from, the first is taken and the
+      // other said: were both, the flows of the one would be shown, and written, in the other's place)
+      const first = app_of(model, app.id);
+      if (first) { model.faults.length = had; model.faults.push({ app: '', file: f.folder, at: '', says: 'it is not shown: its application is `' + app.id + '`, as that of ' + first.folder + ', open already, is; give one of the two another id' }); continue; }
       model.apps.push(app);
     }
     return model;
