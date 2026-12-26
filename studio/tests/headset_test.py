@@ -152,6 +152,20 @@ class ThePage(InChrome):
         time.sleep(1)
         self.assertEqual(self.js('asked'), [])
 
+    def test_a_mirror_put_away_while_a_picture_comes_stays_away(self):
+        self.opened()
+        self.js("""(() => {
+          window.asked = 0;
+          const c = document.createElement('canvas'), shot = new Promise((ok) => c.toBlob(ok));
+          window.fetch = async (at) => { if (!/shot/.test(at)) return new Response('{}'); asked++; await new Promise((ok) => setTimeout(ok, 300)); return new Response(await shot); };
+          document.getElementById('d-mirror').disabled = false;
+          document.getElementById('d-mirror').click();
+        })(), 1""")
+        self.till('asked > 1 && document.getElementById("d-shot").style.display === "block"')
+        self.js('(async () => { const n = asked; while (asked === n) await new Promise((ok) => setTimeout(ok, 5)); document.getElementById("d-mirror").click(); })().then(() => 1)')
+        time.sleep(0.6)
+        self.assertEqual(self.js('[document.getElementById("d-shot").style.display, document.getElementById("d-mirror").textContent, studio.at.mirroring_now]'), ['none', 'Mirror', False])
+
     def test_the_page_named_is_the_one_opened_though_the_last_went_elsewhere(self):
         self.opened()
         self.js('page.contentWindow.location.href = "/other.html", 1')

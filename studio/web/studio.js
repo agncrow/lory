@@ -749,11 +749,13 @@ function mirror(on) {
         at.mirroring_now = true;
         const blob = await (await helper('/device/shot.png')).blob();
         const img = await createImageBitmap(blob);
-        const half = img.width / 2;
-        c.width = Math.round(half / 2);
-        c.height = Math.round(img.height / 2);
-        c.getContext('2d').drawImage(img, 0, 0, half, img.height, 0, 0, c.width, c.height);
-        c.style.display = 'block';
+        if (m.on) { // (a picture takes about a second to come: one that was asked for before the mirror was put away is not shown)
+          const half = img.width / 2;
+          c.width = Math.round(half / 2);
+          c.height = Math.round(img.height / 2);
+          c.getContext('2d').drawImage(img, 0, 0, half, img.height, 0, 0, c.width, c.height);
+          c.style.display = 'block';
+        }
       } catch (e) {
         said('no picture of the display: ' + e.message);
         await sleep(1500);
