@@ -217,6 +217,17 @@ esac'''
         self.assertEqual([s.get('given', s) for s in said], ['data x=0', 'data x=1', 'data x=2', 'data x=3', 'data x=9'])
         self.assertFalse(os.path.exists(os.path.join(self.app, '.try')))
 
+    def test_no_rows_where_the_samples_could_not_be_written_are_not_said_to_be_the_answer(self):
+        tools = self.tools(self.ECHO.replace('seed.co) exit 0;;', 'seed.co) echo "refused: samples/things.yaml is not there" >&2; exit 1;;'))
+        # (a definition with no tables has no samples: none is its answer)
+        self.assertEqual(tools.try_question(self.design, 'f', 'q', {})['count'], 0)
+        self.put('app/design/data.yaml', 'tables: []\n')
+        for ask in (tools.try_question, tools.call):
+            self.assertIn('samples/things.yaml is not there', ask(self.design, 'f', 'q', {}).get('refused', ''))
+        # (rows there are, the app's own, are the answer all the same)
+        tools = self.tools(self.ECHO.replace('seed.co) exit 0;;', 'seed.co) exit 1;;').replace('"count": 0', '"count": 2, "columns": {"n": [1, 2]}'))
+        self.assertEqual(tools.try_question(self.design, 'f', 'q', {})['count'], 2)
+
     def test_a_question_is_asked_of_the_folder_the_app_keeps_its_data_in(self):
         tools = self.tools(self.ECHO)
         for said, folder in (('data: rows', 'rows'), ('data: "rows" # its tables', 'rows'), ('data: ../other', 'data'), ('data: /', 'data'), ('about: x', 'data')):

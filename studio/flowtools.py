@@ -350,7 +350,7 @@ class Tools:
         app = self.app_of(design)
         # (a table samples fill that holds no rows yet gets its sample rows first, as for custom code:
         # a combine works out an output of another flow over them; the app's own rows are never written)
-        self.seed(design, empty_only=True)
+        unseeded = self._unseeded(design)
         given = ['%s=%s' % (k, v) for k, v in sorted((inputs or {}).items()) if re.fullmatch(r'[A-Za-z0-9_-]+', k)]
         made = self._crow(['run', '-i', self._tool('try.co'), design, flow, question, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
@@ -358,9 +358,9 @@ class Tools:
         ran, took = self._tried(app, '%s-%s' % (flow, question), made.stdout)
         last = [l for l in (ran.stdout or '').splitlines() if l.startswith('{')]
         if ran.returncode != 0 or not last:
-            return {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the question answered nothing', 'seconds': took}
+            return self._over(unseeded, {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the question answered nothing', 'seconds': took})
         try:
-            out = json.loads(last[-1])
+            out = self._over(unseeded, json.loads(last[-1]))
         except ValueError:
             return {'refused': 'the answer is not JSON: ' + last[-1][:200], 'seconds': took}
         # (a question asked by custom code answers as a function called does, its rows by place:
@@ -371,6 +371,22 @@ class Tools:
             out['columns'] = {n: [r[i] if i < len(r) else '' for r in rows] for i, n in enumerate(names)}
         out['seconds'] = took
         return out
+
+    def _unseeded(self, design):
+        """The tables samples fill that hold no rows yet given their sample rows: why not, in words, where
+        they could not be, else '' (a definition with no tables has none to give)."""
+        if not os.path.isfile(os.path.join(design, 'data.yaml')):
+            return ''
+        done = self.seed(design, empty_only=True)
+        return '' if done['ok'] else 'the samples could not be written: ' + (done['says'] or 'seed.co said nothing of why')
+
+    @staticmethod
+    def _over(unseeded, out):
+        """An answer as it is where the samples stand or it has rows; else no rows, or a refusal, is said
+        with why the samples were not there to answer from."""
+        if not unseeded or not out.get('refused') and (out.get('count') or out.get('rows')):
+            return out
+        return {'refused': unseeded + ('; and ' + out['refused'] if out.get('refused') else ''), 'seconds': out.get('seconds', 0)}
 
     def _tried(self, app, name, text):
         """A program written for the app, run from its folder and not kept:
@@ -394,7 +410,7 @@ class Tools:
                 raise Refused('a flow and an action are named by an id')
         app = self.app_of(design)
         # (a table samples fill that holds no rows yet gets its sample rows first; the app's own rows are never written)
-        self.seed(design, empty_only=True)
+        unseeded = self._unseeded(design)
         given = ['%s=%s' % (k, v) for k, v in sorted((inputs or {}).items()) if re.fullmatch(r'[A-Za-z0-9_-]+', k)]
         made = self._crow(['run', '-i', self._tool('call.co'), design, flow, action, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
@@ -402,9 +418,9 @@ class Tools:
         ran, took = self._tried(app, 'call-%s-%s' % (flow, action), made.stdout)
         last = [l for l in (ran.stdout or '').splitlines() if l.startswith('{')]
         if ran.returncode != 0 or not last:
-            return {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the function answered nothing', 'seconds': took}
+            return self._over(unseeded, {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the function answered nothing', 'seconds': took})
         try:
-            out = json.loads(last[-1])
+            out = self._over(unseeded, json.loads(last[-1]))
         except ValueError:
             return {'refused': 'the answer is not JSON: ' + last[-1][:200], 'seconds': took}
         out['seconds'] = took
@@ -450,7 +466,8 @@ class Tools:
                 return r.status < 500
         except urllib.error.HTTPError as e:
             # (an answer all the same: an app whose first page asks who is there, or that has none at `/`)
-            return e.code < 500
+            with e:
+                return e.code < 500
         except Exception:
             return False
 
