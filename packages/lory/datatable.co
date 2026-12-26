@@ -2577,7 +2577,7 @@ fn _page_flat[rows]
 fn page_model[t, pre]
     if t.options.manual_pages or len[pre.rows] eq 0
         return pre
-    size = t.state.page_size
+    size = max[1, t.state.page_size]
     head = max[0, min[size * t.state.page_index, len[pre.rows]]]
     foot = max[head, min[head + size, len[pre.rows]]]
     rows = slice[pre.rows, head, foot]
@@ -3017,8 +3017,10 @@ fn expanded_depth[t, m]
         most = max[most, len[split[id, '.']]]
     most
 
---- The table with its expanded state set: every row (`all`), or the rows
---- whose ids `opened` holds true.
+--- The table with its expanded state set: every row (`all_open`), or the
+--- rows whose ids `opened` holds true. The page stays the one it was, as
+--- TanStack's does, so rows closed may leave it past the last: `last_page`
+--- then goes to one there is.
 fn expansion_set[t, all_open, opened]
     t.state.expanded_all = all_open
     t.state.expanded = opened
@@ -3083,7 +3085,7 @@ fn page_count[t, m]
     if t.options.known_pages ne -2
         return t.options.known_pages
     rows = row_count[t, m]
-    size = t.state.page_size
+    size = max[1, t.state.page_size]
     (rows + size - 1) / size
 
 --- Whether there is a page before this one.
@@ -3576,17 +3578,30 @@ fn grid_order[g]
 
 --- How many rows a grid's search keeps.
 fn grid_total[g]
-    len[grid_order[g]]
+    len[_grid_kept[g]]
+
+--- the rows to a grid's page, 1 at least
+fn _grid_limit[g]
+    max[1, g.limit]
+
+fn _pages_of[g, total]
+    (total + _grid_limit[g] - 1) / _grid_limit[g]
+
+--- the page a grid shows of so many rows: its own, or the last where the
+--- program gave it fewer rows than reach its own
+fn _grid_page[g, total]
+    max[0, min[g.page, _pages_of[g, total] - 1]]
 
 --- How many pages a grid's kept rows fill.
 fn grid_pages[g]
-    (grid_total[g] + g.limit - 1) / g.limit
+    _pages_of[g, grid_total[g]]
 
---- The rows on a grid's page, by their places in its rows.
+--- The rows on a grid's page, by their places in its rows: the last page's
+--- where the grid has become too short for its page.
 fn grid_shown[g]
     order = grid_order[g]
-    head = min[g.page * g.limit, len[order]]
-    slice[order, head, min[head + g.limit, len[order]]]
+    head = _grid_page[g, len[order]] * _grid_limit[g]
+    slice[order, head, min[head + _grid_limit[g], len[order]]]
 
 --- The grid searched for a keyword; a search goes back to the first page.
 fn grid_searched[g, keyword]
@@ -3631,18 +3646,19 @@ fn grid_sort_pressed[g, index, multi]
 
 --- The grid on a page, when the page is one of its pages and not the one shown.
 fn grid_page_pressed[g, page]
-    if page lt 0 or page gte grid_pages[g] or page eq g.page
+    total = grid_total[g]
+    if page lt 0 or page gte _pages_of[g, total] or page eq _grid_page[g, total]
         return g
     g.page = page
     g
 
 --- The grid on its next page, when there is one.
 fn grid_next[g]
-    grid_page_pressed[g, g.page + 1]
+    grid_page_pressed[g, _grid_page[g, grid_total[g]] + 1]
 
 --- The grid on the page before, when there is one.
 fn grid_previous[g]
-    grid_page_pressed[g, g.page - 1]
+    grid_page_pressed[g, _grid_page[g, grid_total[g]] - 1]
 
 --- How a grid sorts a column: 'asc', 'desc' or 'neutral'.
 fn grid_sort_state[g, index]
@@ -3667,10 +3683,12 @@ fn _paged_title[lang, page]
 --- `count` page buttons around the page shown (as near the middle as the
 --- pages allow), with the first page and a gap before it when the run does
 --- not reach the first, and a gap and the last page after it when it does
---- not reach the last; then Next.
+--- not reach the last; then Next. (With an even `count`, a run that ends
+--- just before the last page has neither after it, as Grid.js has it.)
 fn grid_buttons[g, lang]
-    pages = grid_pages[g]
-    page = g.page
+    total = grid_total[g]
+    pages = _pages_of[g, total]
+    page = _grid_page[g, total]
     out = [GridButton[lang.previous, page eq 0, false, false, lang.previous, page - 1]]
     if g.count gt 0
         most = min[pages, g.count]
@@ -3696,8 +3714,9 @@ fn grid_summary[g, lang]
     total = grid_total[g]
     if total eq 0
         return ''
-    low = g.page * g.limit + 1
-    high = min[(g.page + 1) * g.limit, total]
+    page = _grid_page[g, total]
+    low = page * _grid_limit[g] + 1
+    high = min[(page + 1) * _grid_limit[g], total]
     showing = lang.showing
     to_words = lang.to_words
     of_words = lang.of_words
@@ -3706,8 +3725,9 @@ fn grid_summary[g, lang]
 
 --- A grid's summary's title: "Page 1 of 6".
 fn grid_summary_title[g, lang]
-    out = replace[lang.navigate, '{page}', str[g.page + 1]]
-    replace[out, '{pages}', str[grid_pages[g]]]
+    total = grid_total[g]
+    out = replace[lang.navigate, '{page}', str[_grid_page[g, total] + 1]]
+    replace[out, '{pages}', str[_pages_of[g, total]]]
 
 --- The text a grid's cell shows.
 fn grid_cell_text[v]
@@ -4057,6 +4077,36 @@ test a_grid_pages_with_buttons_around_its_page_and_a_summary[]
     empty = grid_searched[g, 'none such']
     grid_summary[empty, lang] eq ''
     len[grid_buttons[empty, lang]] eq 2
+
+fn _labels[g]
+    texts = for b in grid_buttons[g, grid_language[]]
+        b.label
+    join[texts, ' ']
+
+test a_grid_given_fewer_rows_shows_its_last_page[]
+    rows = for i in range[57]
+        [number[i]]
+    g = grid_page_pressed[grid[rows], 5]
+    g.rows = slice[rows, 0, 33]
+    lang = grid_language[]
+    grid_shown[g] eq [30, 31, 32]
+    grid_summary[g, lang] eq 'Showing 31 to 33 of 33 results'
+    grid_summary_title[g, lang] eq 'Page 4 of 4'
+    _labels[g] eq 'Previous 1 ... 2 3 4 Next'
+    grid_shown[grid_previous[g]] eq [20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    grid_next[g].page eq g.page
+    g.rows = slice[rows, 0, 0]
+    len[grid_shown[g]] eq 0
+    grid_summary[g, lang] eq ''
+
+test a_page_holds_a_row_at_least[]
+    g = grid[[[words['a']], [words['b']]], 0]
+    grid_pages[g] eq 2
+    grid_shown[grid_next[g]] eq [1]
+    t = _tested[]
+    t.state.page_size = 0
+    page_count[t, models[t]] eq 5
+    len[models[t].page.rows] eq 1
 
 test a_grid_sorts_numbers_around_words_and_rows_that_are_short[]
     rows = [[words['a'], number[10]], [words['b'], words['n/a']], [words['c'], number[9]], [words['d']], [words['e'], number[-1]]]
