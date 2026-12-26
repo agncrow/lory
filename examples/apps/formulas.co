@@ -7,7 +7,8 @@
 --- what does not read (the function's closing brace being what an
 --- unfinished formula meets), a ReferenceError for a name nothing
 --- defines, a TypeError for a column or row past the sheet's, and a
---- RangeError for a cell that reaches itself.
+--- RangeError for a cell that reaches itself. Each cell is worked out
+--- once however many cells read it.
 ---
 --- Read: numbers (decimal, `0x`, `0o`, `0b` and old octal), words in
 --- either quotes, `true`, `false`, `null`, `undefined`, `NaN`, `Infinity`;
@@ -44,14 +45,19 @@ fn undefined_value[]
 fn null_value[]
     Value['null', 0.0, '']
 
---- a value worked out, or the error thrown (`error` not '')
-struct Outcome [value, error]
+--- a value worked out, or the error thrown (`error` not ''), or neither
+--- yet: the place of a cell met on the way that is not worked out (-1 for
+--- none), whose value must come first
+struct Outcome [value, error, wants]
 
 fn _ok[v]
-    Outcome[v, '']
+    Outcome[v, '', -1]
 
 fn _thrown[problem]
-    Outcome[undefined_value[], problem]
+    Outcome[undefined_value[], problem, -1]
+
+fn _wanting[place]
+    Outcome[undefined_value[], 'a cell is not worked out yet', place]
 
 --- ---- a value as a number, words or a truth ----
 
@@ -530,11 +536,6 @@ fn columns[]
 fn rows[]
     20
 
---- how deep cells may reach through one another before the sheet gives
---- up (a cell that reaches itself gets there either way)
-fn _deepest[]
-    120
-
 --- the cell names in the formula written as calls to `get` (a capital
 --- and one or two digits, standing alone)
 fn with_calls[text]
@@ -566,22 +567,67 @@ fn with_calls[text]
             i = i + 1
     out
 
---- the cell's words, or what its formula comes to (an error
---- in it shown as `#ERROR …`); a RangeError past the deepest is thrown
-fn worked_out[cells, words, depth]
-    if depth gt _deepest[]
-        return _thrown['RangeError: Maximum call stack size exceeded']
-    if not starts[words, '=']
-        return _ok[words_of[words]]
-    r = read_formula[with_calls[slice[words, 1, len[words]]]]
+--- a cell's place in the sheet: its column's rows, then its row
+fn _place[c, r]
+    c * rows[] + r
+
+--- the sheet's cells before any is worked out, by their places (`form` ''
+--- where a cell is not worked out yet)
+fn _none_known[]
+    out = slice[[undefined_value[]], 0, 0]
+    i = 0
+    while i lt columns[] * rows[]
+        out = push[out, Value['', 0.0, '']]
+        i = i + 1
+    out
+
+--- what is written in a cell, read: its formula, or its words, which are
+--- themselves
+fn _read_written[words]
+    if starts[words, '=']
+        return read_formula[with_calls[slice[words, 1, len[words]]]]
+    Reading[tokens[''], 0, [Ex['str', words, 0.0, _no_kids[]]], '', 0]
+
+--- what was read worked out over the cells known (an error in it is shown
+--- as `#ERROR …`), or the cell it meets that is not known yet
+fn _come_to[known, r]
     if r.error ne ''
         return _ok[words_of['#ERROR SyntaxError: `r.error`']]
     if r.top lt 0
         return _ok[undefined_value[]]
-    got = _evaluated[cells, r.parts, r.top, depth]
-    if got.error ne ''
+    got = _evaluated[known, r.parts, r.top]
+    if got.error ne '' and got.wants lt 0
         return _ok[words_of['#ERROR `got.error`']]
     got
+
+--- the cells known and with them the one at `place` and every cell its
+--- formula reaches, each worked out once: a formula that meets a cell not
+--- known waits for it. A cell met again while it waits reaches itself, and
+--- it and those between are the error of a call that never ends.
+fn _settled[cells, known, place]
+    if known[place].form ne ''
+        return known
+    waiting = [place]
+    begun = [_read_written[cells[place / rows[]][place % rows[]]]]
+    while len[waiting] gt 0
+        last = len[waiting] - 1
+        got = _come_to[known, begun[last]]
+        if got.wants lt 0
+            known[waiting[last]] = got.value
+            waiting = slice[waiting, 0, last]
+            begun = slice[begun, 0, last]
+        else if got.wants in waiting
+            met = false
+            while not met
+                last = len[waiting] - 1
+                met = waiting[last] eq got.wants
+                known[waiting[last]] = words_of['#ERROR RangeError: Maximum call stack size exceeded']
+                waiting = slice[waiting, 0, last]
+                begun = slice[begun, 0, last]
+        else
+            waiting = push[waiting, got.wants]
+            begun = push[begun, _read_written[cells[got.wants / rows[]][got.wants % rows[]]]]
+    known
 
 --- the name a value used as a key makes
 fn _key_of[v]
@@ -599,20 +645,20 @@ fn _place_of[key, count]
 
 --- the cell's value, a number where it reads as a
 --- finite one
-fn cell_value[cells, c, r, depth]
+fn cell_value[known, c, r]
     col = _place_of[_key_of[c], columns[]]
     if col lt 0
         return _thrown['TypeError: Cannot read properties of undefined (reading \'`_key_of[r]`\')']
     row = _place_of[_key_of[r], rows[]]
     if row lt 0
         return _thrown['TypeError: Cannot read properties of undefined (reading \'startsWith\')']
-    got = worked_out[cells, cells[col][row], depth + 1]
-    if got.error ne ''
-        return got
-    n = to_number[got.value]
+    v = known[_place[col, row]]
+    if v.form eq ''
+        return _wanting[_place[col, row]]
+    n = to_number[v]
     if n eq n and abs[n] lt inf
         return _ok[number_of[n]]
-    got
+    _ok[v]
 
 --- ---- the operators ----
 
@@ -960,7 +1006,7 @@ fn _callee_words[parts, i]
         return '`_callee_words[parts, p.kids[0]]`.`p.words`'
     '(intermediate value)'
 
-fn _called[cells, f, given, depth]
+fn _called[known, f, given]
     name = f.words
     first = undefined_value[]
     if len[given] gt 0
@@ -969,7 +1015,7 @@ fn _called[cells, f, given, depth]
         second = undefined_value[]
         if len[given] gt 1
             second = given[1]
-        return cell_value[cells, first, second, depth]
+        return cell_value[known, first, second]
     if name eq 'Number'
         if len[given] eq 0
             return _ok[number_of[0.0]]
@@ -992,7 +1038,7 @@ fn _called[cells, f, given, depth]
 
 --- ---- the tree worked out ----
 
-fn _evaluated[cells, parts, i, depth]
+fn _evaluated[known, parts, i]
     p = parts[i]
     op = p.op
     if op eq 'num'
@@ -1008,7 +1054,7 @@ fn _evaluated[cells, parts, i, depth]
     if op eq 'name'
         return _global[p.words]
     if op eq 'unary'
-        got = _evaluated[cells, parts, p.kids[0], depth]
+        got = _evaluated[known, parts, p.kids[0]]
         if got.error ne ''
             return got
         v = got.value
@@ -1024,7 +1070,7 @@ fn _evaluated[cells, parts, i, depth]
             return _ok[words_of[_type_name[v]]]
         return _ok[undefined_value[]]
     if op eq 'and' or op eq 'or' or op eq 'nullish'
-        left = _evaluated[cells, parts, p.kids[0], depth]
+        left = _evaluated[known, parts, p.kids[0]]
         if left.error ne ''
             return left
         v = left.value
@@ -1034,65 +1080,85 @@ fn _evaluated[cells, parts, i, depth]
             return left
         if op eq 'nullish' and not (v.form eq 'undefined' or v.form eq 'null')
             return left
-        return _evaluated[cells, parts, p.kids[1], depth]
+        return _evaluated[known, parts, p.kids[1]]
     if op eq 'cond'
-        test_got = _evaluated[cells, parts, p.kids[0], depth]
+        test_got = _evaluated[known, parts, p.kids[0]]
         if test_got.error ne ''
             return test_got
         if truthy[test_got.value]
-            return _evaluated[cells, parts, p.kids[1], depth]
-        return _evaluated[cells, parts, p.kids[2], depth]
+            return _evaluated[known, parts, p.kids[1]]
+        return _evaluated[known, parts, p.kids[2]]
     if op eq 'comma'
-        left = _evaluated[cells, parts, p.kids[0], depth]
+        left = _evaluated[known, parts, p.kids[0]]
         if left.error ne ''
             return left
-        return _evaluated[cells, parts, p.kids[1], depth]
+        return _evaluated[known, parts, p.kids[1]]
     if op eq 'binary'
-        left = _evaluated[cells, parts, p.kids[0], depth]
+        left = _evaluated[known, parts, p.kids[0]]
         if left.error ne ''
             return left
-        right = _evaluated[cells, parts, p.kids[1], depth]
+        right = _evaluated[known, parts, p.kids[1]]
         if right.error ne ''
             return right
         if p.words eq 'in' or p.words eq 'instanceof'
             return _thrown['TypeError: Right-hand side of \'`p.words`\' is not an object']
         return _ok[_operated[p.words, left.value, right.value]]
     if op eq 'member'
-        whole = _evaluated[cells, parts, p.kids[0], depth]
+        whole = _evaluated[known, parts, p.kids[0]]
         if whole.error ne ''
             return whole
         return _member[whole.value, p.words]
     if op eq 'index'
-        whole = _evaluated[cells, parts, p.kids[0], depth]
+        whole = _evaluated[known, parts, p.kids[0]]
         if whole.error ne ''
             return whole
-        key = _evaluated[cells, parts, p.kids[1], depth]
+        key = _evaluated[known, parts, p.kids[1]]
         if key.error ne ''
             return key
         return _member[whole.value, _key_of[key.value]]
     if op eq 'call'
-        callee = _evaluated[cells, parts, p.kids[0], depth]
+        callee = _evaluated[known, parts, p.kids[0]]
         if callee.error ne ''
             return callee
         given = slice[[undefined_value[]], 0, 0]
         k = 1
         while k lt len[p.kids]
-            got = _evaluated[cells, parts, p.kids[k], depth]
+            got = _evaluated[known, parts, p.kids[k]]
             if got.error ne ''
                 return got
             given = push[given, got.value]
             k = k + 1
         if callee.value.form ne 'function'
             return _thrown['TypeError: `_callee_words[parts, p.kids[0]]` is not a function']
-        return _called[cells, callee.value, given, depth]
+        return _called[known, callee.value, given]
     _ok[undefined_value[]]
 
---- what a cell shows: its words, or what its formula comes to
+--- what a cell of those words shows: the words, or what their formula
+--- comes to
 fn cell_shown[cells, words]
-    got = worked_out[cells, words, 0]
-    if got.error ne ''
-        return '#ERROR `got.error`'
+    r = _read_written[words]
+    known = _none_known[]
+    got = _come_to[known, r]
+    while got.wants gte 0
+        known = _settled[cells, known, got.wants]
+        got = _come_to[known, r]
     shown[got.value]
+
+--- what every cell of the sheet shows, by column and then row
+fn sheet_shown[cells]
+    known = _none_known[]
+    out = cells
+    c = 0
+    while c lt columns[]
+        col = out[c]
+        r = 0
+        while r lt rows[]
+            known = _settled[cells, known, _place[c, r]]
+            col[r] = shown[known[_place[c, r]]]
+            r = r + 1
+        out[c] = col
+        c = c + 1
+    out
 
 --- ---- tests ----
 
@@ -1148,6 +1214,37 @@ test what_goes_wrong_is_written_as_an_error[]
     cell_shown[cells, '=Math.foo(1)'] eq '#ERROR TypeError: Math.foo is not a function'
     looped = _with[cells, 3, 3, '=D3']
     cell_shown[looped, '=D3'] eq '#ERROR RangeError: Maximum call stack size exceeded'
+
+test a_cell_that_reaches_itself_is_the_error_alone_however_it_does[]
+    ring = '#ERROR RangeError: Maximum call stack size exceeded'
+    alone = sheet_shown[_with[_sheet[], 3, 3, '=D3+1']]
+    alone[3][3] eq ring
+    twice = sheet_shown[_with[_sheet[], 3, 3, '=D3+D3']]
+    twice[3][3] eq ring
+    --- (A0 and B0 read each other, both ways twice; C0 reads A0 and is in
+    --- no ring; D0 names itself where its formula never comes)
+    cells = _with[_with[_sheet[], 0, 0, '=B0+B0'], 1, 0, '=A0*A0']
+    cells = _with[_with[cells, 2, 0, '=A0'], 3, 0, '=1 ? 5 : D0']
+    round = sheet_shown[cells]
+    round[0][0] eq ring
+    round[1][0] eq ring
+    round[2][0] eq ring
+    round[3][0] eq '5'
+    round[4][0] eq ''
+
+test a_cell_is_worked_out_once_however_many_read_it[]
+    --- (each cell twice the one before it, down the five columns: worked
+    --- out anew for each that reads it, the last would take 2^99 goes)
+    cells = _with[_sheet[], 0, 0, '1']
+    i = 1
+    while i lt columns[] * rows[]
+        before = '`char[65 + (i - 1) / rows[]]``(i - 1) % rows[]`'
+        cells = _with[cells, i / rows[], i % rows[], '=`before`+`before`']
+        i = i + 1
+    all_shown = sheet_shown[cells]
+    all_shown[0][19] eq '524288'
+    all_shown[4][19] eq '6.338253001141147e+29'
+    cell_shown[cells, '=E19/E18'] eq '2'
 
 test cell_names_become_calls_as_the_example_writes_them[]
     with_calls['A1+B12*C123+AB1+a1'] eq 'get(0,1)+get(1,12)*C123+AB1+a1'
