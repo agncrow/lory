@@ -30,10 +30,13 @@ struct Place [x, y, s]
 
 --- the chart drawn at its place: its axes, legend and titles, its
 --- datasets (`layers`, the marks as they stand now), those of the marks
---- under the pointer (`hits`) in their hover colours and sizes, and the
---- tooltip (`tip`, from `charts_hits.told`)
+--- under the pointer (`hits`) in their hover colours and sizes, all of it
+--- cut off at the chart's box, and the tooltip (`tip`, from
+--- `charts_hits.told`), which a small chart's box would cut
 fn painted[c0, ch, laid, layers, hits, tip, place]
     c = c0
+    kept = lory.clipped[c]
+    c = lory.clip[c, place.x, place.y, laid.width * place.s, laid.height * place.s]
     k = 0
     while k lt len[laid.scales]
         sc = laid.scales[k]
@@ -43,6 +46,7 @@ fn painted[c0, ch, laid, layers, hits, tip, place]
     c = _heading_drawn[c, ch.subtitle, laid.parts[1], place]
     c = _heading_drawn[c, ch.title, laid.parts[2], place]
     c = _datasets_drawn[c, ch, laid, layers, hits, place]
+    c = lory.unclip[c, kept]
     if tip.shown
         c = _tip_drawn[c, ch, tip, place]
     c
@@ -397,7 +401,8 @@ fn _radial_drawn[c0, sc, a, p]
 --- ---- the legend and the titles ----
 
 --- the legend drawn: its title, and each item's box (or its point's
---- shape) and its words, struck through where its dataset is hidden
+--- shape) and its words, struck through where its dataset is hidden; the
+--- items its box has no room for are cut off at its edge
 fn _legend_drawn[c0, ch, laid, p]
     c = c0
     l = ch.legend
@@ -405,13 +410,15 @@ fn _legend_drawn[c0, ch, laid, p]
     if not l.shown or not part.shown
         return c
     lg = laid.legend
+    kept = lory.clipped[c]
+    c = lory.clip[c, _x[p, part.left], _y[p, part.top], (part.right - part.left) * p.s, (part.bottom - part.top) * p.s]
     if l.title_shown and l.title ne ''
         c = _words[c, p, (part.left + part.right) / 2.0, part.top + lg.title_height / 2.0, l.title, l.size, true, l.ink, 'center', 'middle']
     i = 0
     while i lt len[lg.items] and i lt len[lg.hits]
         c = _legend_item_drawn[c, l, lg, lg.items[i], lg.hits[i], p]
         i = i + 1
-    c
+    lory.unclip[c, kept]
 
 fn _legend_item_drawn[c0, l, lg, it, hb, p]
     c = c0
@@ -468,8 +475,8 @@ fn _heading_drawn[c0, h, part, p]
 --- ---- datasets ----
 
 --- every shown dataset drawn, the highest `order` first, so that the
---- lowest is drawn on top; lines and points kept to the area and the
---- room their points spill past it
+--- lowest is drawn on top; bars kept to the area, lines and points to it
+--- and the room their points spill past it
 fn _datasets_drawn[c0, ch, laid, layers, hits, p]
     c = c0
     ps = charts_scales.parsed_of[ch, laid.scales]
@@ -481,7 +488,11 @@ fn _datasets_drawn[c0, ch, laid, layers, hits, p]
             layer = layers[d]
             form = layer.what
             if form eq 'bar'
+                kept = lory.clipped[c]
+                a = laid.area
+                c = lory.clip[c, _x[p, a[0]], _y[p, a[1]], (a[2] - a[0]) * p.s, (a[3] - a[1]) * p.s]
                 c = _bars_drawn[c, ch, layer, hits, p]
+                c = lory.unclip[c, kept]
             else if charts_model.arcs_kind[form]
                 c = _arcs_drawn[c, ch, layer, hits, p]
             else
@@ -739,12 +750,13 @@ fn _fill_drawn[c0, ch, laid, ps, layers, layer, runs, p]
                 j = j + 1
             i = i + 1
         return c
-    other = _fill_target[ch, ps, layer.set, target]
-    if other gte 0
-        if other lt len[layers]
-            return _fill_between[c, p, layer, layers[other], color]
+    aim = _fill_aim[ch, ps, layer.set]
+    if aim.set gte 0
+        if aim.set lt len[layers]
+            return _fill_between[c, p, layer, layers[aim.set], color]
         return c
-    if other eq -2
+    target = aim.words
+    if target eq ''
         return c
     kv = charts_scales.scale_at[laid.scales, ps[layer.set].v_id]
     if kv lt 0
@@ -777,8 +789,31 @@ fn _fill_value[target]
         return nan
     0.0 + v
 
---- the dataset a line is filled to: its place; -1 where it is filled to
---- an axis, -2 where its target is not shown
+--- what a line is filled to: the line of another dataset (`set`, its
+--- place), or, where that is -1, an end of its axis or a value there
+--- (`words`, '' for nothing)
+struct Aim [words, set]
+
+--- what the line of the dataset at `d` is filled to: what its own fill
+--- names or, where that is a dataset not shown, what that one's names
+fn _fill_aim[ch, ps, d]
+    at = d
+    turns = 0
+    while turns lt len[ch.sets]
+        target = ch.sets[at].fill
+        other = _fill_target[ch, ps, at, target]
+        if other eq -1
+            return Aim[target, -1]
+        if other lt 0 or other eq d
+            return Aim['', -1]
+        if ps[other].visible
+            return Aim['', other]
+        at = other
+        turns = turns + 1
+    Aim['', -1]
+
+--- the place of the dataset a fill names; -1 where it names an axis's end
+--- or a value, -2 where it names nothing
 fn _fill_target[ch, ps, d, target]
     if target eq 'origin' or target eq 'start' or target eq 'end' or starts[target, 'value:'] or target eq 'shape'
         return -1
@@ -802,11 +837,9 @@ fn _fill_target[ch, ps, d, target]
     else
         named = int[target]
         if not named.ok
-            return -1
+            return -2
         other = 0 + named
     if other lt 0 or other gte n or other eq d
-        return -2
-    if not ps[other].visible
         return -2
     other
 
@@ -954,7 +987,8 @@ fn _arcs_drawn[c0, ch, layer, hits, p]
             if _is_hit[hits, layer.set, j]
                 fill = _hover_fill[s, j, fill]
                 edge = _hover_edge[s, j, edge]
-                offset = s.hover_offset
+                if s.hover_offset eq s.hover_offset
+                    offset = s.hover_offset
             c = _arc_drawn[c, p, m, s, offset, fill, edge]
         j = j + 1
     c
@@ -1164,11 +1198,73 @@ test a_tooltip_caret_faces_its_point[]
     told.x_align = 'center'
     _caret_of[told, t][3] eq 45.0
 
+--- a canvas with nothing drawn on it
+fn _blank[]
+    lory.begin[json['{"t": 0, "width": 640, "height": 480, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 640, "height": 480, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+
+--- how far what is drawn on the canvas shows: left, top, right and
+--- bottom, each corner no further than the box it is cut off at
+fn _shown[c]
+    out = [inf, inf, 0.0 - inf, 0.0 - inf]
+    i = 0
+    while i lt len[c.verts]
+        x = max[c.verts[i + 12], min[c.verts[i + 14], c.verts[i]]]
+        y = max[c.verts[i + 13], min[c.verts[i + 15], c.verts[i + 1]]]
+        out = [min[out[0], x], min[out[1], y], max[out[2], x], max[out[3], y]]
+        i = i + 16
+    out
+
+test a_chart_is_cut_off_at_its_box_and_its_legend_at_its_own[]
+    ch = charts_model.chart_of['p', 'pie', ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October']]
+    ch.sets = [charts_model.dataset['pie', 'x', [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]]]
+    laid = charts_layout.laid_out[ch, 200.0, 120.0, charts_model.plain_pen[]]
+    laid.legend.hits[9][1] gt 120.0
+    at = Place[0.0, 0.0, 1.0]
+    none = slice[[charts_hits.Hit[0, 0]], 0, 0]
+    tip = charts_hits.told[ch, laid, charts_marks.no_layers[], nan, nan, charts_model.plain_pen[]]
+    whole = painted[_blank[], ch, laid, charts_marks.marked[ch, laid, false], none, tip, at]
+    _shown[whole][3] lte 120.0
+    _shown[_legend_drawn[_blank[], ch, laid, at]][3] lte laid.parts[0].bottom
+
+test bars_are_cut_off_where_their_axis_ends[]
+    ch = charts_model.chart_of['b', 'bar', ['a', 'b']]
+    ch.sets = [charts_model.dataset['bar', 'x', [1.0, 50.0]]]
+    ch.axes[1].max = 3.0
+    laid = charts_layout.laid_out[ch, 300.0, 200.0, charts_model.plain_pen[]]
+    layers = charts_marks.marked[ch, laid, false]
+    layers[0].marks[1].y lt -1000.0
+    none = slice[[charts_hits.Hit[0, 0]], 0, 0]
+    drawn = _datasets_drawn[_blank[], ch, laid, layers, none, Place[0.0, 0.0, 1.0]]
+    _shown[drawn][1] eq laid.area[1]
+    len[lory.clipped[drawn]] eq len[lory.clipped[_blank[]]]
+
+test a_line_filled_to_a_hidden_one_is_filled_to_what_that_one_is[]
+    ch = charts_model.chart_of['f', 'line', ['a', 'b', 'c']]
+    under = charts_model.dataset['line', 'x', [1.0, 2.0, 3.0]]
+    under.fill = 'origin'
+    under.hidden = true
+    over = charts_model.dataset['line', 'y', [4.0, 5.0, 6.0]]
+    over.fill = '-1'
+    ch.sets = [under, over]
+    laid = charts_layout.laid_out[ch, 300.0, 200.0, charts_model.plain_pen[]]
+    layers = charts_marks.marked[ch, laid, false]
+    none = slice[[charts_hits.Hit[0, 0]], 0, 0]
+    at = Place[0.0, 0.0, 1.0]
+    through = len[_datasets_drawn[_blank[], ch, laid, layers, none, at].verts]
+    ch.sets[1].fill = 'origin'
+    straight = len[_datasets_drawn[_blank[], ch, laid, layers, none, at].verts]
+    ch.sets[1].fill = ''
+    bare = len[_datasets_drawn[_blank[], ch, laid, layers, none, at].verts]
+    through eq straight
+    bare lt straight
+    ch.sets[1].fill = 'nonsense'
+    len[_datasets_drawn[_blank[], ch, laid, layers, none, at].verts] eq bare
+
 test a_growing_bar_and_a_polar_area_s_arcs_are_drawn[]
     red = lory.rgba[255, 0, 0, 1.0]
     none = slice[[charts_hits.Hit[0, 0]], 0, 0]
     at = Place[0.0, 0.0, 1.0]
-    c = lory.begin[json['{"t": 0, "width": 640, "height": 480, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 640, "height": 480, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+    c = _blank[]
     ch = charts_model.chart_of['b', 'bar', ['a']]
     ch.sets = [charts_model.dataset['bar', 'a', [1.0]]]
     bar = charts_marks.Mark['bar', 0, 0, 50.0, 20.0, 100.0, 10.0, nan, false, false, '', false, false, nan, nan, nan, nan, nan, nan, nan, nan, nan, nan, nan, nan, 0.0, nan, red, red]
@@ -1184,3 +1280,18 @@ test a_growing_bar_and_a_polar_area_s_arcs_are_drawn[]
     turned_none = arc
     turned_none.end_angle = 0.0
     len[_arcs_drawn[c, polar, charts_marks.Layer[0, 'polarArea', [turned_none], 0, 1], none, at].verts] eq len[c.verts]
+
+test an_arc_under_the_pointer_keeps_its_own_offset_unless_told_another[]
+    ch = charts_model.chart_of['p', 'pie', ['a', 'b']]
+    ch.sets = [charts_model.dataset['pie', 'x', [1.0, 1.0]]]
+    ch.sets[0].offsets = [40.0]
+    laid = charts_layout.laid_out[ch, 300.0, 300.0, charts_model.plain_pen[]]
+    layer = charts_marks.marked[ch, laid, false][0]
+    none = slice[[charts_hits.Hit[0, 0]], 0, 0]
+    at = Place[0.0, 0.0, 1.0]
+    still = _shown[_arcs_drawn[_blank[], ch, layer, none, at]]
+    _shown[_arcs_drawn[_blank[], ch, layer, [charts_hits.Hit[0, 0]], at]] eq still
+    --- (half a turn moved a quarter of its offset out, and as much wider)
+    ch.sets[0].hover_offset = 0.0
+    back = _shown[_arcs_drawn[_blank[], ch, layer, [charts_hits.Hit[0, 0]], at]]
+    abs[still[2] - back[2] - 20.0] lt 0.1
