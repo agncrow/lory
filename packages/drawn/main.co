@@ -230,6 +230,21 @@ fn _waited_for[key]
             return true
     false
 
+--- the words of a widget's field as its props tell them, put in it where
+--- the program set them (`widgets.words_set`), over what was typed there
+--- and not yet sent
+fn _words_told[s, d]
+    if not widgets.words_set[d, _waited_for[d.key]]
+        return s
+    _touched[d.key]
+    id = 'f:`d.key`'
+    if s.pend eq id
+        s.pend = ''
+    if typing[] and gui.focused_id[] eq id
+        remember['drawn.typed', Typed[id, widgets.words_in[d.key]]]
+        gui.focus[id, widgets.words_in[d.key]]
+    s
+
 --- each control given a value let go once it is held no more, and drawn
 --- again at the tree's, where that is another
 fn _waits_kept[s]
@@ -249,6 +264,9 @@ fn _waits_kept[s]
         return s
     root = tree_held[].root
     for one in over
+        w = _widget_at[root, one.key]
+        if len[w] gt 0
+            s = _words_told[s, w[0]]
         value = _value_at[root, one.key, one.words]
         if value ne one.words
             _touched[one.key]
@@ -267,6 +285,17 @@ fn _value_at[root, key, otherwise]
     if not found.found
         return otherwise
     tree.opt[tree.at_path[root, found.path], 'value', otherwise]
+
+--- the widget of that key, in a list ([] where it is another's)
+fn _widget_at[root, key]
+    out = slice[[root], 0, 0]
+    found = tree.path_to[root, key]
+    if not found.found
+        return out
+    d = tree.at_path[root, found.path]
+    if d.node ne 'widget'
+        return out
+    push[out, d]
 
 --- the words typed last in the field that has the focus, its id ('' none
 --- were, since it was given it)
@@ -302,6 +331,12 @@ fn _says[words, value]
 --- typing still on its way) and the value moved from what the last tree
 --- gave it (one that left it alone says nothing of it)
 fn _field_set[s, was, come]
+    --- (a widget's field, as its props are told: the one typed in, or the
+    --- one just left with its words not yet sent)
+    for id in [gui.focused_id[], s.pend]
+        if starts[id, 'f:']
+            for d in _widget_at[come, _key_in[id]]
+                s = _words_told[s, d]
     if not typing[]
         return s
     key = _key_in[gui.focused_id[]]
@@ -1889,8 +1924,13 @@ fn _flushed[s, root]
 fn _sends[s, ev, out]
     for one in out.sends
         s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
-        if (starts[one.event, '__field:'] or starts[one.event, '__select:']) and not starts[ev.id, 'r:']
-            _waits_on[_key_in[ev.id], one.value, one.event]
+        --- (a widget's field sends what its module's handler names)
+        words = one.value
+        its_words = starts[ev.id, 'f:'] and ev.act eq 'edit'
+        if its_words
+            words = ev.words
+        if its_words or (starts[one.event, '__field:'] or starts[one.event, '__select:']) and not starts[ev.id, 'r:']
+            _waits_on[_key_in[ev.id], words, one.event]
             if ev.act ne 'edit' or gui.focused_id[] ne ev.id
                 _touched[_key_in[ev.id]]
     s
@@ -3097,3 +3137,35 @@ test what_the_program_sets_is_shown_in_the_field_typed_in[]
     frame[_screen[t + 1168, _text_typed['5']]]
     frame[_screen[t + 1568, '']]
     _sent_lines[] eq ['@send {"event": "__field:item", "value": "1.5"}']
+
+--- a page of an editor (a widget drawn as `lory.text`) holding that text
+fn _editor_page[words, acked]
+    '{"type": "tree", `acked`"head": {"title": "Code", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "widget", "module": "editor", "props": `encode[map[text = words]]`, "on": {"change": "edited", "save": "saved"}}]}}'
+
+--- the words an editor is given by its program are what it shows and
+--- what is typed on from, over the last ones' (a file opened while another
+--- was being edited); its own words, answered, leave it be, though more
+--- was typed since
+test an_editors_words_are_its_programs_when_it_sets_them[]
+    _begun_anew[]
+    remember['drawn.wsaid.editor', widgets.Said['ok', 'lory.text', '', '', ['Save', 'save']]]
+    frame[_screen[0, _told[_editor_page['one', '']]]]
+    frame[_screen[16, '']]
+    key = tree_held[].root.kids[0].key
+    edit = 'f:`key`'
+    t = _pressed_at[32, edit]
+    frame[_screen[t, _text_typed['!']]]
+    frame[_screen[t + 400, '']]
+    _sent_lines[] eq ['@send {"event": "edited", "value": "[\\"one!\\"]"}']
+    frame[_screen[t + 416, _sent_as[1, 'edited']]]
+    frame[_screen[t + 432, _text_typed['?']]]
+    frame[_screen[t + 448, _told[_editor_page['one!', '"ack": 1, ']]]]
+    frame[_screen[t + 848, '']]
+    _sent_lines[] eq ['@send {"event": "edited", "value": "[\\"one!?\\"]"}']
+    frame[_screen[t + 864, _sent_as[2, 'edited']]]
+    frame[_screen[t + 880, _told[_editor_page['one!?', '"ack": 2, ']]]]
+    frame[_screen[t + 896, _told[_editor_page['another', '']]]]
+    frame[_screen[t + 912, '']]
+    _built_as[edit] eq 'another|0'
+    frame[_screen[t + 928, _text_typed['.']]]
+    _pressed_sends[t + 944, 'p:`key`:0'] eq ['@send {"event": "edited", "value": "[\\"another.\\"]"}', '@send {"event": "saved", "value": "[\\"another.\\"]"}']

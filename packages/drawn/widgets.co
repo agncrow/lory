@@ -134,7 +134,7 @@ fn let_go[key]
     keep_w[key, w]
     remember['drawn.worder.`tree.slot_of[key]`', Order[-1, false, 0]]
     remember['drawn.wfocus.`tree.slot_of[key]`', _no_focus[]]
-    remember['drawn.wtext.`tree.slot_of[key]`', _no_words[]]
+    remember['drawn.wtext.`tree.slot_of[key]`', _no_typing[]]
     key
 
 --- the widget node's props and events kept by its key (its version moved
@@ -288,12 +288,46 @@ fn stand_view[d, wide, slot]
     head = gui.row[[gui.button['grab:stand`slot`', 'Move'], gui.filling[gui.text[charts_called[d], 18.0, 'ink']], gui.button['pb:`d.key`:s', 'Put back']], gap = 12.0, align = 'center', wrap = true]
     gui.column[[head, area], gap = 12.0]
 
+--- the words of a widget's field: whether the reader's stand there
+--- (`typed`, those last said), and the words its props gave as they were
+--- last looked at
+struct Typing [typed, words, given]
+
+fn _no_typing[]
+    Typing[false, '', '']
+
+fn _typing_in[key]
+    recall['drawn.wtext.`tree.slot_of[key]`', _no_typing[]]
+
+--- a widget's props looked at for its field's words: whether the program
+--- set others there than the reader said last (another file opened, a
+--- text tidied as it was saved, one put back as it was), which those the
+--- reader typed give way to, as they do in the HTML page's editor. Its
+--- words said back are no others; and while the server has not answered
+--- what was said (`waited`) its props are older than that
+fn words_set[d, waited]
+    given = prop_text[tree.opt[d, 'props', '{}'], 'text']
+    t = _typing_in[d.key]
+    if waited or given eq t.given
+        return false
+    set_over = not t.typed or given ne t.words
+    t.given = given
+    if set_over
+        t.typed = false
+    remember['drawn.wtext.`tree.slot_of[d.key]`', t]
+    set_over
+
+--- the words in a widget's field, as they were last looked at
+fn words_in[key]
+    t = _typing_in[key]
+    if t.typed
+        return t.words
+    t.given
+
 --- a widget's words edited: a field of many lines, and its buttons
 fn _words_of[d, w, s]
-    words = prop_text[w.props, 'text']
-    had = recall['drawn.wtext.`tree.slot_of[d.key]`', Words[[words]]].list
-    if len[had] gt 0 and tree.nth[had, 0] ne ''
-        words = tree.nth[had, 0]
+    looked = words_set[d, tree.waited[d.key]]
+    words = words_in[d.key]
     lines = max[4, min[16, len[split[words, '\n']] + 1]]
     parts = [gui.field['f:`d.key`', words, lines = lines]]
     acts = slice[parts, 0, 0]
@@ -566,17 +600,20 @@ fn widget_sent[d, what, act, words, k]
     w = w_of[d.key]
     out = no_outs[]
     s = said_of[d.tag]
+    looked = words_set[d, tree.waited[d.key]]
     if what eq 'f' and act eq 'edit'
-        remember['drawn.wtext.`tree.slot_of[d.key]`', Words[[words]]]
+        t = _typing_in[d.key]
+        t.typed = true
+        t.words = words
+        remember['drawn.wtext.`tree.slot_of[d.key]`', t]
         h = handler_of[w, 'change']
         if h ne ''
             out = push[out, Out[h, encode[[words]]]]
         return out
     if what eq 'p' and act eq 'press' and k gte 0 and 2 * k + 1 lt len[s.buttons]
-        had = recall['drawn.wtext.`tree.slot_of[d.key]`', Words[[prop_text[w.props, 'text']]]].list
         h = handler_of[w, tree.nth[s.buttons, 2 * k + 1]]
         if h ne ''
-            out = push[out, Out[h, encode[[tree.nth[had, 0]]]]]
+            out = push[out, Out[h, encode[[words_in[d.key]]]]]
     out
 
 --- what a control of a widget is named by (for Lory Studio and the
@@ -1224,7 +1261,7 @@ fn _frame[]
 --- the words, a button its event with them
 test a_widgets_words_are_a_field_and_its_buttons[]
     remember['drawn.wsaid.editor', Said['ok', 'lory.text', '', '', ['Save', 'save', 'Run', 'run']]]
-    remember['drawn.wtext.43', Words[tree.no_texts[]]]
+    remember['drawn.wtext.43', _no_typing[]]
     o = tree.no_opts[]
     o['props'] = encode[map[text = 'fn main[]', mode = 'cell']]
     d = tree.leaf['widget', 'editor', o]
@@ -1246,3 +1283,54 @@ test a_widgets_words_are_a_field_and_its_buttons[]
     named_of[d, 'p:43:1'] eq 'Run'
     --- (a box that names a widget is laid as any control is)
     gui.show_at[_frame[], named['widget x', 'why'], 0.0, 0.0, 700.0, gui.dark[], scale = 1.45].canvas.verts ne []
+
+--- a widget's field holds the reader's words until the program sets
+--- others there: another file opened in the editor is what is seen and
+--- saved, not the last one's words, and so is a text put back as it was
+--- before the reader typed. Its own words said back are no others, words
+--- all deleted are none (not the ones they were), and what is told before
+--- the server has answered is not looked at
+test a_widgets_field_shows_the_words_its_program_sets[]
+    remember['drawn.wsaid.editor', Said['ok', 'lory.text', '', '', ['Save', 'save']]]
+    remember['drawn.wtext.43', _no_typing[]]
+    remember['drawn.waits', tree.no_waits[]]
+    d = _editor_with['one']
+    len[widget_sent[d, 'f', 'edit', 'one, two', -1]] eq 1
+    widget_sent[d, 'p', 'press', '', 0][0].value eq '["one, two"]'
+    d = _editor_with['one, two']
+    _words_shown[d] eq 'one, two'
+    d = _editor_with['another file']
+    _words_shown[d] eq 'another file'
+    widget_sent[d, 'p', 'press', '', 0][0].value eq '["another file"]'
+    --- (put back as it was before it was typed in)
+    len[widget_sent[d, 'f', 'edit', 'spoiled', -1]] eq 1
+    d = _editor_with['spoiled']
+    _words_shown[d] eq 'spoiled'
+    d = _editor_with['another file']
+    _words_shown[d] eq 'another file'
+    --- (all of it deleted: shown so, and saved so)
+    len[widget_sent[d, 'f', 'edit', '', -1]] eq 1
+    _words_shown[d] eq ''
+    widget_sent[d, 'p', 'press', '', 0][0].value eq '[""]'
+    --- (two edits, and the answer to the first told before the second's)
+    len[widget_sent[d, 'f', 'edit', 'a', -1]] eq 1
+    len[widget_sent[d, 'f', 'edit', 'ab', -1]] eq 1
+    remember['drawn.waits', tree.Waits[[tree.Waiting[43, 'ab', 'edited', 2, 0]]]]
+    d = _editor_with['a']
+    _words_shown[d] eq 'ab'
+    remember['drawn.waits', tree.no_waits[]]
+    d = _editor_with['ab']
+    _words_shown[d] eq 'ab'
+
+--- an editor whose props hold that text
+fn _editor_with[words]
+    o = tree.no_opts[]
+    o['props'] = encode[map[text = words, mode = 'file']]
+    d = tree.leaf['widget', 'editor', o]
+    d.evs = [tree.Ev['change', 'edited', '', false], tree.Ev['save', 'saved', '', false]]
+    d.key = 43
+    d
+
+--- the words its field is drawn with
+fn _words_shown[d]
+    widget_of[d, 700.0].kids[0].words
