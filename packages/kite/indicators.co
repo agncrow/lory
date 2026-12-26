@@ -27,7 +27,8 @@ struct Figure [key, title, shape, base, rule]
 --- must show (NaN: none), whether it shows, whether its pane's range
 --- holds the bars' highs and lows too, whether its numbers are made
 --- short, its order among the pane's indicators, its own styles, and the
---- series it belongs to (`normal`, `price` or `volume`)
+--- series it belongs to: `normal`; `price` or `volume`, whose decimals are
+--- the symbol's; or `custom`, the program's own, whose values it sets
 struct Indicator [id, name, short, pane, params, figures, values, precision, min, max, visible, ohlc, big, z, styles, series]
 
 fn none[]
@@ -221,9 +222,9 @@ fn made[name, params]
     Indicator[name, name, name, '', p, figures_of[name, p], map[], precision, lo, none[], true, ohlc, big, 0, map[], series]
 
 --- an indicator of the program's own: its name, its figures, and its
---- values by figure key (`kite.custom['VWAP', [kite.line['vwap', 'VWAP: ']], map[vwap = vwaps]]`)
+--- values by figure key (`indicators.custom['VWAP', [indicators.line['vwap', 'VWAP: ']], map[vwap = vwaps]]`)
 fn custom[name, figures, given]
-    Indicator[name, name, name, '', [], figures, given, 4, none[], none[], true, false, false, 0, map[], 'normal']
+    Indicator[name, name, name, '', [], figures, given, 4, none[], none[], true, false, false, 0, map[], 'custom']
 
 --- a figure of the program's own: a line, a bar, a circle
 fn line[key, title]
@@ -237,8 +238,37 @@ fn circle[key, title]
 
 --- ---- computing them ----
 
+--- the indicators that draw a line for each parameter, however many
+fn _a_line_each[name]
+    name in ['BIAS', 'EMA', 'MA', 'RSI', 'VOL', 'WR']
+
+--- the parameters an indicator is worked out with: the usual one where one
+--- is left out, and a count of bars whole and at least 1. A reader's period
+--- of 0 read a bar past the last and stopped the chart, and one of 5.5
+--- added up five closes and divided them by 5.5. (The Bollinger bands'
+--- width, SMA's weight and SAR's steps are no counts of bars.)
+fn _given[name, params]
+    usual = default_params[name]
+    n = len[usual]
+    if _a_line_each[name]
+        n = len[params]
+    out = []
+    for i in range[n]
+        p = 0.0
+        if i lt len[params]
+            p = 0.0 + params[i]
+        else
+            p = usual[i]
+        if name ne 'SAR' and not (i eq 1 and (name eq 'BOLL' or name eq 'SMA'))
+            p = floor[p]
+            if not (p gte 1.0)
+                p = 1.0
+        out = push[out, p]
+    out
+
 --- an indicator's values over the bars, by figure key
 fn calc[name, params, b]
+    params = _given[name, params]
     if name eq 'AVP'
         return _avp[b]
     if name eq 'AO'
@@ -1192,3 +1222,23 @@ test a_price_that_stands_still_reads_as_nothing[]
     calc['BRAR', [26.0], b]['br'][89] eq 0.0
     calc['CR', [26.0, 10.0, 20.0, 40.0, 60.0], b]['cr'][89] eq 0.0
     calc['CCI', [20.0], b]['cci'][89] eq 0.0
+
+--- the periods a reader types: none, half a bar, one left out, more than
+--- there are bars
+test a_period_is_a_count_of_bars[]
+    b = _walk[30]
+    for name in supported[]
+        usual = default_params[name]
+        nothing = for p in usual
+            0.0
+        long = for p in usual
+            500.0
+        for given in [nothing, long]
+            vals = calc[name, given, b]
+            for f in figures_of[name, given]
+                assert[len[vals[f.key]] eq 30, '`name` has a value per bar']
+    calc['MA', [5.5], b]['ma1'][20] eq calc['MA', [5.0], b]['ma1'][20]
+    calc['MA', [0.0], b]['ma1'] eq b.c
+    calc['MACD', [12.0], b]['dif'][29] eq calc['MACD', [12.0, 26.0, 9.0], b]['dif'][29]
+    --- (the bands' width and the average's weight are no counts)
+    calc['BOLL', [20.0, 2.5], b]['up'][29] gt calc['BOLL', [20.0, 2.0], b]['up'][29]
