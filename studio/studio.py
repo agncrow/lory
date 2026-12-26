@@ -703,8 +703,15 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                 root = folder_of(at)
                 full = os.path.realpath(os.path.join(root, name))
                 if not full.startswith(root + os.sep) or not full.endswith('.yaml'):
-                    raise Refused('a design\'s file is a .yaml inside ' + root)
+                    raise Refused('%s: a design\'s file is a .yaml inside %s' % (name, root))
                 return root, full
+            def text_of(at, name):
+                full = inside(at, name)[1]
+                # (one that cannot be read keeps its design from being opened: which, is said)
+                try:
+                    return read(full)
+                except (OSError, ValueError) as e:
+                    raise Refused('%s cannot be read: %s' % (name, e))
             def queries_of(at):
                 # (the app's queries/ folder: beside the design folder)
                 root = folder_of(at)
@@ -715,7 +722,7 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                     for one in spec:
                         out['folders'].append({'folder': one, 'files': yaml_files(one)})
                 elif path == '/spec/read':
-                    return self.send(200, read(inside(query.get('at', ['0'])[0], query.get('name', [''])[0])[1]))
+                    return self.send(200, text_of(query.get('at', ['0'])[0], query.get('name', [''])[0]))
                 elif path == '/spec/all':
                     # (every .yaml of design N in one answer, read only:
                     # the page opens in one request a design, not one a file)
@@ -724,7 +731,7 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                         one = spec[int(at)]
                     except (ValueError, IndexError):
                         raise Refused('there is no design folder ' + str(at))
-                    out = {'folder': one, 'files': {name: read(inside(at, name)[1]) for name in yaml_files(one)}}
+                    out = {'folder': one, 'files': {name: text_of(at, name) for name in yaml_files(one)}}
                     # (and the kit's manifests: what the page's palette and
                     # property panel offer, read from them, never listed in
                     # the page's own code)

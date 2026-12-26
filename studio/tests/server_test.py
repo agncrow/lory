@@ -164,6 +164,19 @@ class DesignFiles(Served):
         self.assertEqual(self.ask('/spec/query', {'at': 0, 'name': 'queries/../x.sql', 'text': 'x'})[0], 409)
         self.assertEqual(studio.read(outside), 'kept')
 
+    def test_a_file_that_cannot_be_read_is_named(self):
+        # (one such keeps the whole design from being opened: its name is what a reader needs)
+        for name, put in (('pages/latin.yaml', lambda at: open(at, 'wb').write(b'page: caf\xe9\n')), ('pages/away.yaml', lambda at: os.symlink('/etc/hosts', at))):
+            at = os.path.join(self.design, name)
+            put(at)
+            # (the page asks for all of them, and for one at a time where it is refused)
+            for path in ('/spec/all?at=0', '/spec/read?at=0&name=' + name):
+                code, said = self.ask(path)
+                self.assertEqual(code, 409, said)
+                self.assertIn(name, str(said))
+            os.remove(at)
+        self.assertEqual(self.ask('/spec/all?at=0')[0], 200)
+
     def test_a_hidden_file_is_none_of_the_designs(self):
         # (an editor's lock is a link to nowhere, macOS's own `._` file is not text)
         os.symlink('someone@a.mac.1766', os.path.join(self.design, 'pages', '.#home.yaml'))
