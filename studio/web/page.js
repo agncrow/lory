@@ -675,7 +675,7 @@ function asked(into, words, done) {
   li.append(i);
   into.append(li);
   // (not from a field written in meanwhile, when the page is drawn again)
-  setTimeout(() => { const at = document.activeElement; if (!at || at === document.body || into.contains(at)) i.focus(); }, 0);
+  setTimeout(() => { const at = document.activeElement; if (!at || !/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || into.contains(at)) i.focus(); }, 0);
 }
 // (why the words typed for a new page, group or tab name none: its id is made of them)
 function not_named(words) {
@@ -1543,6 +1543,7 @@ function keep_typed(drawing) {
   const text = !!k && (at.tagName === 'TEXTAREA' || (at.tagName === 'INPUT' && ['text', 'number', 'search', ''].includes(at.type)));
   const typing = text && !!at._in_hand;
   const words = typing ? at.value : '';
+  const pressed = at && at !== document.body && !text && !choosing ? found_again(at) : null, in_tree = !!at && !!$('tree') && $('tree').contains(at);
   let from = null, to = null;
   if (text) try { from = at.selectionStart; to = at.selectionEnd; } catch (e) { /* a number field has no caret */ }
   // (the browser sends a `change` from a field in hand it sees taken away: held back here, so
@@ -1584,7 +1585,25 @@ function keep_typed(drawing) {
         if (at._typed) now._typed = at._typed;
       }
     }
+    // (a button, a tick or a link in hand, drawn afresh: the focus goes to the new one, so a
+    // keyboard goes on from there and not from the top of the page; one shut now, as Earlier at the
+    // first place, to the control beside it)
+    const on_nothing = () => !document.activeElement || document.activeElement === document.body;
+    if (pressed && !at.isConnected && on_nothing()) {
+      const now = pressed(), to_ = now && now.disabled ? now.parentElement.querySelector('button:not([disabled])') : now;
+      if (to_) to_.focus({ preventScroll: true });
+    }
+    // (a name asked for in Structure and given, or let go: back to the structure's line in hand)
+    if (in_tree && on_nothing()) { const li = document.querySelector('#tree > li[tabindex="0"]'); if (li) li.focus({ preventScroll: true }); }
   }
+}
+// (how a control is found once the page is drawn again: by its key, else by what it says, at its
+// place among those alike)
+function found_again(at) {
+  const k = at.dataset && at.dataset.k, says = (e) => (e.getAttribute('aria-label') || '') + '|' + e.textContent, words = says(at);
+  const alike = () => [...document.querySelectorAll(k ? '[data-k="' + CSS.escape(k) + '"]' : at.tagName.toLowerCase() + ':not([data-k])')].filter((x) => x.offsetParent !== null && (k || says(x) === words));
+  const n = alike().indexOf(at);
+  return () => { const all = alike(); return all[Math.max(0, n)] || all[0]; };
 }
 window.keep_typed = keep_typed;
 

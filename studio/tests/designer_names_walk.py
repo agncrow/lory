@@ -31,7 +31,8 @@ kind of thing, leaves nothing behind that names or says the old one.
    the tests enter in them.
 8. IN THE PAGE: a flow's form of an element is read again once Details has
    changed it. A name that makes no id, or one in use, is said where it was
-   asked for, and what is typed there outlives a drawing. A tab is not taken
+   asked for, and what is typed there outlives a drawing. A button pressed by
+   the keyboard keeps the focus once the page is drawn. A tab is not taken
    off with what is on it. What the browser checker finds of a page is kept
    for that page. A flow opened from the Data page is that app's. A key's
    column taken out of a copied table leaves its import's key too. A new
@@ -363,6 +364,30 @@ def asked_names(me, ck):
     me.settle()
 
 
+def by_the_keyboard(me, ck):
+    def pressed(find, what):
+        me.js('(%s).focus()' % find)
+        me.key('Enter', 'Enter', 13, text='\r')
+        me.settle()
+        return me.js('(() => { const e = document.activeElement; return e.dataset.k || (e === document.body ? "nothing" : e.textContent); })()')
+
+    me.page_mode()
+    me.element('things', 'things-count')
+    later = '[...document.querySelectorAll("#props button")].find((b) => b.textContent === "Later")'
+    got = pressed(later, 'Later')
+    ck.that(got == 'Later', 'Later pressed by Enter keeps the focus (%s)' % got)
+    me.press('tree.page.%s.things' % APP)
+    got = pressed('document.querySelector(\'[data-k="prop.page.addtab"]\')', 'Add a tab')
+    me.wait('(document.activeElement.dataset || {}).k === "tree.ask"', 10, 'the name of a tab asked for, in hand')
+    me.key('Escape', 'Escape', 27)
+    me.settle()
+    ck.that(me.js('document.activeElement.getAttribute("role")') == 'treeitem', 'a name let go by Escape leaves the focus in the structure (%s)' % me.js('document.activeElement.tagName'))
+    me.flow('add-thing')
+    got = pressed('document.querySelector(\'[data-k="card.in:things-name"]\')', 'a card')
+    ck.that(got == 'card.in:things-name' and me.js('LoryFlow.state.sel') == 'in:things-name', 'a card pressed by Enter is picked and keeps the focus (%s)' % got)
+    me.page_mode()
+
+
 def tabs(me, ck):
     me.press('tree.page.%s.clock' % APP)
     me.press('prop.page.addtab')
@@ -461,7 +486,7 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('taken out', taken_out), ('a form held', form_read_again), ('names asked for', asked_names),
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('taken out', taken_out), ('a form held', form_read_again), ('names asked for', asked_names), ('by the keyboard', by_the_keyboard),
                            ('tabs', tabs), ('checked', checked_page), ('the Data page', data_page)]:
             try:
                 part(me, ck)
