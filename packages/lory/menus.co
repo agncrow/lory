@@ -94,9 +94,12 @@ fn submenu[id, words, kids, off = false]
 --- arrows go round; the menubar it belongs to, which of its menus is open
 --- and how many it has and whether its arrows go round; each menubar's
 --- place; a touch held on a context menu's area (where and since when);
---- and the entry highlighted at each level (its role, its group and its
---- id), which the highlight goes with as the program changes the entries
-struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, count, bar_loop, places, long_area, long_at, long_x, long_y, marks]
+--- the entry highlighted at each level (its role, its group and its
+--- id), which the highlight goes with as the program changes the entries;
+--- how far each level's rows are scrolled; the box of the control the
+--- menu stands against; and a finger down on the rows (where, -1: none,
+--- how far they were scrolled then, and whether it has dragged them)
+struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, count, bar_loop, places, long_area, long_at, long_x, long_y, marks, offs, against, drag_at, drag_from, dragged]
 
 fn _no_words[]
     slice[[''], 0, 0]
@@ -112,7 +115,7 @@ fn _no_told[]
     slice[nothing, 0, 0]
 
 fn _fresh[]
-    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, 0, true, map['' = 0], '', -1.0, 0.0, 0.0, _no_words[]]
+    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, 0, true, map['' = 0], '', -1.0, 0.0, 0.0, _no_words[], [0.0], [0.0, 0.0, 0.0, 0.0], -1.0, 0.0, false]
 
 fn _held[]
     recall['lory.menus', _fresh[]]
@@ -287,7 +290,8 @@ fn _row_top[entries, i]
         j = j + 1
     y
 
---- the row at `oy` from the rows' top (-1: none, the edge's room)
+--- the row at `oy` from the top of all the rows, those scrolled out of
+--- sight above among them (-1: none, the edge's room)
 fn _row_at[entries, oy]
     y = _pad[]
     j = 0
@@ -412,6 +416,38 @@ fn _box_of[h, k]
         return h.boxes[k]
     [0.0, 0.0, 0.0, 0.0]
 
+--- how far level `k`'s rows are scrolled (CSS pixels): a menu taller than
+--- its room on the page shows as many as fit
+fn _off_at[h, k]
+    if k lt len[h.offs]
+        return h.offs[k]
+    0.0
+
+--- the state with level `k`'s rows scrolled to `off`, or as far as they go
+fn _off_set[h, k, entries, off]
+    most = max[0.0, _row_top[entries, len[entries]] + _pad[] - _box_of[h, k][3]]
+    offs = h.offs
+    while len[offs] lte k
+        offs = push[offs, 0.0]
+    offs[k] = max[0.0, min[most, off]]
+    h.offs = offs
+    h
+
+--- the state with level `k`'s rows scrolled so that the highlighted one is
+--- in sight
+fn _in_sight[h, k, entries]
+    r = _hot_at[h, k]
+    if r lt 0 or r gte len[entries]
+        return h
+    off = _off_at[h, k]
+    top = _row_top[entries, r] - _pad[]
+    low = top + _height_of[entries[r]] + 2.0 * _pad[]
+    if low gt off + _box_of[h, k][3]
+        off = low - _box_of[h, k][3]
+    if top lt off
+        off = top
+    _off_set[h, k, entries, off]
+
 --- the submenus past level `k` closed (the keys kept to `k` at most)
 fn _shut_past[h, k]
     if len[h.path] gt k
@@ -422,6 +458,8 @@ fn _shut_past[h, k]
         h.under = slice[h.under, 0, k + 1]
     if len[h.boxes] gt k + 1
         h.boxes = slice[h.boxes, 0, k + 1]
+    if len[h.offs] gt k + 1
+        h.offs = slice[h.offs, 0, k + 1]
     if h.level gt k
         h.level = k
     if h.pending_level gt k
@@ -519,6 +557,7 @@ fn _opening[h, id, named, keyed, clock]
     h.grace = _no_floats[]
     h.since = clock
     h.boxes = _no_boxes[]
+    h.offs = [0.0]
     h.told_open = true
     h.dirs = ['right']
     h.last_xs = [0.0]
@@ -653,7 +692,9 @@ fn _graced[h, k, x, y, clock]
 --- outside and the page losing the keyboard close it. The level with the
 --- focus answers the keys for the level they reach (`level`); each level
 --- answers the pointer over itself (gui keeps what is over a level from
---- the levels under it)
+--- the levels under it). Where the level has less room than its rows take,
+--- the wheel and a finger drawn along them scroll them, and the keys bring
+--- the row they highlight in sight
 fn _rows[d]
     h = _held[]
     if h.open ne d.words
@@ -687,11 +728,16 @@ fn _rows[d]
     if k eq 0
         t = _outside[t, evs, s]
     if not t.done
-        t = _pointed[t, evs, s, k, entries, clock]
+        t = _pointed[t, evs, s, lory.px[c] / s, k, entries, clock]
     if not t.done and keyed
         t = _keyed[t, evs, clock]
     if not t.done and k eq 0
         t = _waited[t, clock]
+    if not t.done
+        if t.h.keyboard
+            t.h = _in_sight[t.h, k, entries]
+        else
+            t.h = _off_set[t.h, k, entries, _off_at[t.h, k]]
     t.h = _marked_levels[t.h]
     remember['lory.menus', t.h]
     d.c = _drawn_rows[d, t.h, k, entries]
@@ -738,24 +784,50 @@ fn _in_menu[h, x, y]
     _inside[x, y, h.spared]
 
 --- the pointer over level `k`: each move of a mouse's answered in turn,
---- and a release on a row choosing it
-fn _pointed[t, evs, s, k, entries, clock]
+--- the wheel and a finger's drag scrolling its rows, and a release on a
+--- row choosing it (not the end of a drag). A wheel's turn is in the
+--- page's own pixels, `turn` of these each, whatever the screen's density
+fn _pointed[t, evs, s, turn, k, entries, clock]
     for e in evs
         if not t.done
-            if e.on eq 'down' or e.on eq 'move' or e.on eq 'up'
+            if e.on eq 'down' or e.on eq 'move' or e.on eq 'up' or e.on eq 'wheel'
                 h = t.h
                 h.keyboard = false
                 t.h = h
+            b = _box_of[t.h, k]
+            over = _inside[e.x / s, e.y / s, b]
+            if e.on eq 'wheel' and over
+                t.h = _off_set[t.h, k, entries, _off_at[t.h, k] + e.dy * turn]
+            if e.device eq 'touch' or e.device eq 'pen'
+                t.h = _dragged[t.h, k, entries, e, e.y / s, over]
             if e.on eq 'move' and e.device eq 'mouse'
                 t.h = _moved[t.h, k, entries, e.x / s, e.y / s, clock]
-            if e.on eq 'up'
-                b = _box_of[t.h, k]
-                if _inside[e.x / s, e.y / s, b]
-                    r = _row_at[entries, e.y / s - b[1]]
-                    if r gte 0
-                        if _reachable[entries[r]]
-                            t = _picked[t, k, entries, r, false]
+            if e.on eq 'up' and over and not t.h.dragged
+                r = _row_at[entries, e.y / s - b[1] + _off_at[t.h, k]]
+                if r gte 0
+                    if _reachable[entries[r]]
+                        t = _picked[t, k, entries, r, false]
+            if e.on eq 'up' or e.on eq 'leave'
+                h = t.h
+                h.drag_at = -1.0
+                h.dragged = false
+                t.h = h
     t
+
+--- a finger (or a pen) put down on level `k`'s rows and drawn along them:
+--- where they have more than their room, they go with it once it has moved
+--- 5 CSS pixels
+fn _dragged[h, k, entries, e, y, over]
+    if e.on eq 'down' and over
+        h.drag_at = y
+        h.drag_from = _off_at[h, k]
+        h.dragged = false
+    if e.on eq 'move' and over and h.drag_at gte 0.0
+        more = _row_top[entries, len[entries]] + _pad[] - _box_of[h, k][3] gt 0.5
+        if more and (h.dragged or abs[y - h.drag_at] gt 5.0)
+            h.dragged = true
+            h = _off_set[h, k, entries, h.drag_from + h.drag_at - y]
+    h
 
 fn _under_at[h, k]
     if k lt len[h.under]
@@ -776,7 +848,7 @@ fn _entry_under[h, k, entries, x, y]
     b = _box_of[h, k]
     if not _inside[x, y, b]
         return -1
-    r = _row_at[entries, y - b[1]]
+    r = _row_at[entries, y - b[1] + _off_at[h, k]]
     if r lt 0
         return -1
     if entries[r].role eq 'label' or entries[r].role eq 'separator'
@@ -1038,7 +1110,7 @@ fn _waited[t, clock]
 --- on its row — the highlighted one on the accent where the keys are at
 --- this level, a submenu's row whose submenu is open on the hover's
 --- ground — with its tick or dot, its words, its shortcut and a
---- submenu's mark
+--- submenu's mark; scrolled, with a bar at the right for where they are
 fn _drawn_rows[d, h, k, entries]
     c = d.c
     s = d.s
@@ -1049,11 +1121,16 @@ fn _drawn_rows[d, h, k, entries]
         open_row = _index_of[entries, h.path[k]]
     x0 = d.x + _pad[] * s
     rw = d.w - 2.0 * _pad[] * s
-    y = d.y + _pad[] * s
+    y = d.y + (_pad[] - _off_at[h, k]) * s
     j = 0
     while j lt len[entries]
         e = entries[j]
         rh = _height_of[e] * s
+        if y + rh lte d.y or y gte d.y + d.h
+            --- (scrolled out of sight)
+            y = y + rh
+            j = j + 1
+            continue
         tx = x0 + (_inset[] - _pad[]) * s
         if e.role eq 'separator'
             c = lory.rect[c, x0, y + rh / 2.0, rw, 1.0 * s, look.edge]
@@ -1081,6 +1158,10 @@ fn _drawn_rows[d, h, k, entries]
                     c = lory.text_right[c, right, y + (rh - lory.line_height[c, 13.0 * s]) / 2.0, e.shortcut, 13.0 * s, quiet]
         y = y + rh
         j = j + 1
+    whole = (_row_top[entries, len[entries]] + _pad[]) * s
+    if whole gt d.h + 0.5 * s
+        bar = d.h * d.h / whole
+        c = lory.round_rect[c, d.x + d.w - 5.0 * s, d.y + (d.h - bar) * _off_at[h, k] * s / (whole - d.h), 4.0 * s, bar, 2.0 * s, lory.fade[look.muted, 0.5]]
     c
 
 --- a checkbox's tick (or a mixed one's dash) and a chosen radio item's
@@ -1145,21 +1226,30 @@ fn _arrived[c, n, since, side]
 --- level `k` of the open menu `menu`: its rows on their ground, in a layer
 --- standing against `at` (or where it stands in the tree) on its `side`,
 --- `align`ed and `gap` away, keeping the pointer and Tab to itself where
---- it is `modal`; the submenu open from it stands beside its row. Its
+--- it is `modal`; the submenu open from it stands beside its row, or
+--- under it where the page has no room beside (a phone). Its
 --- rows take the focus as it opens (their ring is kept inside their clip:
---- the highlight shows where the keys are)
-fn _level[c, h, menu, k, entries, at, side, align, gap, modal, moving, slot = 0]
+--- the highlight shows where the keys are). It is no taller than `room`,
+--- nor than the page less 8 CSS pixels above and under it
+fn _level[c, h, menu, k, entries, at, side, align, gap, modal, moving, slot = 0, room = 100000.0]
     size = _sized[c, entries]
     wide = size[0]
-    tall = size[1]
+    page = _page[c]
+    tall = min[size[1], max[min[room, page[1] - 16.0], _row_h[] + 2.0 * _pad[]]]
     rows = gui.drawn['`menu`:rows:`k`', k + 0.0, wide, tall, _rows, lo = slot + 0.0, words = menu]
     ground = gui.drawn['', 0.0, wide, tall, _ground]
     kids = [gui.overlay[ground, gui.scroll['`menu`:clip:`k`', tall, [rows]], anchor = 'top_left']]
     if k lt len[h.path]
         r = _index_of[entries, h.path[k]]
         if r gte 0
-            inner = _level[c, h, menu, k + 1, entries[r].kids, '', 'right', 'start', 2.0, false, 'right', slot = slot]
-            kids = push[kids, gui.moved[inner, 0.0, _row_top[entries, r] - _pad[] - tall]]
+            b = _box_of[h, k]
+            top = _row_top[entries, r] - _off_at[h, k] - tall
+            if _sized[c, entries[r].kids][0] + 10.0 lte max[page[0] - b[0] - b[2], b[0]]
+                inner = _level[c, h, menu, k + 1, entries[r].kids, '', 'right', 'start', 2.0, false, 'right', slot = slot]
+                kids = push[kids, gui.moved[inner, 0.0, top - _pad[]]]
+            else
+                inner = _level[c, h, menu, k + 1, entries[r].kids, '', 'bottom', 'end', 0.0, false, 'bottom', slot = slot]
+                kids = push[kids, gui.moved[inner, 0.0, top + _row_h[]]]
     body = gui.column[kids, gap = 0.0]
     if k eq 0
         body = _arrived[c, body, h.since, moving]
@@ -1178,7 +1268,8 @@ fn _stood[id, n, x, y]
 --- opens it with no row highlighted and, open, closes it; Enter and space
 --- open it on its first row, and the down arrow too. While it is open and
 --- `modal`, nothing under it is reached and Tab stays in it; its rows go
---- round past their ends where it `loop`s
+--- round past their ends where it `loop`s. A menu taller than the room
+--- over and under its button is as tall as that, its rows scrolled
 fn dropdown[c, id, words, entries, side = 'bottom', align = 'center', gap = 5.0, modal = true, loop = false]
     h = _held[]
     open = h.open eq id
@@ -1194,7 +1285,15 @@ fn dropdown[c, id, words, entries, side = 'bottom', align = 'center', gap = 5.0,
     trigger = gui.drawn[id, _one[open], tw, 34.0, _trigger, words = words]
     if not open
         return gui.row[[trigger], gap = 0.0]
-    gui.row[[trigger, _level[c, h, id, 0, entries, id, side, align, gap, modal, side]], gap = 0.0]
+    room = 100000.0
+    if side eq 'bottom' or side eq 'top'
+        room = _room_by[c, h.against, gap]
+    gui.row[[trigger, _level[c, h, id, 0, entries, id, side, align, gap, modal, side, room = room]], gap = 0.0]
+
+--- the most room there is over or under a box for a menu `gap` away from
+--- it and 8 CSS pixels from the page's edge
+fn _room_by[c, box, gap]
+    max[box[1], _page[c][1] - box[1] - box[3]] - gap - 8.0
 
 --- a dropdown's button: a press opens or closes its menu, the keys open
 --- it on its first row; drawn as a button with a mark pointing down
@@ -1224,6 +1323,11 @@ fn _trigger[d]
                     t.h = _opening[t.h, d.id, d.id, true, clock]
             if e.key eq 'ArrowDown' and t.h.open ne d.id
                 t.h = _opening[t.h, d.id, d.id, true, clock]
+    _scaling_met[d]
+    if t.h.open eq d.id
+        h = t.h
+        h.against = box
+        t.h = h
     remember['lory.menus', t.h]
     for e in t.told
         d.told = push[d.told, e]
@@ -1401,7 +1505,9 @@ fn menubar[c, id, pulls, loop = true, gap = 4.0]
     clip = gui.scroll['`id`:clip', 38.0, [bar]]
     if not (open and h.at lt len[pulls])
         return gui.row[[clip], gap = 0.0]
-    root = _level[c, h, id, 0, pulls[h.at].kids, '', 'bottom', 'start', gap, false, 'bottom', slot = h.at]
+    --- (it stands against the bar's foot)
+    foot = [h.spared[0], h.spared[1] + h.spared[3], 0.0, 0.0]
+    root = _level[c, h, id, 0, pulls[h.at].kids, '', 'bottom', 'start', gap, false, 'bottom', slot = h.at, room = _room_by[c, foot, gap]]
     gui.row[[clip, gui.moved[root, slots[h.at][0] - wide, 38.0]], gap = 0.0]
 
 --- where each title stands along the bar: its left and its width (CSS
@@ -1455,6 +1561,7 @@ fn _switched[t, slot, clock]
     h.pending = ''
     h.grace = _no_floats[]
     h.boxes = _no_boxes[]
+    h.offs = [0.0]
     h.since = clock
     h.told_open = true
     h.places[h.bar] = slot
@@ -3184,9 +3291,10 @@ fn _palette_page[t, given, query]
 fn _picked_now[]
     _pal[].picked
 
---- a frame of a page `w` by `h`
-fn _page_at[t, given, w, h]
-    lory.begin[json['{"t": `t`, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+--- a frame of a page `w` by `h` of a screen's pixels, `ratio` of them to
+--- each CSS pixel
+fn _page_at[t, given, w, h, ratio = 1]
+    lory.begin[json['{"t": `t`, "width": `w`, "height": `h`, "ratio": `ratio`, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
 
 fn _many_commands[count]
     out = _no_commands[]
@@ -3210,6 +3318,77 @@ test a_palette_keeps_within_a_page_smaller_than_it[]
     _pal[].rows eq 6
     c = _page_at[0.0, '[]', 375.0, 667.0]
     gui.show[c, gui.column[[gui.space[10.0]]]]
+
+fn _long_page[t, given, count, w, h, ratio = 1]
+    c = _page_at[t, given, w, h, ratio]
+    entries = _no_entries[]
+    k = 0
+    while k lt count
+        entries = push[entries, item['e`k`', 'Entry `k`']]
+        k = k + 1
+    entries = push[entries, submenu['more', 'More', [item['last', 'The last of them all']]]]
+    gui.show[c, gui.column[[dropdown[c, 'long', 'Long', entries], gui.button['after', 'After']]]]
+
+--- a menu with more entries than its page has room for is as tall as the
+--- room under its button: the keys bring the row they highlight in sight,
+--- the wheel and a finger drawn along the rows scroll them, and a press
+--- chooses the row it is on (the end of a drag, none); on a phone turned
+--- on its side as on a wide page
+test a_menu_taller_than_its_page_is_scrolled[]
+    _begun[]
+    for size in [[900.0, 700.0], [667.0, 375.0]]
+        w = size[0]
+        h = size[1]
+        b = _long_page[0.0, '[]', 40, w, h].boxes['long']
+        _long_page[16.0, _press[b[0] + 10.0, b[1] + 10.0], 40, w, h]
+        m = _long_page[32.0, '[]', 40, w, h].boxes['long:level:0']
+        m[1] eq b[1] + b[3] + 5.0
+        m[1] + m[3] eq h - 8.0
+        _long_page[200.0, _typed_key['End'], 40, w, h]
+        _off_at[_held[], 0] eq 8.0 + 41.0 * 30.0 - m[3]
+        --- (the submenu's row, last, opens it beside, whole on the page)
+        _long_page[216.0, _typed_key['ArrowRight'], 40, w, h]
+        inner = _long_page[232.0, '[]', 40, w, h].boxes['long:level:1']
+        inner[0] eq m[0] + m[2] + 2.0
+        inner[1] gt m[1] and inner[1] + inner[3] lte h - 8.0
+        _long_page[248.0, _typed_key['ArrowLeft'], 40, w, h]
+        _long_page[264.0, _typed_key['ArrowUp'], 40, w, h]
+        _long_page[280.0, _typed_key['Home'], 40, w, h]
+        _off_at[_held[], 0] eq 0.0
+        x = m[0] + 40.0
+        _long_page[296.0, '[{"type": "wheel", "x": `x`, "y": 200, "dx": 0, "dy": 64}]', 40, w, h]
+        _off_at[_held[], 0] eq 64.0
+        --- (drawn up 60 by a finger from the row at 200)
+        _long_page[312.0, _one_event['down', x, 200.0, 0, 'touch'], 40, w, h]
+        _long_page[328.0, _one_event['move', x, 197.0, 0, 'touch'], 40, w, h]
+        _off_at[_held[], 0] eq 64.0
+        _long_page[344.0, _one_event['move', x, 140.0, 0, 'touch'], 40, w, h]
+        _off_at[_held[], 0] eq 124.0
+        len[_long_page[360.0, _one_event['up', x, 140.0, 0, 'touch'], 40, w, h].events] eq 0
+        k = floor[(200.0 - m[1] - 4.0 + 124.0) / 30.0]
+        _told_words[_long_page[376.0, _pressed_with[x, 200.0, 0, 'touch'], 40, w, h]] eq 'long/choose/e`k`/0 long/dismiss/chosen/0'
+        _long_page[392.0, '[]', 40, w, h]
+    --- (a wheel turns it as far on a screen of twice the pixels)
+    b = _long_page[1000.0, '[]', 40, 1800.0, 1400.0, 2].boxes['long']
+    _long_page[1016.0, _press[2.0 * b[0] + 20.0, 2.0 * b[1] + 20.0], 40, 1800.0, 1400.0, 2]
+    _long_page[1400.0, '[]', 40, 1800.0, 1400.0, 2]
+    _long_page[1416.0, '[{"type": "wheel", "x": 100, "y": 400, "dx": 0, "dy": 64}]', 40, 1800.0, 1400.0, 2]
+    _off_at[_held[], 0] eq 64.0
+
+--- on a page too narrow for a submenu beside its menu, it stands under its
+--- row
+test a_submenu_with_no_room_beside_stands_under_its_row[]
+    _begun[]
+    b = _long_page[0.0, '[]', 2, 320.0, 667.0].boxes['long']
+    _long_page[16.0, _press[b[0] + 10.0, b[1] + 10.0], 2, 320.0, 667.0]
+    m = _long_page[400.0, '[]', 2, 320.0, 667.0].boxes['long:level:0']
+    row = _pressed_with[m[0] + 40.0, m[1] + 4.0 + 75.0, 0, 'touch']
+    len[_long_page[416.0, row, 2, 320.0, 667.0].events] eq 0
+    inner = _long_page[432.0, '[]', 2, 320.0, 667.0].boxes['long:level:1']
+    inner[1] eq m[1] + 4.0 + 90.0
+    inner[0] gte 8.0 and inner[0] + inner[2] lte 312.0
+    last = _pressed_with[inner[0] + 40.0, inner[1] + 15.0, 0, 'touch']
+    _told_words[_long_page[448.0, last, 2, 320.0, 667.0]] eq 'long/choose/last/0 long/dismiss/chosen/0'
 
 --- where a theme lays the page larger than its own pixels, a context menu
 --- opened near its right edge still flips to the pointer's left and up
