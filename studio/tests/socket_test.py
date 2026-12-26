@@ -283,11 +283,13 @@ class ACable(Programs):
             self.assertEqual(p.wait(10), 0)
             p.stdout.close()
 
-    def test_a_file_that_cannot_be_written_is_said_in_a_line(self):
-        p = self.shell('device', 'shot', os.path.join(self.folder, 'no', 'such', 'folder.png'), env={'LORY_ADB': self.script('adb2', 'printf "\\211PNG"')})
-        said = p.communicate(timeout=20)[0]
-        self.assertEqual((p.returncode, 'Traceback' in said), (2, False), said)
-        self.assertIn('No such file or directory', said)
+    def test_what_cannot_be_had_is_said_in_a_line(self):
+        # (a folder that is not there to write in, a port past the last)
+        for words, args in (('No such file or directory', ('device', 'shot', os.path.join(self.folder, 'no', 'such', 'folder.png'))), ('port 99999 cannot be listened on', ('serve', '--port', '99999'))):
+            p = self.shell(*args, env={'LORY_ADB': self.script('adb2', 'printf "\\211PNG"')})
+            said = p.communicate(timeout=20)[0]
+            self.assertEqual((p.returncode, 'Traceback' in said), (2, False), said)
+            self.assertIn(words, said)
 
 
 class AName(unittest.TestCase):

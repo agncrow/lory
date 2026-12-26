@@ -154,8 +154,8 @@ def _tail(text, lines=12):
 
 def _end(p, most=10):
     """A program started in a session of its own ended, and with it what it
-    started: asked to first (a player closes its browser and puts the
-    samples back), and after `most` seconds made to."""
+    started: asked to first (a player closes its browser and takes away the
+    folder it had), and after `most` seconds made to."""
     for how, wait in ((signal.SIGTERM, most), (signal.SIGKILL, 5)):
         try:
             os.killpg(p.pid, how)

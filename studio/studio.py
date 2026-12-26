@@ -957,7 +957,7 @@ def serving(build, port, headset, spec=(), tools=None, projects=None):
         allow_reuse_address = True
     try:
         return Server(('127.0.0.1', port), handler(build, headset, spec, tools, projects))
-    except OSError as e:
+    except (OSError, OverflowError) as e:
         raise Refused('port %d cannot be listened on: %s' % (port, e))
 
 
