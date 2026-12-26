@@ -5,7 +5,9 @@ use bits
 --- indentation, `- ` items (a scalar, a flow value, or a map's first key),
 --- flow maps and lists on one line, plain, quoted and numeric scalars,
 --- `#` comments. Anything else (tabs as indentation, block scalars,
---- anchors and aliases, tags, several documents) is refused with its line.
+--- anchors and aliases, tags, several documents) is refused with its line,
+--- and so is a key given twice in one map: one of the two would be lost
+--- unsaid.
 ---
 ---   to_json[words]  the JSON text of a YAML text, or an error whose
 ---                   reason starts `line N: ...`
@@ -315,8 +317,13 @@ fn _flow_value[cs, p0, n]
         return _failed[n, why]
     return _got[_scalar_json[w], q]
 
+--- a key a map already has
+fn _twice[n, key_json]
+    return _failed[n, 'the key `key_json` is given twice in one map']
+
 fn _flow_map[cs, p0, n]
     parts = _no_words[]
+    had = _no_words[]
     p = _skip[cs, p0]
     if p lt len[cs] and cs[p] eq '}'
         return _got['{}', p + 1]
@@ -345,6 +352,9 @@ fn _flow_map[cs, p0, n]
         p = _skip[cs, p]
         if p gte len[cs] or cs[p] ne ':'
             return _failed[n, 'a key in { } wants a : after it']
+        if kj in had
+            return _twice[n, kj]
+        had = push[had, kj]
         p = _skip[cs, p + 1]
         vj = 'null'
         if p lt len[cs] and (cs[p] eq ',' or cs[p] eq '}')
@@ -422,6 +432,7 @@ fn _nested[inds, bodies, nums, i, col]
 
 fn _map_at[inds, bodies, nums, i0, col, first]
     parts = _no_words[]
+    had = _no_words[]
     i = i0
     b = first
     while i lt len[bodies]
@@ -438,6 +449,9 @@ fn _map_at[inds, bodies, nums, i0, col, first]
         if kl eq 0
             return _failed[n, 'a key: value is wanted (a key is letters, digits, - and _)']
         kj = _json_string[slice[b, 0, kl]]
+        if kj in had
+            return _twice[n, kj]
+        had = push[had, kj]
         rest = trim[slice[b, kl + 1, len[b]]]
         i = i + 1
         vj = 'null'
@@ -788,6 +802,14 @@ test a_quote_inside_a_plain_value_opens_nothing[]
     items = to_json['- \'a # b\' # c\n- k: "d # e" # f\n-   \'g # h\'']
     assert[items.ok, items.reason]
     items eq '["a # b",{"k":"d # e"},"g # h"]'
+
+test a_key_given_twice_is_refused[]
+    _refused['a: 1\nb: 2\na: 3', 3] eq ''
+    _refused['q:\n  - a: 1\n    a: 2', 3] eq ''
+    _refused['q: { a: 1, b: 2, "a": 3 }', 1] eq ''
+    assert['"a"' in to_json['a: 1\na: 2'].reason, to_json['a: 1\na: 2'].reason]
+    --- (the same key in two maps is two keys)
+    to_json['q: [{ a: 1 }, { a: 2 }]\na: { q: 3 }'] eq '{"q":[{"a":1},{"a":2}],"a":{"q":3}}'
 
 test nothing_is_null[]
     to_json['# only a comment\n\n'] eq 'null'
