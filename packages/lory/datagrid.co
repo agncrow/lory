@@ -1042,9 +1042,10 @@ fn _spec_of[g, column]
 --- this frame (for the program to put on the clipboard) and the grid's
 --- own clipboard; how far its body is scrolled; its look (`default`,
 --- `striped` or `clean`); the cells a feed changed and when, and the
---- time; and the sheet whose cells it shows, for a spreadsheet (one of no
---- columns for a grid of a table).
-struct Grid [id, table, selecting, spanning, specs, relations, focus, sel, selected, whole, dragging, editing, draft, edits, drafts, copied, clipboard, scroll, look, flashes, now, sheet]
+--- time; the sheet whose cells it shows, for a spreadsheet (one of no
+--- columns for a grid of a table); and the words its editor was given when
+--- its edit began (`given`).
+struct Grid [id, table, selecting, spanning, specs, relations, focus, sel, selected, whole, dragging, editing, draft, edits, drafts, copied, clipboard, scroll, look, flashes, now, sheet, given]
 
 --- The edits made: each cell's draft not yet saved (by row id, a tab and
 --- column id), what each cell's last edit broke of its rules (the words
@@ -1067,7 +1068,7 @@ fn _no_flashes[]
 --- a grid of a table: every cell may be chosen by every means, edits
 --- made at once, nothing focused, in the default look
 fn grid[id, t]
-    Grid[id, t, selecting[], spanning[], _no_specs[], _no_relations[], Spot['', ''], _no_ranges[], false, false, false, Spot['', ''], '', _no_edits[], false, '', '', 0.0, 'default', _no_flashes[], 0.0, Sheet[0, 0, map['' = ''], _no_steps[], _no_steps[], false]]
+    Grid[id, t, selecting[], spanning[], _no_specs[], _no_relations[], Spot['', ''], _no_ranges[], false, false, false, Spot['', ''], '', _no_edits[], false, '', '', 0.0, 'default', _no_flashes[], 0.0, Sheet[0, 0, map['' = ''], _no_steps[], _no_steps[], false], '']
 
 --- the grid with its columns' specs
 fn specs_set[g, specs]
@@ -1176,15 +1177,18 @@ fn broken_rule[g, k, row, column, v]
     ''
 
 --- a value as a column holds what was typed: a number for a number's
---- editor (text where it reads as none, for its rule to refuse), a truth
---- for a box to tick, else the words
+--- editor (text where it reads as none, for its rule to refuse; no value
+--- at all where nothing is typed, which a mean passes over where it would
+--- count empty words as 0), a truth for a box to tick, else the words
 fn typed_value[g, column, words]
     if g.sheet.columns gt 0
         return dt.words[words]
     s = _spec_of[g, column]
     if s.editor eq 'number' or s.rules.number
+        if trim[words] eq ''
+            return dt.missing[]
         x = dt.text_number[words]
-        if trim[words] ne '' and x eq x
+        if x eq x
             return dt.number[x]
         return dt.words[words]
     if s.editor eq 'check'
@@ -1670,22 +1674,26 @@ fn edit_started[g, k]
     g.draft = cell_words[cell_value[g, k, f.row, f.column]]
     if g.sheet.columns gt 0
         g.draft = raw_of[g.sheet, _sheet_cell[g, f.row, f.column]]
+    g.given = g.draft
     g
 
---- the grid with its edit made: the cell set to what the editor holds
+--- The grid with its edit made: the cell set to what the editor holds. An
+--- editor left with the words it was given made no edit: the cell keeps
+--- its value and that value's kind (a number or a date shown as words
+--- stays one), and a change a feed made meanwhile.
 fn edit_finished[g, k]
     e = g.editing
     if e.row eq ''
         return g
-    g = cell_set[g, k, e.row, e.column, typed_value[g, e.column, g.draft]]
-    g.editing = Spot['', '']
-    g.draft = ''
-    g
+    if g.draft ne g.given
+        g = cell_set[g, k, e.row, e.column, typed_value[g, e.column, g.draft]]
+    edit_cancelled[g]
 
 --- the grid with its edit let go (Escape): the cell as it was
 fn edit_cancelled[g]
     g.editing = Spot['', '']
     g.draft = ''
+    g.given = ''
     g
 
 --- The grid after a key typed while it has the focus, as the keymap has
@@ -3170,6 +3178,55 @@ test edits_kept_as_drafts_are_checked_and_then_saved[]
     g.table.rows[1].cells['hours'].num eq 12.0
     cell_words[g.table.rows[2].cells['team']] eq 'gold'
     len[dirty_rows[g]] eq 0
+
+--- the sample with a truth and a date in each row
+fn _of_kinds[]
+    t = _sample[]
+    t.columns = push[push[t.columns, dt.column['sold', 'Sold']], dt.column['day', 'Day']]
+    i = 0
+    while i lt len[t.rows]
+        r = t.rows[i]
+        r.cells = set[r.cells, 'sold', dt.truth[i eq 1]]
+        r.cells = set[r.cells, 'day', dt.date[1700000000000.0 + i * 86400000.0]]
+        t.rows[i] = r
+        i = i + 1
+    t
+
+test an_edit_left_as_it_was_given_changes_nothing[]
+    g = grid['people', _of_kinds[]]
+    for id in ['name', 'hours', 'sold', 'day']
+        before = g.table.rows[1].cells[id]
+        g = focused_on[g, 'r1', id]
+        g = keyed[g, grid_laid[g], 'Enter']
+        g.editing.column eq id
+        g = keyed[g, grid_laid[g], 'Enter']
+        g.editing.row eq ''
+        g.table.rows[1].cells[id].is eq before.is
+        g.table.rows[1].cells[id].num eq before.num
+        not cell_dirty[g, 'r1', id]
+    --- (what a feed changed while the editor stood open is kept)
+    g = focused_on[g, 'r1', 'hours']
+    g = keyed[g, grid_laid[g], 'Enter']
+    g = ticked[g, [change['r1', 'hours', dt.number[30]]]]
+    g = keyed[g, grid_laid[g], 'Enter']
+    g.table.rows[1].cells['hours'].num eq 30.0
+    --- (and typed words are an edit)
+    g = keyed[g, grid_laid[g], 'Enter']
+    g.draft = '31'
+    g = keyed[g, grid_laid[g], 'Enter']
+    cell_words[g.table.rows[1].cells['hours']] eq '31'
+    cell_dirty[g, 'r1', 'hours']
+
+test a_number_cleared_holds_nothing_and_a_mean_passes_over_it[]
+    g = grid['people', _sample[]]
+    g = specs_set[g, [spec['hours', editor = 'number', required = true, summary = 'mean']]]
+    g = focused_on[g, 'r5', 'hours']
+    g = keyed[g, grid_laid[g], 'Delete']
+    g.table.rows[5].cells['hours'].is eq 'missing'
+    cell_error[g, 'r5', 'hours'] eq 'is required'
+    --- (0, 2, 4, 6 and 8 are left)
+    p = painting[g, 450.0, 300.0]
+    p.boxes[len[p.boxes] - 1].words eq 'mean 4'
 
 test a_relation_clears_what_its_source_no_longer_offers[]
     g = grid['people', _sample[]]
