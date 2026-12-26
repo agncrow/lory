@@ -39,23 +39,29 @@ fn _labels_axes[name]
 
 --- ---- making and changing them ----
 
+--- an id no overlay on the chart has: how many there are with it and the
+--- bars held, counted on where that one is taken (three drawn, the first
+--- taken off, and the next has the third's)
 fn _next_id[k]
-    'overlay_`len[k.overlays] + 1`_`int[store.count[k]]`'
+    n = len[k.overlays] + 1
+    id = 'overlay_`n`_`store.count[k]`'
+    while _index_of_id[k, id] gte 0
+        n = n + 1
+        id = 'overlay_`n`_`store.count[k]`'
+    id
 
 fn _overlay_of[k, name, points, pane_id, words]
-    id = _next_id[k]
-    taken = true
-    for o in k.overlays
-        taken = taken and o.id ne id
-    if not taken
-        id = '`id`_`len[k.overlays]`'
-    store.Overlay[id, name, '', pane_id, points, needed_of[name], map[], false, true, 'normal', true, 0, map[], words, false, false, '', points]
+    store.Overlay[_next_id[k], name, '', pane_id, points, needed_of[name], map[], false, true, 'normal', true, 0, map[], words, false, false, '', points]
 
 --- an overlay drawn through the points given (in a pane: `candle_pane`
---- or an indicator's); with words, an annotation's or a tag's
+--- or an indicator's); with words, an annotation's or a tag's. Given fewer
+--- points than it is drawn through, the reader puts down the rest
 fn create[k, name, points, pane_id, words]
     o = _overlay_of[k, name, points, pane_id, words]
     o.done = len[points] gte o.needed
+    if not o.done and len[points] gt 0
+        --- (the pointer moves a point of its own, not the last one given)
+        o.points = push[points, points[len[points] - 1]]
     k.overlays = push[k.overlays, o]
     if not o.done
         k.drawing = o.id
@@ -691,3 +697,58 @@ fn _for_drawing[name, pts, pt]
         first.t = pt.t
         out[0] = first
     out
+
+--- ---- tests ----
+
+fn _segment[k, i, j]
+    create[k, 'segment', [store.Point[i, store.time_of[k, i], 150.0], store.Point[j, store.time_of[k, j], 160.0]], 'candle_pane', '']
+
+--- an event offered as the chart offers it: the overlays first, what they
+--- do not take the chart's own
+fn _offered[k, ev]
+    r = take[k, ev]
+    k = r.k
+    if not r.taken or ev.on eq 'move'
+        k = store.take[k, ev]
+    k
+
+fn _ids[k]
+    out = slice[[''], 0, 0]
+    for o in k.overlays
+        out = push[out, o.id]
+    out
+
+--- overlays drawn and taken off in any order never share an id: taking one
+--- off takes that one alone
+test each_overlay_has_an_id_of_its_own[]
+    k = store._laid[]
+    k = _segment[_segment[_segment[k, 100, 110], 111, 120], 121, 130]
+    first = k.overlays[0].id
+    second = k.overlays[1].id
+    k = _segment[remove[k, first], 131, 140]
+    k = _segment[remove[k, second], 141, 150]
+    len[k.overlays] eq 3
+    ids = _ids[k]
+    for i in range[3]
+        for j in range[i]
+            ids[i] ne ids[j]
+    k = remove[k, last_id[k]]
+    len[k.overlays] eq 2
+    k.overlays[1].points[0].index eq 131
+
+--- an overlay given its first point keeps it while the reader puts down
+--- the second
+test a_point_given_stays_where_it_was_given[]
+    k = store._laid[]
+    k = create[k, 'segment', [store.Point[150, store.time_of[k, 150], 152.0]], 'candle_pane', '']
+    k.drawing ne ''
+    k = _offered[k, store._pointer['move', 500.0, 100.0]]
+    k = _offered[k, store._pointer['down', 520.0, 120.0]]
+    k = _offered[k, store._pointer['up', 520.0, 120.0]]
+    k.drawing eq ''
+    o = k.overlays[0]
+    o.done
+    len[o.points] eq 2
+    o.points[0].index eq 150
+    o.points[0].value eq 152.0
+    o.points[1].index eq store.index_of[k, 520.0]
