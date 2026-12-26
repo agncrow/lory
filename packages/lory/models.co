@@ -1766,43 +1766,44 @@ fn read_pcd[data]
         return _pcd_text[data, h]
     if h.data eq 'binary'
         return _pcd_binary[data, h, h.length, false]
-    if h.data eq 'binary_compressed'
-        if h.length + 8 gt len[data]
-            return _failed['the PCD file ends before its compressed data\'s sizes']
-        packed = sys.unpack[data, h.length, 4, little = true, signed = false]
-        size = sys.unpack[data, h.length + 4, 4, little = true, signed = false]
-        if h.length + 8 + packed gt len[data]
-            return _failed['the PCD file ends inside its compressed data']
-        unpacked = _lzf[sys.slice[data, h.length + 8, h.length + 8 + packed], size]
-        if len[unpacked] ne size
-            return _failed['the PCD file\'s compressed data is not LZF that Lory can read']
-        return _pcd_binary[unpacked, h, 0, true]
-    _model_of[[Part['', 'points', geometry.Geometry[[], [], [], [], []], [], [plain_material['']]]]]
+    if h.data ne 'binary_compressed'
+        return _failed['the PCD file\'s DATA is \'`h.data`\' (Lory reads ascii, binary and binary_compressed)']
+    if h.length + 8 gt len[data]
+        return _failed['the PCD file ends before its compressed data\'s sizes']
+    packed = sys.unpack[data, h.length, 4, little = true, signed = false]
+    size = sys.unpack[data, h.length + 4, 4, little = true, signed = false]
+    if h.length + 8 + packed gt len[data]
+        return _failed['the PCD file ends inside its compressed data']
+    unpacked = _lzf[sys.slice[data, h.length + 8, h.length + 8 + packed], size]
+    if len[unpacked] ne size
+        return _failed['the PCD file\'s compressed data is not LZF that Lory can read']
+    _pcd_binary[unpacked, h, 0, true]
 
 --- a PCD header: its bytes, each a character, to the end of the line that
---- begins `data`
+--- begins `data` (its return and its newline where the header's lines end
+--- with both, so that binary data starts after them)
 fn _pcd_header[data]
     none = slice[[''], 0, 0]
     nothing = []
     empty = _Cloud[none, nothing, none, nothing, 0.0, '', 0, map[x = 0], 0, false, false, '']
     n = len[data]
     i = 0
-    line = ''
-    head = ''
+    begun = 0
     going = true
     while going and i lt n
         b = sys.byte[data, i]
         i = i + 1
-        ch = char[b]
         if b eq 10 or b eq 13
-            if starts[lower[_js_trim[line]], 'data']
+            if starts[lower[_js_trim[_latin[data, begun, i - 1]]], 'data']
                 going = false
-            line = ''
-        else
-            line = '`line``ch`'
-        head = '`head``ch`'
+            begun = i
+    if going
+        empty.failure = 'the PCD file has no DATA line after its header'
+        return empty
+    head = _latin[data, 0, i]
+    returned = '\r\n' in head and _bytes_say[data, i - 1, '\r\n']
     cls = _space_class[]
-    found = find[head, '(?si)^(.*?[\r\n])(DATA`cls`([^\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]*)`cls`)']
+    found = find[head, '(?si)^(.*?[\r\n])(DATA`cls`+([^\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]*)`cls`)']
     if not found.ok
         empty.failure = 'the PCD file has no DATA line after its header'
         return empty
@@ -1814,7 +1815,12 @@ fn _pcd_header[data]
     kind_of_data = '`found.groups[3]`'
     length = len[before] + len[whole]
     said = slice[head, 0, length]
-    lines = split[replace[said, '\r', '\n'], '\n']
+    if returned and length eq i
+        length = length + 1
+    lines = slice[[''], 0, 0]
+    for line in split[replace[said, '\r', '\n'], '\n']
+        --- (its words may stand apart by tabs or by several spaces)
+        lines = push[lines, join[js_fields[_js_trim[line]], ' ']]
     fields = _pcd_words[lines, 'FIELDS']
     types = _pcd_words[lines, 'TYPE']
     sizes_said = _pcd_words[lines, 'SIZE']
@@ -1920,10 +1926,12 @@ fn _int32_of[x]
 fn _packed_color[v]
     linear_color[bitand[shift[v, -16], 255] / 255.0, bitand[shift[v, -8], 255] / 255.0, bitand[v, 255] / 255.0]
 
---- the points of a PCD file's text
+--- the points of a PCD file's text: what follows its header (whose
+--- length is in bytes, so the bytes are cut before they are decoded), a
+--- point a line; a file that holds fewer than its header counts was cut
+--- short
 fn _pcd_text[data, h]
-    t = _decoded[data]
-    body = slice[t, h.length, len[t]]
+    body = _decoded[sys.slice[data, h.length, len[data]]]
     ox = _pcd_offset[h, 'x']
     oy = _pcd_offset[h, 'y']
     oz = _pcd_offset[h, 'z']
@@ -1940,9 +1948,12 @@ fn _pcd_text[data, h]
     positions = []
     normals = []
     colors = []
+    held = 0
     for raw in split[body, '\n']
-        if raw ne ''
-            tokens = js_fields[_js_trim[raw]]
+        line = _js_trim[raw]
+        if line ne ''
+            held = held + 1
+            tokens = js_fields[line]
             if ox ne -1
                 positions = push[positions, js_float[_word_at[tokens, ox]]]
                 positions = push[positions, js_float[_word_at[tokens, oy]]]
@@ -1960,6 +1971,8 @@ fn _pcd_text[data, h]
                 normals = push[normals, js_float[_word_at[tokens, onx]]]
                 normals = push[normals, js_float[_word_at[tokens, ony]]]
                 normals = push[normals, js_float[_word_at[tokens, onz]]]
+    if 0.0 + held lt h.points
+        return _failed['the PCD file ends inside its point `held`']
     _model_of[[Part['', 'points', geometry.Geometry[positions, normals, [], [], []], colors, [plain_material['']]]]]
 
 --- a field's number read from a PCD's binary data at a place, as its type
@@ -2020,6 +2033,11 @@ fn _pcd_binary[data, h, base, columns]
     count = 0
     if _finite[h.points] and h.points gt 0.0
         count = floor[h.points]
+    --- (a point takes a byte at the least, whatever its fields are: a
+    --- header that counts more than there are bytes is not believed)
+    room = len[data] - base
+    if count gt room
+        return _failed['the PCD file ends inside its point `room / max[h.row, 1]`']
     has_x = _pcd_offset[h, 'x'] gte 0
     orgb = _pcd_offset[h, 'rgb']
     has_normals = _pcd_offset[h, 'normal_x'] gte 0
@@ -2055,13 +2073,18 @@ fn _pcd_binary[data, h, base, columns]
     _model_of[[Part['', 'points', geometry.Geometry[positions, normals, [], [], []], colors, [plain_material['']]]]]
 
 --- bytes made from LZF's (as a PCD's compressed data holds them), as many
---- as `size`; bytes of another length where they are not LZF Lory reads
+--- as `size`; bytes of another length where they are not LZF Lory reads, or
+--- do not make that many. Three bytes of LZF make 264 at the most, so a
+--- size past 88 to a byte is one no such data makes: it is refused before
+--- room is made for it
 fn _lzf[packed, size]
-    out = sys.bytes[size]
-    bad = sys.bytes[size + 1]
+    bad = sys.bytes[0]
+    if size eq 0
+        bad = sys.bytes[1]
     n = len[packed]
-    if n eq 0
+    if n eq 0 or size gt 88 * n
         return bad
+    out = sys.bytes[size]
     ip = 0
     op = 0
     going = true
@@ -2097,6 +2120,8 @@ fn _lzf[packed, size]
                 back = back + 1
                 k = k + 1
         going = ip lt n
+    if op ne size
+        return bad
     out
 
 --- ---- VTK ----
@@ -3478,6 +3503,44 @@ test a_ply_that_is_none_or_is_cut_short_says_so_and_one_that_counts_nothings_is_
     --- the file, and no time)
     crowded = read_ply[sys.bytes[replace[whole, 'element face', 'element note 4000000000\nelement face']]]
     crowded.parts[0].geometry.indices eq [0, 1, 2]
+
+test a_pcd_header_is_held_to_the_points_it_counts_and_read_however_it_is_spaced[]
+    head = 'VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA ascii\n'
+    whole = '`head`1 2 3\n4 5 6\n'
+    six = concat[_triple[1.0, 2.0, 3.0], _triple[4.0, 5.0, 6.0]]
+    read_pcd[sys.bytes[whole]].parts[0].geometry.positions eq six
+    'inside its point 1' in read_pcd[sys.bytes['`head`1 2 3\n']].failure
+    '\'zipped\'' in read_pcd[sys.bytes[replace[whole, 'ascii', 'zipped']]].failure
+    'no DATA line' in read_pcd[sys.bytes['hello']].failure
+    --- (a comment's letters of two bytes take none of the points with them)
+    read_pcd[sys.bytes['# größe, hauteur mesurée à côté\n`whole`']].parts[0].geometry.positions eq six
+    read_pcd[sys.bytes[replace[whole, ' ', '\t']]].parts[0].geometry.positions eq six
+    read_pcd[sys.bytes[replace[whole, ' ', '  ']]].parts[0].geometry.positions eq six
+    read_pcd[sys.bytes[replace['`whole`\n', '\n', '\r\n']]].parts[0].geometry.positions eq six
+    --- (binary data begins after a header's last return and its newline)
+    data = _float_chunk[six, true]
+    as_bytes = replace[head, 'ascii', 'binary']
+    read_pcd[concat[sys.bytes[as_bytes], data]].parts[0].geometry.positions eq six
+    read_pcd[concat[sys.bytes[replace[as_bytes, '\n', '\r\n']], data]].parts[0].geometry.positions eq six
+    --- (no more points than there are bytes, whatever the header says of
+    --- them: its fields here are of a type that takes none)
+    unknown = replace[replace[as_bytes, 'F F F', 'Q Q Q'], 'POINTS 2', 'POINTS 100000']
+    'inside its point 2' in read_pcd[concat[sys.bytes[unknown], data]].failure
+
+test compressed_points_are_unpacked_and_a_size_no_such_data_makes_is_refused[]
+    head = sys.bytes['VERSION 0.7\nFIELDS x\nSIZE 4\nTYPE F\nCOUNT 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA binary_compressed\n']
+    --- (four bytes as they are, then eight copied from four before)
+    ones = concat[concat[sys.bytes[1], _float_chunk[push[[], 1.0], true]], concat[concat[_whole_chunk[192, 1, true], _whole_chunk[3, 1, true]], sys.bytes[0]]]
+    ones = set[ones, 0, 3]
+    packed = _whole_chunk[len[ones], 4, true]
+    cloud = read_pcd[concat[concat[concat[head, packed], _whole_chunk[12, 4, true]], ones]]
+    readable[cloud]
+    len[cloud.parts[0].geometry.positions] eq 9
+    cloud.parts[0].geometry.positions[0] eq 1.0
+    cloud.parts[0].geometry.positions[3] eq 1.0
+    cloud.parts[0].geometry.positions[6] eq 1.0
+    'not LZF' in read_pcd[concat[concat[concat[head, packed], _whole_chunk[1000000, 4, true]], ones]].failure
+    'not LZF' in read_pcd[concat[concat[concat[head, packed], _whole_chunk[16, 4, true]], ones]].failure
 
 test a_short_stl_reads_as_text_and_a_short_vtk_reads[]
     --- (an STL file shorter than its 84-byte binary header is text; a VTK
