@@ -2024,7 +2024,11 @@ crow run -i generate.co <design folder> <app folder> [<kit folder>]
     over a myna.json that is there and is no JSON (a merge left in it),
     which would lose what readers saved in it, and one over a main.co, or a
     program under scheduled/ or imports/, whose first line does not say that
-    Build wrote it: that one is the app's own.
+    Build wrote it: that one is the app's own. A file or a link that cannot
+    be made is said (`fault: …`) and ends Build there with 1, the files
+    before it written. Build takes no file away: the code of a page, a
+    schedule or an import taken out of the definition stays, and the app no
+    longer serves or runs it.
 
 crow run -i describe.co <design folder> [<kit folder>] [--among <design folder>...]
     the definition as one JSON answer, for the designer: the app, its pages

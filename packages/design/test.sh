@@ -12,7 +12,9 @@
 #      and the manifest a page per dashboard;
 #   4. seed.co puts a table's sample rows back (its folder emptied first)
 #      and refuses a table whose rows are the app's own;
-#   5. a definition that does not hold together is refused, nothing written;
+#   5. a definition that does not hold together is refused, nothing written,
+#      and so is a Build over a myna.json that is not JSON; one that cannot
+#      write a file or make a link ends there and says which;
 #   6. new.co makes an app that stands alone and one hosted by Myna, each
 #      built, and refuses a folder that holds a design and a device type it
 #      does not know.
@@ -256,9 +258,29 @@ else
   echo "   and over a main.co written by hand"
 fi
 rm -f "$work/shut/main.co"
+mkdir -p "$work/shut/generated" "$work/shut/crow_modules"
+chmod a-w "$work/shut/generated"
+if "$CROW" run -i generate.co tests/trial/design "$work/shut" "$KIT" > "$work/shut.txt" 2>&1 || ! grep -q '^fault: .*generated/sim_trial.co' "$work/shut.txt" || grep -q '^wrote' "$work/shut.txt"; then
+  echo "   NOT ended at a page it could not write:"; cat "$work/shut.txt"; status=1
+else
+  echo "   ended at a page it could not write, the page named"
+fi
+chmod u+w "$work/shut/generated"
+chmod a-w "$work/shut/crow_modules"
+if "$CROW" run -i generate.co tests/trial/design "$work/shut" "$KIT" > "$work/shut.txt" 2>&1 || ! grep -q '^fault: .*crow_modules/design could not be linked' "$work/shut.txt"; then
+  echo "   NOT ended at a link it could not make:"; cat "$work/shut.txt"; status=1
+else
+  echo "   and at a link it could not make"
+fi
+chmod u+w "$work/shut/crow_modules"
+
 echo "== a new app, standing alone and hosted by Myna (new.co), each built"
 "$CROW" run -i new.co "$work/alone" --id shop --name Shop --port 3968 --host none --devices web,phone,vr --myna "$MYNA" --magpie "$MAGPIE" --kit "$KIT" > "$work/new.txt" 2>&1 || { echo "   NOT made:"; cat "$work/new.txt"; status=1; }
+# (a link left pointing nowhere, as a copy of an app may carry one, is made again)
+mkdir -p "$work/alone/web"
+ln -s ../elsewhere/css "$work/alone/web/kit-css"
 "$CROW" run -i generate.co "$work/alone/design" "$work/alone" > "$work/built.txt" 2>&1 || { echo "   NOT built:"; cat "$work/built.txt"; status=1; }
+[ -f "$work/alone/web/kit-css/kit.css" ] || { echo "   NOT linked again: web/kit-css, which pointed nowhere"; status=1; }
 if grep -q '^  type: app$' "$work/alone/design/app.yaml" && grep -q '^  devices: \[web, phone, vr\]$' "$work/alone/design/app.yaml" \
   && [ -f "$work/alone/generated/app_frame.co" ] && [ -f "$work/alone/generated/app_data.co" ] && [ ! -e "$work/alone/myna.json" ] \
   && ! grep -q 'myna' "$work/alone/main.co" && grep -q "files = 'web'" "$work/alone/main.co" \
