@@ -566,6 +566,15 @@ fn _signed_pow[v]
         return 0.0 - 10.0 ^ abs[v]
     10.0 ^ v
 
+--- the value a place on a logarithmic axis stands for, in a range that
+--- begins at `from`. Where every value is above nothing it is ten to that
+--- power: a price of 0.50 stands at -0.30, and is not the -2.00 a signed
+--- logarithm reads there (which is for a range that goes below nothing)
+fn _pow_in[from, v]
+    if from gt 0.0
+        return 10.0 ^ v
+    _signed_pow[v]
+
 --- a value's place on the pane's axis
 fn real_of[_k, p, v]
     if p.axis eq 'logarithm'
@@ -579,7 +588,7 @@ fn real_of[_k, p, v]
 
 fn _value_of_real[_k, p, rv]
     if p.axis eq 'logarithm'
-        return _signed_pow[rv]
+        return _pow_in[p.rng.from, rv]
     if p.axis eq 'percentage'
         r = p.rng
         if r.real_span eq 0.0
@@ -587,9 +596,9 @@ fn _value_of_real[_k, p, rv]
         return (rv - r.real_from) / r.real_span * r.span + r.from
     rv
 
-fn _display_of_real[p, rv]
+fn _display_of_real[r, p, rv]
     if p.axis eq 'logarithm'
-        return _signed_pow[rv]
+        return _pow_in[r.from, rv]
     rv
 
 fn _real_of_display[p, v]
@@ -641,12 +650,22 @@ fn _range_of[k, p, lo, hi]
         rt = _signed_log[hi]
         r = Range[lo, hi, hi - lo, rf, rt, rt - rf, lo, hi, hi - lo]
     if p.axis eq 'percentage' and count[k] gt 0
-        base = k.bars.c[max[0, min[count[k] - 1, k.from]]]
+        base = _percent_base[k]
         if base ne 0.0
-            rf = (lo - base) / base * 100.0
-            rt = (hi - base) / base * 100.0
+            rf = (lo - base) / abs[base] * 100.0
+            rt = (hi - base) / abs[base] * 100.0
             r = Range[lo, hi, hi - lo, rf, rt, rt - rf, rf, rt, rt - rf]
     r
+
+--- the close a percentage axis counts from: the first in view (the first
+--- after it that is not 0, of which nothing is a share). A value above one
+--- below nothing is a rise, so the share is of its size
+fn _percent_base[k]
+    i = max[0, min[count[k] - 1, k.from]]
+    stop = min[count[k], k.to]
+    while i lt stop - 1 and k.bars.c[i] eq 0.0
+        i = i + 1
+    k.bars.c[i]
 
 --- the pane's range from what it shows in view: the bars' highs and lows in the candle pane, every
 --- figure's values of its indicators, the least and most they ask for,
@@ -737,13 +756,13 @@ fn auto_range[k, p]
     real_to = real_to + span * top_rate
     from = _value_of_real_in[r, p, real_from]
     to = _value_of_real_in[r, p, real_to]
-    d_from = _display_of_real[p, real_from]
-    d_to = _display_of_real[p, real_to]
+    d_from = _display_of_real[r, p, real_from]
+    d_to = _display_of_real[r, p, real_to]
     Range[from, to, to - from, real_from, real_to, real_to - real_from, d_from, d_to, d_to - d_from]
 
 fn _value_of_real_in[r, p, rv]
     if p.axis eq 'logarithm'
-        return _signed_pow[rv]
+        return _pow_in[r.from, rv]
     if p.axis eq 'percentage'
         if r.real_span eq 0.0
             return rv
@@ -1223,7 +1242,7 @@ fn _zoom_by[k, d, x]
 fn _shifted[k, p, r, share]
     if p.axis eq 'logarithm'
         dif = r.real_span * share
-        return _range_of[k, p, _signed_pow[r.real_from + dif], _signed_pow[r.real_to + dif]]
+        return _range_of[k, p, _pow_in[r.from, r.real_from + dif], _pow_in[r.from, r.real_to + dif]]
     dif = r.span * share
     _range_of[k, p, r.from + dif, r.to + dif]
 
@@ -1232,7 +1251,7 @@ fn _shifted[k, p, r, share]
 fn _stretched[k, p, r, scale]
     if p.axis eq 'logarithm'
         dif = (r.real_span * scale - r.real_span) / 2.0
-        return _range_of[k, p, _signed_pow[r.real_from - dif], _signed_pow[r.real_to + dif]]
+        return _range_of[k, p, _pow_in[r.from, r.real_from - dif], _pow_in[r.from, r.real_to + dif]]
     dif = (r.span * scale - r.span) / 2.0
     _range_of[k, p, r.from - dif, r.to + dif]
 
@@ -1633,6 +1652,17 @@ test the_buttons_fit_the_prices_and_go_back_to_the_newest_bar[]
     not shows_newest[k]
     abs[k.right_bars - 8.0] lt 0.000001
 
+--- a chart of one bar a minute, each of one price, laid out 860 by 400
+fn _prices[cs, axis]
+    t = []
+    v = []
+    for i in range[len[cs]]
+        t = push[t, 1793975400000.0 + i * 60000.0]
+        v = push[v, 1000.0]
+    k = set_bars[new['k'], indicators.bars[t, cs, cs, cs, cs, v], false, false]
+    k.panes[0].axis = axis
+    _sized[k, 860.0, 400.0]
+
 fn _sized[k, w, h]
     k.w = w
     k.h = h
@@ -1640,6 +1670,50 @@ fn _sized[k, w, h]
     k = layout[k]
     k = adjust[k]
     ranges[k]
+
+--- a price of less than a dollar stands on a logarithmic axis where its
+--- logarithm is, the axis says prices there are, and a place on it reads
+--- back as the price
+test a_logarithmic_axis_holds_prices_under_one[]
+    for cs in [[0.2, 0.3, 0.5, 0.8], [0.5, 0.8, 1.5, 3.0], [12.0, 13.5, 15.0, 18.0]]
+        k = _prices[cs, 'logarithm']
+        p = k.panes[0]
+        p.rng.from gt 0.0
+        p.rng.from lt cs[0]
+        p.rng.to gt cs[3]
+        for v in cs
+            y = y_in_pane[k, p, v]
+            y gt 0.0
+            y lt p.h
+            abs[value_in_pane[k, p, y] / v - 1.0] lt 0.01
+        len[p.ticks] gt 2
+        for t in p.ticks
+            t.value gt 0.0
+        --- (dragged and stretched, it is still an axis of prices)
+        k = _move_y[k, 'candle_pane', 60.0]
+        k = _stretch_y[k, 'candle_pane', 60.0]
+        k.panes[0].rng.from gt 0.0
+        k.panes[0].rng.to gt k.panes[0].rng.from
+    --- (a range that goes below nothing is as it was)
+    k = _prices[[-20.0, -5.0, 5.0, 20.0], 'logarithm']
+    p = k.panes[0]
+    p.rng.from lt -20.0
+    abs[value_in_pane[k, p, y_in_pane[k, p, -5.0]] + 5.0] lt 0.1
+
+--- a percentage axis counts from the first close in view by its size, so
+--- a price above one below nothing is a rise; where that close is 0 it
+--- counts from the first that is not
+test a_percentage_axis_counts_from_a_close_there_is[]
+    k = _prices[[-10.0, -9.0, -8.0, -5.0], 'percentage']
+    p = k.panes[0]
+    p.rng.real_to gt p.rng.real_from
+    real_of[k, p, -10.0] eq 0.0
+    abs[real_of[k, p, -5.0] - 50.0] lt 0.000001
+    len[p.ticks] gt 2
+    k = _prices[[0.0, 4.0, 5.0, 6.0], 'percentage']
+    abs[real_of[k, k.panes[0], 5.0] - 25.0] lt 0.000001
+    k = _prices[[100.0, 101.0, 103.0, 102.0], 'percentage']
+    abs[real_of[k, k.panes[0], 103.0] - 3.0] lt 0.000001
 
 --- a chart hidden for a frame, or unfolded from nothing, shows the bars it
 --- showed, and goes on with the new ones
