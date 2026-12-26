@@ -56,6 +56,13 @@ button clicked), and the turn is played on its display with that cookie. A
 flow that says no reader is played signed out, as before; a flow that says
 one is not played without `--readers` (said so, not a failure). A journey's
 flows are one reader's.
+
+A step holds by what a reader sees: what is hidden, shows no words, or says
+that its question could not be asked is not shown and has not changed. What
+goes wrong in a step, whatever it is, is that step's failure, and the next
+turn is played. A flow with no steps is not played (there is nothing of it
+to do or to see: said so, not a failure). It exits 1 where a step failed,
+and where nothing at all was played.
 """
 import argparse
 import base64
@@ -154,10 +161,11 @@ HTML_PICKED = r"""((id, value) => {
 # the Nth row of a table that a press picks (a row that sends its click), scrolled to: where its first cell is
 HTML_ROW = r"""((id, place) => {
   const e = document.getElementById(id);
-  if (!e) return JSON.stringify({error: 'no element of id ' + id + ' on the page'});
+  // (`yet`: what the page is still to be told may mend it)
+  if (!e) return JSON.stringify({error: 'no element of id ' + id + ' on the page', yet: true});
   const rows = [...e.querySelectorAll('tbody tr[data-crow-click]')];
-  if (!rows.length) return JSON.stringify({error: 'the table ' + id + ' has no row that a press picks (no tr that sends a click)'});
-  if (place < 1 || place > rows.length) return JSON.stringify({error: 'the table ' + id + ' shows ' + rows.length + ' rows, and no row ' + place});
+  if (!rows.length) return JSON.stringify({error: 'the table ' + id + ' has no row that a press picks (no tr that sends a click)', yet: !e.querySelector('tbody tr')});
+  if (place < 1 || place > rows.length) return JSON.stringify({error: 'the table ' + id + ' shows ' + rows.length + ' rows, and no row ' + place, yet: place > rows.length});
   const row = rows[place - 1];
   const c = row.querySelector('td') || row;
   c.scrollIntoView({block: 'center', inline: 'center'});
@@ -203,6 +211,13 @@ HTML_EMPTIED = r"""((id) => {
   Object.getOwnPropertyDescriptor(c.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value').set.call(c, '');
   c.dispatchEvent(new Event('input', {bubbles: true}));
   return 'emptied';
+})(%s)"""
+
+# what the controls of an element hold, each its value (a tick's true or false, and of a choice the one chosen)
+HTML_HOLDS = r"""((id) => {
+  const e = document.getElementById(id), q = 'input:not([type=hidden]), select, textarea';
+  const all = e ? [...(e.matches(q) ? [e] : []), ...e.querySelectorAll(q)] : [];
+  return JSON.stringify(all.filter((c) => c.type !== 'radio' || c.checked).map((c) => c.type === 'checkbox' ? String(c.checked) : c.value));
 })(%s)"""
 
 
@@ -324,6 +339,13 @@ class Player(conform.Held):
                 words.append(' '.join(str(c) for c in row))
         return {'there': True, 'shown': True, 'words': re.sub(r'\s+', ' ', ' '.join(words)).strip(), 'keys': sorted({str(s['key']) for s in subs if s['node'] != 'text'})}
 
+    def holds(self, surface, eid, label):
+        """The values an element's controls hold (the drawn tree tells a field's, a select's and a
+        slider's, and not which choice or tick is on)."""
+        if surface not in ('vr', 'ar'):
+            return json.loads(self.js(HTML_HOLDS % json.dumps(eid)))
+        return [without_label(s.get('words'), label) for s in self.subtree(self.drawn_audit(), eid) or [] if s['node'] == 'control' and s.get('tag') in ('field', 'select', 'slider')]
+
     # ---- acting on an HTML page ----
 
     def html_point(self, x, y, mobile):
@@ -403,11 +425,19 @@ class Player(conform.Held):
 
     def html_row(self, eid, place, mobile):
         """A row of a table pressed, as a reader presses it: its Nth row (1 the first), by a click or a tap."""
-        c = json.loads(self.js(HTML_ROW % (json.dumps(eid), int(place))))
+        # (rows the step before asks for, given a few seconds to come)
+        till = time.time() + 5
+        while True:
+            c = json.loads(self.js(HTML_ROW % (json.dumps(eid), int(place))))
+            if not c.get('yet') or time.time() > till:
+                break
+            time.sleep(0.2)
         if c.get('error'):
             raise Played(c['error'])
         time.sleep(0.15)
         c = json.loads(self.js(HTML_ROW % (json.dumps(eid), int(place))))
+        if c.get('error'):
+            raise Played(c['error'])
         if not c['hit']:
             raise Played('its row %d is covered where a press would land (by %s)' % (place, c['over']))
         self.html_point(c['x'], c['y'], mobile)
@@ -442,12 +472,14 @@ class Player(conform.Held):
             o = json.loads(self.js(HTML_CHOICE % (json.dumps(eid), json.dumps(str(value)))))
             if o.get('error'):
                 raise Played(o['error'])
+            if o['checked']:
+                # (it stands on it: a reader leaves it so, and a press of it would tell the app nothing)
+                return {'how': 'its choice “%s” chosen already, left as it is' % value, 'holds': str(value), 'nothing_to_send': True}
             time.sleep(0.15)
             o = json.loads(self.js(HTML_CHOICE % (json.dumps(eid), json.dumps(str(value)))))
             if not o['hit']:
                 raise Played('its choice “%s” is covered where a press would land (by %s)' % (value, o['over']))
-            if not o['checked']:
-                self.html_point(o['x'], o['y'], mobile)
+            self.html_point(o['x'], o['y'], mobile)
             got = str(value) if json.loads(self.js(HTML_CHOICE % (json.dumps(eid), json.dumps(str(value)))))['checked'] else ''
             return {'how': 'its choice “%s” pressed by %s' % (value, 'a tap' if mobile else 'a click'), 'holds': got}
         if kind in ('date', 'time', 'datetime-local', 'month', 'week', 'color', 'range', 'select'):
@@ -456,10 +488,9 @@ class Player(conform.Held):
             how = '%s focused by %s, then set as its picker sets it (input, change)' % (kind, 'a tap' if mobile else 'a click')
         elif kind == 'checkbox':
             want = str(value).lower() in ('true', 'yes', '1', 'on')
-            got = self.js("document.getElementById(%s).querySelector('input').checked" % json.dumps(eid))
-            if bool(got) != want:
+            if (self.holds('web', eid, '')[0] == 'true') != want:
                 self.html_point(c['x'], c['y'], mobile)
-            got = str(bool(self.js("document.getElementById(%s).querySelector('input').checked" % json.dumps(eid)))).lower()
+            got = self.holds('web', eid, '')[0]
             how = 'checkbox %s' % ('ticked' if want else 'cleared')
         else:
             self.js(HTML_EMPTIED % json.dumps(eid))
@@ -632,17 +663,23 @@ class Player(conform.Held):
         """A row of a drawn table pressed where a reader would: its Nth row's first drawn cell, inside the
         table's rows (its `w` target), after the rows are brought into the panel's window; then the page's
         answer waited for until the drawn page shows the pick (`opens`: the buttons a pick of it opens)."""
-        a = self.drawn_audit()
-        subs = self.subtree(a, eid)
+        # (rows the step before asks for, given a few seconds to come)
+        till = time.time() + 5
+        while True:
+            a = self.drawn_audit()
+            subs = self.subtree(a, eid)
+            keys = {str(s['key']) for s in subs or [] if s['node'] != 'text'}
+            ws = [t for t in a['targets'] if t['id'].split(':')[0] == 'w' and len(t['id'].split(':')) >= 2 and t['id'].split(':')[1] in keys]
+            # (a table's cells as the audit gives them: its columns first, then its rows)
+            cells = next((s.get('cells') for s in subs or [] if s.get('cells')), None) or []
+            if ws and place < len(cells) or time.time() > till:
+                break
+            time.sleep(0.3)
         if subs is None:
             raise Played('the drawn page has no node of id %s' % eid)
-        keys = {str(s['key']) for s in subs if s['node'] != 'text'}
-        ws = [t for t in a['targets'] if t['id'].split(':')[0] == 'w' and len(t['id'].split(':')) >= 2 and t['id'].split(':')[1] in keys]
         if not ws:
             raise Played('its table is drawn, but none of its rows can be pressed (no w target under it)')
         tid = ws[0]['id']
-        # (a table's cells as the audit gives them: its columns first, then its rows)
-        cells = next((s.get('cells') for s in subs if s.get('cells')), None) or []
         head = [str(c).strip().lower() for c in (cells[0] if cells else []) if str(c).strip()]
         rows = cells[1:]
         if place < 1 or place > len(rows):
@@ -711,6 +748,32 @@ class Player(conform.Held):
         self.drawn_hit('Confirm')
         return {'asked': asked, 'answered': 'drawn_press Confirm'}
 
+    def drawn_sends(self, n0, fits=lambda v: True, most=3.0):
+        """The first value the drawn page sends the app after its `n0`th that `fits`; None where none
+        comes in `most` s."""
+        till = time.time() + most
+        while True:
+            for x in self.sent_since(n0):
+                if fits(x.get('value')):
+                    return x.get('value')
+            if time.time() > till:
+                return None
+            self.js('__sw.frames(3)')
+
+    def drawn_told(self, eid):
+        """The value the app gave the control of an element in the last whole tree it sent (the audit
+        does not carry a choice's), None where it gave none."""
+        return self.js(r"""((id) => {
+          const of = (n, mine) => {
+            mine = mine || (n.options && n.options.id === id) || n.id === id;
+            if (mine && n.node === 'control') return n;
+            for (const k of n.children || []) { const c = of(k, mine); if (c) return c; }
+            return null;
+          };
+          const c = window.drawn_tree_text ? of(JSON.parse(window.drawn_tree_text).tree, false) : null;
+          return c && c.value !== undefined ? String(c.value) : null;
+        })(%s)""" % json.dumps(eid))
+
     def drawn_enter(self, eid, label, value):
         # (a control laid again by the change the step before made, the page's own: found once more)
         for _ in range(4):
@@ -756,8 +819,15 @@ class Player(conform.Held):
                 return {'how': 'select opened %s, showing “%s” already and naming no choice, left as it is' % (how, value), 'nothing_to_send': True}
             raise Played('its select opened, but no choice reads “%s”, and its arrows never chose it' % value)
         if kind == 't':
+            # (the tree does not tell how it stands: one that stood as wanted already is off it now, and
+            # is pressed back, as a reader who sees it leaves it)
+            n0 = self.sent_count()
             self.drawn_hit(name)
-            return {'how': 'toggle pressed %s' % how}
+            is_now = self.drawn_sends(n0)
+            if is_now is None or sent_is(is_now, value) or said_as(is_now) not in ('true', 'false'):
+                return {'how': 'toggle pressed %s' % how}
+            self.drawn_hit(name)
+            return {'how': 'toggle pressed %s, and again: it stood so already' % how}
         if kind == 'c':
             # (radio buttons or tabs: the option of those words pressed, by its own target; the kit's
             # pagination, Lory's: its page's own control, `c:key:pN`)
@@ -767,19 +837,28 @@ class Player(conform.Held):
             one = page or [t for t in ts if t['name'] == str(value)]
             if not one:
                 raise Played('its choices (%s) have none of the words “%s”' % (', '.join(t['name'] for t in ts), value))
+            n0 = self.sent_count()
             self.drawn_hit(one[0]['id'])
+            if self.drawn_sends(n0) is None and self.drawn_told(eid) == str(value):
+                # (it stands on it: a press of the choice that is on tells the app nothing)
+                return {'how': '%s “%s” chosen already (%s)' % ('page' if page else 'choice', value, how), 'nothing_to_send': True}
             return {'how': '%s “%s” pressed, its target %s (%s)' % ('page' if page else 'choice', value, one[0]['id'], how)}
         if kind == 'r':
             # (a slider: pressed, which gives it the focus, then Home to its low end and an arrow a step
-            # up to the value, as a reader moves it by the keys)
+            # up to the value, as a reader moves it by the keys: a step is what the first arrow moves it)
             lo = 0.0
             for s in self.subtree(self.drawn_audit(), eid) or []:
                 if s['node'] == 'control' and s.get('tag') == 'slider' and s.get('lo') not in (None, ''):
                     lo = float(s['lo'])
             self.drawn_hit(name)
             self.drawn_key('Home')
-            steps = int(round(float(value) - lo))
-            for _ in range(max(0, steps)):
+            steps, up = 0, float(value) - lo
+            if up > 0:
+                n0 = self.sent_count()
+                self.drawn_key('ArrowRight')
+                at = self.drawn_sends(n0, lambda v: number_of(v) is not None and number_of(v) > lo)
+                steps = max(1, int(round(up / (number_of(at) - lo if at is not None else 1.0))))
+            for _ in range(steps - 1):
                 self.drawn_key('ArrowRight')
             return {'how': 'slider pressed %s, Home, then %d step%s up' % (how, steps, '' if steps == 1 else 's')}
         # (a field: pressed, the drawn keyboard raised; what it held taken out by the keyboard's own ⌫, as
@@ -893,6 +972,31 @@ class Player(conform.Held):
         got = self.tab.ask('Page.captureScreenshot', {'format': 'png', 'captureBeyondViewport': True})
         with open(path, 'wb') as f:
             f.write(base64.b64decode(got['data']))
+
+
+def seen(r):
+    """An element's words as a reader sees them: none where it is not there, or takes no room."""
+    return (r.get('words') or '') if r.get('there') and r.get('shown') else ''
+
+
+def unseen(eid, r):
+    """Why nothing is seen of an element, in words; '' where its words are, and are no failed question."""
+    if not r.get('there'):
+        return 'no element of id %s is on the display' % eid
+    if not r.get('shown'):
+        return '%s is on the page but takes no room (hidden)' % eid
+    if not r.get('words'):
+        return '%s is there and shows no words' % eid
+    failed = conform.asked_in_vain(r['words'])
+    return 'its question failed: “%s”' % failed if failed else ''
+
+
+def number_of(v):
+    """A value as a number, None where it is none."""
+    try:
+        return float(said_as(v))
+    except ValueError:
+        return None
 
 
 def said_as(v):
@@ -1093,6 +1197,7 @@ def play(pl, model, turn, surface, base, args, who=None):
                 for d in f.get('does') or []:
                     acts.setdefault(d.get('press'), d)
         entered = entered_by(flow)
+        began = {}  # (what an input held before the flow put its value in, of those an action empties)
         ids = watched(flow)
         if ids:
             settled(pl, surface, ids)
@@ -1125,6 +1230,8 @@ def play(pl, model, turn, surface, base, args, who=None):
                         # (a row pressed: its place in the list, from the samples)
                         if eid not in model['inputs']:
                             raise Played('has no sample place: samples/inputs.yaml names no `%s` (1 the first row)' % eid)
+                        if not re.fullmatch(r'\d+', str(model['inputs'][eid]).strip()):
+                            raise Played('has a sample place that is no number: samples/inputs.yaml says “%s” for `%s` (1 the first row)' % (model['inputs'][eid], eid))
                         place = int(model['inputs'][eid])
                         rec['place'] = place
                         opens = [p for p, d in acts.items() if p and d.get('row') == eid]
@@ -1134,6 +1241,8 @@ def play(pl, model, turn, surface, base, args, who=None):
                             raise Played('has no sample value: samples/inputs.yaml names no `%s`' % eid)
                         value = model['inputs'][eid]
                         rec['value'] = value
+                        if any(eid in (d.get('clears') or []) for d in acts.values()):
+                            began.setdefault(eid, pl.holds(surface, eid, labels.get(eid, '')))
                         rec.update(pl.drawn_enter(eid, labels.get(eid, ''), value) if drawn else pl.html_enter(eid, value, surface == 'mobile'))
                     # (what the page sent the app for it: a binding that heard it sends)
                     pl.js('__sw && __sw.frames ? __sw.frames(10) : 1') if drawn else time.sleep(0.3)
@@ -1149,19 +1258,26 @@ def play(pl, model, turn, surface, base, args, who=None):
                         rec['sent'] = rec['sent'] + yes
                         if not any(x.get('event') == '__confirm' for x in yes):
                             raise Played('asked “%s”, and its Confirm was pressed (%s), but the page did not send the yes (__confirm): %s' % (rec.get('asked', ''), rec.get('answered', ''), json.dumps(yes)[:200]))
-                    if 'place' not in rec and step['verb'] != 'press' and not rec.get('nothing_to_send') and not any(sent_is(x.get('value'), rec['value']) for x in rec['sent']):
-                        raise Played('was done (%s), but what the page sent the app is not “%s”: %s' % (rec.get('how', ''), rec['value'], json.dumps(rec['sent'])[:200]))
-                    cleared = [c for c in ((acts.get(eid) or {}).get('clears') or []) if c in entered] if step['verb'] == 'press' else []
+                    if 'place' not in rec and step['verb'] != 'press' and not rec.get('nothing_to_send'):
+                        # (a slider sends what it passes on its way, and the last a moment after)
+                        till = time.time() + 3
+                        while not left_at(rec['sent'], rec['value']) and time.time() < till:
+                            pl.js('__sw && __sw.frames ? __sw.frames(10) : 1') if drawn else time.sleep(0.2)
+                            rec['sent'] = pl.sent_since(n0)
+                        if not left_at(rec['sent'], rec['value']):
+                            raise Played('was done (%s), but what the page sent the app is not “%s”: %s' % (rec.get('how', ''), rec['value'], json.dumps(rec['sent'][-4:])[:200]))
+                    # (its action empties inputs once done, each back to what it starts as: what the flow put
+                    # in is no longer held, but where it is what stood there before)
+                    cleared = [c for c in ((acts.get(eid) or {}).get('clears') or []) if c in began and not any(sent_is(h, model['inputs'][c]) for h in began[c])] if step['verb'] == 'press' else []
                     if cleared:
-                        # (its action empties inputs once done: each the flow put a value in no longer holds it)
                         till = time.time() + args.wait
                         while True:
-                            got = pl.read_all(surface, cleared)
-                            still = [c for c in cleared if str(model['inputs'][c]).lower() in tokens(without_label(got[c].get('words'), labels.get(c, '')))]
+                            got = {c: pl.holds(surface, c, labels.get(c, '')) for c in cleared}
+                            still = [c for c in cleared if any(sent_is(h, model['inputs'][c]) for h in got[c])]
                             if not still or time.time() > till:
                                 break
                             time.sleep(0.3)
-                        rec['emptied'] = {c: got[c].get('words') for c in cleared}
+                        rec['emptied'] = {c: ', '.join(got[c]) for c in cleared}
                         if still:
                             raise Played('was done, and its action empties %s (clears), yet %s' % (', '.join(labels.get(c, c) for c in cleared),
                                          '; '.join('%s still holds “%s” after %g s' % (labels.get(c, c), model['inputs'][c], args.wait) for c in still)))
@@ -1187,58 +1303,55 @@ def play(pl, model, turn, surface, base, args, who=None):
                     if drawn:
                         pl.js('__sw && __sw.frames ? __sw.frames(5) : 1')
                     r = pl.read(surface, eid)
-                    rec['before'] = was.get('words')
-                    rec['after'] = r.get('words')
+                    rec['before'] = seen(was)
+                    rec['after'] = seen(r)
                     rec['against'] = an
-                    if not r.get('there'):
-                        raise Played('did not hold: no element of id %s is on the display after step %d (%s)' % (eid, an, step_name(astep, labels)))
-                    if r.get('words') != was.get('words'):
+                    if seen(r) != seen(was):
                         lab = labels.get(eid, '') if types.get(eid) in ('stat',) else ''
                         raise Played('did not hold: it showed “%s” before step %d (%s) and “%s” after it' % (
-                            short(without_label(was.get('words'), lab)), an, step_name(astep, labels), short(without_label(r.get('words'), lab))))
+                            short(without_label(seen(was), lab)), an, step_name(astep, labels), short(without_label(seen(r), lab))))
+                    if unseen(eid, r):
+                        raise Played('did not hold: %s before and after step %d (%s)' % (unseen(eid, r), an, step_name(astep, labels)))
                 elif step['verb'] == 'shows':
                     till = time.time() + args.wait
                     while True:
                         r = pl.read(surface, eid)
-                        if r.get('there') and r.get('shown') and r.get('words'):
-                            break
-                        if time.time() > till:
+                        if not unseen(eid, r) or time.time() > till:
                             break
                         time.sleep(0.3)
                     rec['words'] = r.get('words')
-                    if not r.get('there'):
-                        raise Played('did not hold: no element of id %s is on the display' % eid)
-                    if not r.get('shown'):
-                        raise Played('did not hold: %s is on the page but takes no room (hidden)' % eid)
-                    if not r.get('words'):
-                        raise Played('did not hold: %s is there and shows no words' % eid)
+                    if unseen(eid, r):
+                        raise Played('did not hold: %s' % unseen(eid, r))
                 elif step['verb'] == 'changes':
                     if not last_act:
                         raise Played('cannot be judged: no enter, pick or press of its flow comes before it')
                     an, astep, snap = last_act
                     was = snap.get(eid, {})
                     till = time.time() + args.wait
+                    # (its words may change to none, a note taken away; an element gone or hidden is not seen to change)
                     while True:
                         r = pl.read(surface, eid)
-                        if r.get('there') and r.get('words') != was.get('words'):
-                            break
-                        if time.time() > till:
+                        why = unseen(eid, r)
+                        if why and r.get('there') and r.get('shown') and not r.get('words') and seen(was):
+                            why = ''
+                        if not why and seen(r) != seen(was) or time.time() > till:
                             break
                         time.sleep(0.3)
-                    rec['before'] = was.get('words')
-                    rec['after'] = r.get('words')
+                    rec['before'] = seen(was)
+                    rec['after'] = seen(r)
                     rec['against'] = an
-                    if not r.get('there'):
-                        raise Played('did not hold: no element of id %s is on the display after step %d (%s)' % (eid, an, step_name(astep, labels)))
-                    if r.get('words') == was.get('words'):
+                    if why:
+                        raise Played('did not hold: %s after step %d (%s), %g s waited' % (why, an, step_name(astep, labels), args.wait))
+                    if seen(r) == seen(was):
                         lab = labels.get(eid, '') if types.get(eid) in ('stat',) else ''
                         raise Played('did not hold: it showed “%s” before and after step %d (%s), %g s waited' % (
-                            short(without_label(r.get('words'), lab)), an, step_name(astep, labels), args.wait))
+                            short(without_label(seen(r), lab)), an, step_name(astep, labels), args.wait))
                 else:
                     raise Played('has a verb the player does not know: %s' % step['verb'])
                 rec['ok'] = True
-            except (Played, studio.Refused) as e:
-                says = str(e) if isinstance(e, Played) else 'could not be done: the browser refused: %s' % e
+            except Exception as e:
+                # (whatever it was, it is this step's failure: the other flows are played, and the rows put back)
+                says = str(e) if isinstance(e, Played) else 'could not be done: %s: %s' % ('the browser refused' if isinstance(e, studio.Refused) else type(e).__name__, e)
                 rec['ok'] = False
                 rec['says'] = says
                 rec['s'] = round(time.time() - s0, 2)
@@ -1259,6 +1372,12 @@ def play(pl, model, turn, surface, base, args, who=None):
     return out
 
 
+def left_at(sent, value):
+    """Whether the value put in is where what the page sent leaves it: the last sent of its event."""
+    hits = [x for x in sent if sent_is(x.get('value'), value)]
+    return bool(hits) and [x for x in sent if x.get('event') == hits[-1].get('event')][-1] is hits[-1]
+
+
 def sent_is(sent, value):
     """Whether what the page sent is the value put in (a tick sent as true or false, a time as HH:MM or HH:MM:SS)."""
     a, b = said_as(sent), said_as(value)
@@ -1266,10 +1385,7 @@ def sent_is(sent, value):
         return True
     if re.match(r'^\d\d:\d\d$', b) and a.startswith(b + ':'):
         return True
-    try:
-        return float(a) == float(b)
-    except ValueError:
-        return False
+    return number_of(a) is not None and number_of(a) == number_of(b)
 
 
 def describe(args):
@@ -1306,7 +1422,7 @@ def main():
     readers = conform.readers_of(args.readers) if args.readers else {}
     args.theme = 'vr'
     args.app = args.app or os.path.dirname(os.path.abspath(args.design))
-    surfaces = [s for s in args.surface.split(',') if s in SURFACES]
+    surfaces = conform.surfaces_of(args.surface)
     base = args.at.rstrip('/')
     t0 = time.time()
     model = describe(args)
@@ -1351,6 +1467,8 @@ def main():
                                 'failure': '%s is not on %s (on: %s)' % (what, NAMES[s], ', '.join(on) or 'none')})
                 print('OFF   %s on %s: not on this display (on: %s)' % (what, NAMES[s], ', '.join(on) or 'none'), flush=True)
                 continue
+            if not any(f['steps'] for f in (turn['flows'] if turn['kind'] == 'journey' else turn['flows'][-1:])):
+                own[tid] = 'it has no steps, so there is nothing of it to do or to see'
             if tid in own:
                 results.append({'flow': tid, 'kind': turn['kind'], 'surface': s, 'steps': [], 'ok': False, 'not_played': True, 'failure': own[tid]})
                 print('NOT   %s on %s, not played: %s' % (what, NAMES[s], own[tid]), flush=True)
@@ -1397,7 +1515,10 @@ def main():
             if kept:
                 # (every turn of a flow that runs a notebook begins with no answer kept yet)
                 emptied(args, kept)
-            r = play(pl, model, turn, s, base, args, readers.get(role) if role else None)
+            try:
+                r = play(pl, model, turn, s, base, args, readers.get(role) if role else None)
+            except Exception as e:
+                r = {'flow': tid, 'kind': turn['kind'], 'surface': s, 'steps': [], 'ok': False, 'failure': '%s on %s: could not be played: %s: %s' % (tid, NAMES[s], type(e).__name__, e)}
             if role:
                 r['reader'] = role
             if tables:
@@ -1429,16 +1550,22 @@ def main():
     if 'vr' in surfaces and 'ar' in surfaces:
         def got(t, s):
             return next(x for x in results if x['flow'] == t['id'] and x['kind'] == t['kind'] and x['surface'] == s)
-        differ = [t['id'] for t in played if t['id'] not in own and not got(t, 'vr').get('off') and got(t, 'vr')['ok'] != got(t, 'ar')['ok']]
+        differ = [t['id'] for t in played if t['id'] not in own and not got(t, 'vr').get('off') and not got(t, 'ar').get('off') and got(t, 'vr')['ok'] != got(t, 'ar')['ok']]
         if differ:
             print('VR and AR differ on: %s (they are played the same way)' % ', '.join(differ))
             bad += 1
     total = time.time() - t0
-    nf = len([t for t in played if t['kind'] == 'flow' and t['id'] not in own])
-    nj = len([t for t in played if t['kind'] == 'journey' and t['id'] not in own])
-    print('-- played %d flow%s and %d journey%s on %s in %.0f s: %s%s' % (nf, '' if nf == 1 else 's', nj, '' if nj == 1 else 's', ', '.join(NAMES[s] for s in surfaces), total,
-                                                                       'every step held' if not bad else '%d failure%s' % (bad, '' if bad == 1 else 's'),
-                                                                       '; not played (the app\'s own rows, or a reader to sign in as): %s' % ', '.join(own) if own else ''))
+    done = {(r['kind'], r['flow']) for r in results if not r.get('off') and not r.get('not_played')}
+    nf = len([k for k, _ in done if k == 'flow'])
+    nj = len([k for k, _ in done if k == 'journey'])
+    left = '; not played (the app\'s own rows, a reader to sign in as, or no steps): %s' % ', '.join(own) if own else ''
+    if done:
+        print('-- played %d flow%s and %d journey%s on %s in %.0f s: %s%s' % (nf, '' if nf == 1 else 's', nj, '' if nj == 1 else 's', ', '.join(NAMES[s] for s in surfaces), total,
+                                                                           'every step held' if not bad else '%d failure%s' % (bad, '' if bad == 1 else 's'), left))
+    else:
+        # (which says nothing of the app: no run to take for one whose steps held)
+        bad += 1
+        print('-- played nothing: no flow or journey asked for was played on %s%s' % (', '.join(NAMES[s] for s in surfaces) or 'a display the app is made for', left))
     if args.json:
         with open(args.json, 'w', encoding='utf-8') as f:
             json.dump({'at': base, 'design': os.path.abspath(args.design), 'seconds': round(total, 1), 'results': results}, f, indent=1)
