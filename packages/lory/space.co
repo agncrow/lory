@@ -1856,36 +1856,48 @@ fn _numbers3[xs]
     [0.0 + xs[0], 0.0 + xs[1], 0.0 + xs[2]]
 
 --- a camera orbiting `target` from `distance` away, turned by a drag,
---- brought nearer or farther by the wheel; it keeps its place between
---- frames under `id`
+--- brought nearer or farther by the wheel; it keeps its turn and its
+--- distance between frames under `id`, about the target it is given now
 fn orbit[c, id, target, distance]
     _orbiting[c, id, Orbit[0.6, 0.35, distance, target, false, 0.0, 0.0, 0.0, 0.0]]
+
+--- the pointer that turns an orbit: the last pressed on its scene
+struct _Turner [by]
 
 fn _orbiting[c, id, first]
     key = 'lory.space.orbit.`id`'
     o = recall[key, first]
+    o.target = first.target
+    --- (another finger's moves and release are not the turner's)
+    turner = recall['lory.space.turner.`id`', _Turner['']]
     for ev in lory.events[c]
         if ev.on eq 'down' and ev.device ne 'ray' and _in_box[c, ev.x, ev.y]
+            turner.by = ev.id
             o.dragging = true
             o.from_x = ev.x
             o.from_y = ev.y
             o.from_yaw = o.yaw
             o.from_pitch = o.pitch
-        if ev.on eq 'move' and o.dragging
+        if ev.on eq 'move' and o.dragging and ev.id eq turner.by
             o.yaw = o.from_yaw - (ev.x - o.from_x) * 0.008 / lory.px[c]
             o.pitch = max[-1.5, min[1.5, o.from_pitch + (ev.y - o.from_y) * 0.008 / lory.px[c]]]
-        if ev.on eq 'up' or ev.on eq 'leave'
+        if (ev.on eq 'up' or ev.on eq 'leave') and ev.id eq turner.by
             o.dragging = false
         if ev.on eq 'wheel' and _in_box[c, ev.x, ev.y]
             o.distance = max[0.05, min[10000.0, o.distance * exp[ev.dy / 600.0]]]
+    remember['lory.space.turner.`id`', turner]
     remember[key, o]
     o
 
---- an orbit that begins with its eye at `from`
+--- an orbit that begins with its eye at `from` (level, where that is the
+--- target itself)
 fn orbit_from[c, id, target, from]
     d = _sub[from, target]
     far = sqrt[_dot[d, d]]
-    _orbiting[c, id, Orbit[atan2[d[0], d[2]], asin[d[1] / far], far, target, false, 0.0, 0.0, 0.0, 0.0]]
+    pitch = 0.0
+    if far gt 0.0
+        pitch = asin[d[1] / far]
+    _orbiting[c, id, Orbit[atan2[d[0], d[2]], pitch, far, target, false, 0.0, 0.0, 0.0, 0.0]]
 
 --- where an orbit's eye is
 fn eye_of[o]
@@ -4043,6 +4055,45 @@ fn hit[r, name, matrix]
 --- a frame in which the page says these things (JSON, parted by commas)
 fn _frame_saying[said]
     json['{"t": 0, "width": 800, "height": 600, "ratio": 1, "xr": false, "views": [], "input": [], "pointers": [], "controllers": [], "said": [`said`]}']
+
+--- a frame in which one pointer does this at a place
+fn _frame_with[type_of, id, x, y]
+    json['{"t": 0, "width": 800, "height": 600, "ratio": 1, "xr": false, "views": [], "input": [{"type": "`type_of`", "device": "touch", "id": "`id`", "x": `x`, "y": `y`, "button": 0}], "pointers": [], "controllers": [], "said": []}']
+
+fn _orbit_after[type_of, id, x]
+    orbit[lory.begin[_frame_with[type_of, id, x, 300]], 'fingers', [0.0, 0.0, 0.0], 5.0].yaw
+
+test one_finger_turns_an_orbit_and_another_does_not_make_it_leap[]
+    before = _orbit_after['down', 1, 100]
+    turned = _orbit_after['move', 1, 150]
+    abs[before - turned - 0.4] lt 0.000000001
+    --- (a second finger pressed far from it: the scene stays, and turns on
+    --- from where it is by the second's moves alone)
+    _orbit_after['down', 2, 700] eq turned
+    _orbit_after['move', 1, 151] eq turned
+    abs[turned - _orbit_after['move', 2, 725] - 0.2] lt 0.000000001
+    --- (the first lifted ends nothing)
+    lifted = _orbit_after['up', 1, 151]
+    abs[lifted - _orbit_after['move', 2, 750] - 0.2] lt 0.000000001
+    left = _orbit_after['up', 2, 750]
+    _orbit_after['move', 2, 800] eq left
+
+test an_orbit_keeps_its_turn_about_the_target_it_is_given_now[]
+    c = lory.begin[_frame_saying['']]
+    o = orbit[c, 'follows', [1.0, 2.0, 3.0], 5.0]
+    o.target eq [1.0, 2.0, 3.0]
+    after = orbit[c, 'follows', [4.0, 2.0, 3.0], 9.0]
+    after.target eq [4.0, 2.0, 3.0]
+    after.distance eq 5.0
+    abs[eye_of[after][0] - eye_of[o][0] - 3.0] lt 0.000000001
+
+test an_orbit_from_its_target_itself_is_level_and_can_be_drawn_back[]
+    c = lory.begin[_frame_saying['']]
+    o = orbit_from[c, 'within', [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]
+    o.pitch eq 0.0
+    eye_of[o] eq [1.0, 2.0, 3.0]
+    above = orbit_from[c, 'above', [1.0, 2.0, 3.0], [1.0, 7.0, 3.0]]
+    abs[above.pitch - pi / 2.0] lt 0.000000001
 
 --- a glTF file's words with one triangle for its mesh 0 and these fields
 --- beside
