@@ -17,8 +17,14 @@
 // beside it; its flows in the flow view (flow.js).
 
 const query = new URLSearchParams(location.search);
+// (`?helper=` names a helper of this machine, and no other: what the helper answers is shown and
+// framed here, so a link that named somebody's server would let it run a script in this page)
+function of_this_machine(address) {
+  try { const u = new URL(address); return /^https?:$/.test(u.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname); } catch (e) { return false; }
+}
+const NAMED = of_this_machine(query.get('helper')) ? query.get('helper') : '';
 // (a page served by a helper itself (on any port) speaks to that helper; one a site serves, to 3990's)
-let HELPER = (query.get('helper') || (location.port === '3990' ? '' : 'http://127.0.0.1:3990')).replace(/\/$/, '');
+let HELPER = (NAMED || (location.port === '3990' ? '' : 'http://127.0.0.1:3990')).replace(/\/$/, '');
 const S = window.LorySpec;
 const $ = (id) => document.getElementById(id);
 const NAMES = { web: 'Web', mobile: 'Phone', vr: 'VR', ar: 'AR' };
@@ -51,7 +57,7 @@ async function helper(path, body) {
 async function load(want) {
   let listed;
   // (the helper that served this page answers here when it is one)
-  if (HELPER && !query.get('helper')) { try { const r = await fetch('/spec/list', { headers: { 'X-Lory-Studio': '1' } }); if (r.ok && /json/.test(r.headers.get('content-type') || '')) HELPER = ''; } catch (e) { /* a site's own /studio/: the helper is 3990's */ } }
+  if (HELPER && !NAMED) { try { const r = await fetch('/spec/list', { headers: { 'X-Lory-Studio': '1' } }); if (r.ok && /json/.test(r.headers.get('content-type') || '')) HELPER = ''; } catch (e) { /* a site's own /studio/: the helper is 3990's */ } }
   try {
     listed = await (await helper('/spec/list')).json();
   } catch (e) {

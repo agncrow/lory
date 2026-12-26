@@ -27,16 +27,21 @@ nothing on disk that the page has not read is written over unseen.
 7. The page opened again on a data.yaml that a hand broke: a table is added
    and saved twice, and the broken file stands as it was. A design with a
    file that is no text: the status says it is not read.
-8. The helper and Chrome are stopped; the copy is kept, and its place said.
+8. The page opened with `?helper=` asks the helper it names where that is
+   one of this machine, and never another's, whose answers it would show and
+   frame as its own helper's.
+9. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
 import argparse
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +49,7 @@ STUDIO = os.path.dirname(HERE)
 sys.path.insert(0, STUDIO)
 sys.path.insert(0, HERE)
 import studio  # noqa: E402
+import designer_walk  # noqa: E402
 from designer_walk import Failed, start_helper, stop_helper  # noqa: E402
 from designer_acts_walk import Walker  # noqa: E402
 from designer_project_walk import Checks  # noqa: E402
@@ -327,6 +333,40 @@ def cannot_be_read(me, ck, go):
     ck.that('not read' in me.status(), 'a file that is no text: the status says the design is not read (%s)' % me.status()[:90])
 
 
+def helper_named(me, ck, go):
+    """The page opened with ?helper= of another machine's name, and of this one's: who is asked."""
+    asked = []
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.headers.get('Host', '').split(':')[0])
+            self.send_error(404)
+
+        do_POST = do_OPTIONS = do_GET
+
+        def log_message(self, *said):
+            pass
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', designer_walk.free_port()), Other)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        # (a browser finds every name under .localhost on this machine, so no other is asked)
+        go(False, '?helper=http://not-this-machine.localhost:%d' % server.server_port)
+        try:
+            me.wait(OPENED, 20, 'the design')
+        except Failed:
+            pass
+        ck.that(not asked and me.js(OPENED), 'a helper of another machine\'s name is not asked: the page speaks to the one that serves it (%d asks)' % len(asked))
+        go(False, '?helper=http://localhost:%d' % server.server_port)
+        till = time.time() + 20
+        while not asked and time.time() < till:
+            time.sleep(0.2)
+        ck.that(asked[:1] == ['localhost'], 'one of this machine is (%s)' % ', '.join(sorted(set(asked))))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scratch', required=True, help='the folder the working copy is made in (a new folder in it)')
@@ -354,11 +394,11 @@ def main():
             os.makedirs(a.shots, exist_ok=True)
         me = Saver(tab, a.shots)
 
-        def go(ready=True):
+        def go(ready=True, query=''):
             # (what is not saved is let go of: the page asks before it is left with some)
             if me.js('!!window.design'):
                 me.js('design.dirty.clear()')
-            tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/studio/design.html' % port})
+            tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/studio/design.html%s' % (port, query)})
             me.wait('document.readyState === "complete" && !!(window.design && document.getElementById("status"))', 60, 'the Design page')
             if ready:
                 me.wait('!!(window.design.model && window.LoryFlow && Object.values(LoryFlow.state.apps).some((x) => x.desc))', 90, 'the design')
@@ -367,7 +407,8 @@ def main():
         go()
         me.wait(OPENED, 60, 'the flows')
         for name, part in [('changed while it is written', lambda: changed_while_written(me, ck)), ('made again', lambda: made_again(me, ck)), ('another hand', lambda: another_hand(me, ck)),
-                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('cannot be read', lambda: cannot_be_read(me, ck, go))]:
+                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('a helper named', lambda: helper_named(me, ck, go)),
+                           ('cannot be read', lambda: cannot_be_read(me, ck, go))]:
             try:
                 part()
             except Failed as e:
