@@ -23,7 +23,8 @@ use math
 --- what Lory keeps between frames: whether the GL objects are made, the
 --- font atlas once the page has made it (each glyph's cell and advance),
 --- and the characters asked of it
---- (and for a game: the last frame's time, and the keys held down)
+--- (and for a game: the last frame's time, and the keys held down, a
+--- headset's triggers with them)
 --- (`audit`: while it is set, each text and box drawn is written down in
 --- `audits`, where it stands and what it is clipped to — what a sweep of a
 --- page checks its layout by: `audited`)
@@ -32,18 +33,20 @@ use math
 --- `masked`, `mglyphs`, `msize` …)
 struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits, mono, masked, mglyphs, msize, mascent, mdescent, mpad, mspread, maw, mah]
 
---- one frame being drawn: its size and views, its input, the vertices so
---- far (FLOATS numbers each), the colour it clears to, the texts it drew
---- whose characters the atlas lacks, and what is held
 --- what happened since the last frame, one event: `on` says what
 --- (`down`, `move`, `up`, `leave`, `wheel`, `key`, `keyup`, `text`,
 --- `blur`), where (x, y, the drawing's pixels from its top left), which
 --- `button`, the wheel's `dx` and `dy`, the `key` and its `code`, the
 --- `words` typed, the modifiers, and which pointer (`device`: mouse,
 --- touch, pen, ray; `id`) — of a wheel, whether it is a trackpad's swipe
---- (`trackpad`) or a wheel's notch (`mouse`); a pinch is a wheel with Ctrl
+--- (`trackpad`) or a wheel's notch (`mouse`); a pinch is a wheel with Ctrl.
+--- A headset's ray is where the hand that pressed its trigger points, its
+--- `id` the hand (`left`, `right`), and moves in each frame it is held
 struct Ev [on, x, y, button, dx, dy, key, code, words, shift, ctrl, alt, meta, device, id]
 
+--- one frame being drawn: its size and views, its input, the vertices so
+--- far (FLOATS numbers each), the colour it clears to, the texts it drew
+--- whose characters the atlas lacks, and what is held
 --- (`deep`: the calls of a scene in three dimensions, drawn in each view
 --- before the flat drawing — on a screen inside `box` where one is set,
 --- its left, top, width and height in pixels — `@eye` in them the view's
@@ -334,47 +337,87 @@ fn _begun[frame, r]
         c.py = 0.0 + p.y
         c.down = p.down eq true
         c.there = true
-    --- (a headset's ray is a pointer on the panel: the right hand's, or
-    --- the first that meets it)
+    --- (the keys held down, and with them the triggers: a key's press adds
+    --- its code and a trigger's its hand (`ray:right`; `ray:right:off` where
+    --- its ray met no panel), its release takes it away, and the page's
+    --- losing the keyboard, or its headset, lets every one go)
+    down_now = held.pressing
+    if not c.xr
+        down_now = _triggers_of[down_now, false]
+    evs = slice[[_no_event[]], 0, 0]
+    --- (a headset's ray is a pointer on the panel: that of the hand whose
+    --- trigger is held on it, or else the right hand's, or the first that
+    --- meets it. A mouse left over the page is no pointer beside a ray)
+    hits = map['' = [-1.0, -1.0]]
     if c.xr
+        best = 0
         for ctl in frame.controllers
+            hand = '`ctl.hand`'
             hit = _ray_hit[c, ctl]
-            if hit[0] gte 0.0
-                if not c.there or '`ctl.hand`' eq 'right'
-                    c.px = hit[0]
-                    c.py = hit[1]
-                    c.there = true
-    evs = []
+            hits[hand] = hit
+            claim = 1
+            if hand eq 'right'
+                claim = 2
+            if 'ray:`hand`' in down_now
+                claim = 3
+            if (hit[0] gte 0.0 or claim eq 3) and claim gt best
+                best = claim
+                c.px = hit[0]
+                c.py = hit[1]
+                c.there = hit[0] gte 0.0
+            --- (the page tells a ray's press and its release and nothing of
+            --- the way between: where it points while it is held is its
+            --- move, as a mouse's or a finger's is, so what is dragged by
+            --- them is dragged by a ray)
+            if claim eq 3 and hit[0] gte 0.0
+                ev = _no_event[]
+                ev.on = 'move'
+                ev.device = 'ray'
+                ev.id = hand
+                ev.x = hit[0]
+                ev.y = hit[1]
+                evs = push[evs, ev]
     for j in frame.input
         ev = _event[j]
         if ev.device eq 'ray'
+            --- (it is made where the hand that made it points)
             ev.x = c.px
             ev.y = c.py
+            if ev.id in hits
+                ev.x = hits[ev.id][0]
+                ev.y = hits[ev.id][1]
+            code = 'ray:`ev.id`'
             if ev.on eq 'down'
-                c.down = true
+                if ev.x gte 0.0
+                    c.px = ev.x
+                    c.py = ev.y
+                    c.there = true
+                else
+                    code = '`code`:off'
+                down_now = push[down_now, code]
             if ev.on eq 'up'
-                c.down = false
+                down_now = _without[_without[down_now, code], '`code`:off']
         --- (a wheel turned over a room is turned where the ray points)
         if ev.on eq 'wheel' and r.cols gt 0
             ev.x = c.px
             ev.y = c.py
-        evs = push[evs, ev]
-    c.events = evs
-    --- (the keys held down: a key's press adds its code, its release or
-    --- the page's losing the keyboard lets every one go)
-    down_now = held.pressing
-    for ev in evs
         if ev.on eq 'key' and not (ev.code in down_now)
             down_now = push[down_now, ev.code]
         if ev.on eq 'keyup'
-            kept = []
-            for k in down_now
-                if k ne ev.code
-                    kept = push[kept, k]
-            down_now = kept
+            down_now = _without[down_now, ev.code]
+            --- (a Mac tells nothing of a key let go while Cmd is held, so
+            --- Cmd's own release lets every key go: after Cmd+S the S had
+            --- stayed held for good)
+            if ev.key eq 'Meta'
+                down_now = _triggers_of[down_now, true]
         if ev.on eq 'blur'
             down_now = []
+        evs = push[evs, ev]
+    c.events = evs
     held.pressing = down_now
+    for k in down_now
+        if starts[k, 'ray:']
+            c.down = true
     --- (the time since the last frame, in seconds: none on the first, and
     --- never more than a tenth, so a frame after a pause steps no further)
     if held.last gte 0.0
@@ -397,6 +440,22 @@ fn _begun[frame, r]
                 ev.dy = push_by[1] * _stick_speed[] * c.dt
                 c.events = push[c.events, ev]
     c
+
+--- the codes held but that one
+fn _without[codes, code]
+    kept = slice[[''], 0, 0]
+    for k in codes
+        if k ne code
+            kept = push[kept, k]
+    kept
+
+--- of the codes held, the triggers', or the others
+fn _triggers_of[codes, triggers]
+    kept = slice[[''], 0, 0]
+    for k in codes
+        if starts[k, 'ray:'] eq triggers
+            kept = push[kept, k]
+    kept
 
 --- how far a thumbstick turns what it scrolls at its fullest push: page
 --- pixels a second (a 1000-pixel panel's height in about half a second)
@@ -531,8 +590,8 @@ fn _room_hit[r, o, d]
 fn events[c]
     c.events
 
---- where the pointer is, whether it is pressed, and whether there is one
---- over the drawing at all
+--- where the pointer is, whether it is pressed (a headset's trigger held
+--- among it), and whether there is one over the drawing at all
 fn pointer_x[c]
     c.px
 
@@ -1728,3 +1787,83 @@ test words_in_the_monospace_face_are_the_fonts_until_its_atlas_comes[]
     asked[2] eq '=`_mono_font[]`'
     asked[3] eq '=`laid.held.chars`'
     _calls_of[batch[text[c, 0.0, 0.0, 'i', 48.0, white[]]], '#90', '@atlas'] eq 0
+
+--- a headset's frame 1000 by 560 with its input, the page's own pointers
+--- and its controllers (JSON lists), and a controller of a hand whose ray
+--- goes straight ahead to a place of the panel (2 m wide, its top 1.8 m up)
+fn _a_ray_frame[given, pointers, controllers]
+    unit = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]'
+    begin[json['{"t": 0, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": `pointers`, "controllers": `controllers`, "said": []}']]
+
+fn _a_hand_at[hand, x, y]
+    '{"hand": "`hand`", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}'
+
+fn _a_trigger[on, hand]
+    '{"type": "`on`", "device": "ray", "id": "`hand`", "hand": "`hand`"}'
+
+--- a trigger pressed is a press where the hand that pressed it points,
+--- not where the other hand's ray is; that hand's ray is the pointer while
+--- it is held, held pressed until it is let go, and where it points each
+--- frame between is told as its move
+test a_ray_is_held_where_its_own_hand_points_until_it_is_let_go[]
+    right = _a_hand_at['right', 700.0, 300.0]
+    left = _a_hand_at['left', 100.0, 200.0]
+    down = _a_trigger['down', 'left']
+    c = _a_ray_frame['[`down`]', '[]', '[`left`, `right`]']
+    len[events[c]] eq 1
+    abs[events[c][0].x - 100.0] lt 0.001
+    abs[events[c][0].y - 200.0] lt 0.001
+    abs[pointer_x[c] - 100.0] lt 0.001
+    pressed[c]
+    end[c]
+    moved_to = _a_hand_at['left', 160.0, 220.0]
+    c = _a_ray_frame['[]', '[]', '[`moved_to`, `right`]']
+    pressed[c]
+    abs[pointer_x[c] - 160.0] lt 0.001
+    len[events[c]] eq 1
+    events[c][0].on eq 'move'
+    events[c][0].device eq 'ray'
+    events[c][0].id eq 'left'
+    abs[events[c][0].x - 160.0] lt 0.001
+    end[c]
+    --- (off the panel while it is held, it points nowhere and moves nothing)
+    away = _a_hand_at['left', -400.0, 220.0]
+    c = _a_ray_frame['[]', '[]', '[`away`, `right`]']
+    pressed[c]
+    not pointing[c]
+    len[events[c]] eq 0
+    end[c]
+    up = _a_trigger['up', 'left']
+    c = _a_ray_frame['[`up`]', '[]', '[`moved_to`, `right`]']
+    not pressed[c]
+    events[c][len[events[c]] - 1].on eq 'up'
+    abs[events[c][len[events[c]] - 1].x - 160.0] lt 0.001
+    end[c]
+    --- (let go, the right hand's ray is the pointer again)
+    c = _a_ray_frame['[]', '[]', '[`left`, `right`]']
+    abs[pointer_x[c] - 700.0] lt 0.001
+    len[events[c]] eq 0
+    --- (a session that ends with a trigger held leaves none held)
+    c = _a_ray_frame['[`down`]', '[]', '[`left`]']
+    end[c]
+    not pressed[_a_frame[]]
+
+--- a mouse left over the page when the headset was put on is no pointer
+--- beside a ray, whichever hand holds the one controller
+test a_mouse_left_over_the_page_is_no_pointer_beside_a_ray[]
+    left = _a_hand_at['left', 700.0, 300.0]
+    c = _a_ray_frame['[]', '[{"x": 12, "y": 13, "down": false}]', '[`left`]']
+    abs[pointer_x[c] - 700.0] lt 0.001
+    abs[pointer_y[c] - 300.0] lt 0.001
+
+--- a key let go while Cmd is held is told by no release on a Mac: Cmd's
+--- own lets it go
+test a_key_let_go_under_cmd_is_not_held_for_good[]
+    _with_input['[{"type": "key", "key": "Meta", "code": "MetaLeft"}, {"type": "key", "key": "s", "code": "KeyS", "meta": true}]', 'KeyS']
+    not _with_input['[{"type": "keyup", "key": "Meta", "code": "MetaLeft"}]', 'KeyS']
+
+--- whether a key is held after a frame with this input
+fn _with_input[given, code]
+    c = begin[json['{"t": 0, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+    end[c]
+    held_key[c, code]
