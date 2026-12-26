@@ -224,6 +224,22 @@ if grep -q '^4 rows: Lantern Rope$' "$work/rows.txt"; then
 else
   echo "   NOT the four sample rows:"; cat "$work/rows.txt"; status=1
 fi
+# (two tables put back at once, the second begun and done before the first's
+# program is opened: each run has a program of its own)
+printf '#!/bin/sh\nn=0\nwhile [ ! -e "%s/go" ] && [ $n -lt 900 ]; do sleep 0.2; n=$((n + 1)); done\nexec "%s" "$@"\n' "$work" "$CROW" > "$work/late"
+chmod +x "$work/late"
+rm -rf "$work/seeded/data"
+CROW="$work/late" "$CROW" run -i seed.co "$work/seeded/design" "$work/seeded" things > "$work/one.txt" 2>&1 &
+first=$!
+while kill -0 "$first" 2>/dev/null && [ -z "$(ls "$work/seeded/.seed" 2>/dev/null)" ]; do sleep 0.2; done
+CROW="$CROW" "$CROW" run -i seed.co "$work/seeded/design" "$work/seeded" prices > "$work/two.txt" 2>&1
+touch "$work/go"
+wait "$first"
+if grep -q "of things to" "$work/one.txt" && grep -q "of prices to" "$work/two.txt" && [ -d "$work/seeded/data/things" ] && [ -d "$work/seeded/data/prices" ] && [ ! -e "$work/seeded/.seed" ]; then
+  echo "   and two put back at once are both"
+else
+  echo "   NOT both put back:"; cat "$work/one.txt" "$work/two.txt"; ls -A "$work/seeded"; status=1
+fi
 sed -i '' 's#filled-by: samples/things.yaml#filled-by: jobs/fill.co#' "$work/seeded/design/data.yaml"
 CROW="$CROW" "$CROW" run -i seed.co "$work/seeded/design" "$work/seeded" things > "$work/own.txt" 2>&1
 said=$?
