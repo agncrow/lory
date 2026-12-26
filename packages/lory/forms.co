@@ -882,6 +882,8 @@ fn mask_text[words, mask]
         tc = _part[text, ti]
         if mc eq '\\'
             out = push[out, _part[m, mi + 1]]
+            if tc ne '' and tc eq _part[m, mi + 1]
+                ti = ti + 1
             mi = mi + 2
         else if not _is_token[mc]
             out = push[out, mc]
@@ -962,7 +964,20 @@ fn mask_valid[words, mask]
 fn mask_complete[words, mask]
     if words eq ''
         return false
-    len[mask_text[words, mask]] eq len[mask_named[mask]] and mask_valid[words, mask]
+    len[mask_text[words, mask]] eq _mask_wide[mask] and mask_valid[words, mask]
+
+--- how many characters the mask writes when it is full (a backslash is
+--- none of them)
+fn _mask_wide[mask]
+    m = split[mask_named[mask], '']
+    n = 0
+    i = 0
+    while i lt len[m]
+        if m[i] eq '\\'
+            i = i + 1
+        n = n + 1
+        i = i + 1
+    n
 
 --- ---- filtering choices as they are typed ----
 
@@ -2419,8 +2434,10 @@ fn masked_of[words, mask]
 
 --- a field whose words are kept to the mask as they are typed (the mask's
 --- own characters written in, what a token refuses passed over, Backspace
---- over a mask's character taking the one before it); `masked_after`
---- answers the reader, and `unmask_text` reads what was typed
+--- over a mask's character taking the one before it and Delete the one
+--- after it), its caret staying after the characters it stood after;
+--- `masked_after` answers the reader, and `unmask_text` reads what was
+--- typed
 fn masked[id, s, mask, hint = '', wide = 240.0]
     shown_hint = hint
     if hint eq ''
@@ -2432,17 +2449,55 @@ fn masked_after[id, s, mask, shown]
     for e in shown.events
         if e.id eq field and e.act eq 'edit'
             words = e.words
+            at = _caret_of[field, words]
+            before = join[slice[split[words, ''], 0, at], '']
+            --- (how many of the reader's own the caret stands after)
+            n = len[unmask_text[before, mask]]
             kept = mask_text[words, mask]
-            if len[words] lt len[s.text] and kept eq s.text
-                --- (Backspace took only the mask's own: the one before it goes)
+            shorter = len[words] lt len[s.text]
+            if shorter and kept eq s.text
+                --- (Backspace took only the mask's own: the one before it
+                --- goes, and by Delete the one after it)
                 typed = split[unmask_text[s.text, mask], '']
-                kept = mask_text[join[slice[typed, 0, max[0, len[typed] - 1]], ''], mask]
+                gone = n - 1
+                if _key_typed[shown.canvas, 'Delete']
+                    gone = n
+                if gone gte 0 and gone lt len[typed]
+                    kept = mask_text[join[concat[slice[typed, 0, gone], slice[typed, gone + 1, len[typed]]], ''], mask]
+                    n = gone
             if kept ne words
-                s.gen = _turn[]
-                gui.focus['`id`:`s.gen`', kept]
+                place = min[len[mask_text[before, mask]], len[kept]]
+                if shorter
+                    place = _after_typed[kept, mask, n, at]
+                s.gen = _turned_from[field]
+                _focus_at['`id`:`s.gen`', kept, place]
             s.text = kept
-            s.focused = true
+    s.focused = gui.focused_id[] eq '`id`:`s.gen`'
     s
+
+--- whether the key was typed this frame
+fn _key_typed[c, name]
+    for e in lory.events[c]
+        if e.on eq 'key' and e.key eq name
+            return true
+    false
+
+--- the place in masked words just after the `n`th character that is the
+--- reader's own (for none, after the mask's own that begin them, `at` of
+--- them at most)
+fn _after_typed[words, mask, n, at]
+    marks = _mask_marks[words, mask]
+    seen = 0
+    i = 0
+    while i lt len[marks]
+        if n lte 0 and (i gte at or not marks[i])
+            return i
+        if not marks[i]
+            seen = seen + 1
+            if seen eq n
+                return i + 1
+        i = i + 1
+    len[marks]
 
 --- ---- a form: its fields' values, checked by their rules ----
 
@@ -3757,6 +3812,57 @@ test a_rule_answers_for_an_empty_part_and_for_a_number_of_any_length[]
     passes['integer[-3..3]', '-2', none] and not passes['integer[-3..3]', '4', none]
     passes['integer[7]', '7', none] and not passes['integer[7]', '8', none]
     not passes['integer', '7.0', none]
+
+--- a phone's masked field holding these words, given the keys and the
+--- words of each frame, the first pressing at its end: what it writes and
+--- where its caret stands, a `|` there
+fn _telephone[words, frames]
+    s = masked_of[words, 'phone']
+    first = _first[masked['tel', s, 'phone']]
+    s = masked_after['tel', s, 'phone', _shown[masked['tel', s, 'phone'], _press_on[first, 'tel:0']]]
+    s = masked_after['tel', s, 'phone', _shown[masked['tel', s, 'phone'], _one_of[_key['End']]]]
+    i = 0
+    while i lt len[frames]
+        s = masked_after['tel', s, 'phone', _shown[masked['tel', s, 'phone'], frames[i]]]
+        i = i + 1
+    chars = split[s.text, '']
+    at = _caret_of['tel:`s.gen`', s.text]
+    before = join[slice[chars, 0, at], '']
+    after = join[slice[chars, at, len[chars]], '']
+    '`before`|`after`'
+
+--- as many presses of Left
+fn _lefts[n]
+    out = _no_words[]
+    for i in range[n]
+        out = push[out, _key['ArrowLeft']]
+    out
+
+test a_masked_field_is_edited_where_its_caret_stands[]
+    _telephone['5551234567', [_lefts[0]]] eq '(555) 123-4567|'
+    --- (in the middle: a digit typed, a letter the mask refuses, a digit
+    --- taken out)
+    _telephone['5551234', [_lefts[2], [_text['9']]]] eq '(555) 123-9|4'
+    _telephone['555123', [_lefts[2], [_text['9']]]] eq '(555) 129-|3'
+    _telephone['555123', [_lefts[2], [_text['x']]]] eq '(555) 12|3-'
+    _telephone['555123', [_lefts[2], [_key['Backspace']]]] eq '(555) 1|3'
+    --- (Backspace over the mask's own takes the digit before it, Delete
+    --- the one after it, not the last of all)
+    _telephone['5551234567', [_lefts[9], [_key['Backspace']]]] eq '(55|1) 234-567'
+    _telephone['5551234567', [_lefts[10], [_key['Delete']]]] eq '(555|) 234-567'
+    _telephone['555', [[_key['Home']], [_key['Delete']]]] eq '|(55'
+    --- (nothing of the reader's before the caret: nothing goes)
+    _telephone['555', [[_key['Home'], _key['ArrowRight']], [_key['Backspace']]]] eq '|(555) '
+
+test a_masks_escaped_letter_is_written_once_and_counted_once[]
+    mask = '\\A-AA'
+    mask_text['X', mask] eq 'A-X'
+    mask_text['A-X', mask] eq 'A-X'
+    mask_text['A-Xy', mask] eq 'A-XY'
+    unmask_text['A-XY', mask] eq 'XY'
+    mask_complete['A-XY', mask]
+    not mask_complete['A-X', mask]
+    mask_complete['A-12', '\\A-##']
 
 fn _wants[]
     [want['name', 'Name', ['empty']], want['email', 'Email', ['email']], want['agree', 'Terms', ['checked']]]
