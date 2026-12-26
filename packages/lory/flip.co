@@ -80,18 +80,24 @@ fn shape[c, id, sides, x, y, w, h, look]
     n = len[sides]
     changed = false
     changing = false
+    --- (a shape given fewer sides than it had shows its last)
+    if n gt 0
+        s.shown = min[s.shown, n - 1]
+        s.to = min[s.to, n - 1]
     from = s.shown
     if s.flipping and t - s.began gte duration[]
         s.shown = s.to
         s.flipping = false
-        s.next = -1
         changed = true
     if not s.flipping and len[s.queue] gt 0 and n gt 0
         s.way = s.queue[0]
         s.queue = slice[s.queue, 1, len[s.queue]]
         s.to = (s.shown + 1) % n
+        --- (the side named is this flip's: one named while it turns is the
+        --- next one's)
         if s.next gte 0 and s.next lt n
             s.to = s.next
+        s.next = -1
         s.began = t
         s.flipping = true
         changing = true
@@ -149,13 +155,25 @@ fn turned_faces[c, from_side, to_side, way, k, x, y, w, h, look]
 
 --- a side drawn by gui in the box, then turned `angle` (radians) about
 --- the box's middle `depth` pixels behind it, and seen in perspective
---- (a face turned from the eye is left out)
+--- (a face turned from the eye is left out). A side that turns answers
+--- nothing: it is not where its controls would be pressed, and its events
+--- are nobody's, so it is given no pointer and of the frame's input only
+--- what lets go of a press begun before
 fn _face[c, side, angle, across, depth, x, y, w, h, look]
     if cos[angle] lt 0.000001
         return c
     n0 = len[c.verts]
+    given = c.events
+    there = c.there
+    c.events = slice[given, 0, 0]
+    for ev in given
+        if ev.on in ['up', 'leave', 'blur']
+            c.events = push[c.events, ev]
+    c.there = false
     drawn = gui.show_at[c, side, x, y, w, look]
     c = drawn.canvas
+    c.events = given
+    c.there = there
     s = lory.px[c]
     cx = (x + w / 2.0) * s
     cy = (y + h / 2.0) * s
@@ -246,6 +264,44 @@ test the_next_side_can_be_named[]
     _at['t.named', 700].shown eq 3
     flip['t.named', 'down']
     _at['t.named', 800].to eq 0
+
+test a_side_named_while_a_flip_runs_is_the_next_flips[]
+    flip['t.during', 'left']
+    _at['t.during', 0].to eq 1
+    set_next_side['t.during', 3]
+    flip['t.during', 'left']
+    _at['t.during', 700].to eq 3
+    _at['t.during', 1400].shown eq 3
+
+test a_shape_given_fewer_sides_shows_its_last[]
+    set_next_side['t.fewer', 3]
+    flip['t.fewer', 'left']
+    _at['t.fewer', 0]
+    _at['t.fewer', 700].shown eq 3
+    two = slice[_sides[], 0, 2]
+    shape[lory.begin[_frame_at[800]], 't.fewer', two, 50.0, 50.0, 300.0, 200.0, gui.dark[]].shown eq 1
+    --- (and while it turns to a side that is gone)
+    flip['t.gone', 'left']
+    flip['t.gone', 'left']
+    _at['t.gone', 0]
+    _at['t.gone', 700].to eq 2
+    ended = shape[lory.begin[_frame_at[1400]], 't.gone', two, 50.0, 50.0, 300.0, 200.0, gui.dark[]]
+    ended.shown eq 1
+
+test a_side_that_turns_answers_no_press[]
+    one = [gui.field['t.name', ''], gui.field['t.other', '']]
+    pressed = json['{"t": 100, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": [{"type": "down", "device": "mouse", "id": 1, "x": 100, "y": 60, "button": 0}, {"type": "up", "device": "mouse", "id": 1, "x": 100, "y": 60, "button": 0}], "pointers": [{"id": 1, "device": "mouse", "x": 100, "y": 60, "down": false}], "controllers": [], "said": []}']
+    flip['t.fields', 'left']
+    shape[lory.begin[_frame_at[0]], 't.fields', one, 50.0, 50.0, 300.0, 200.0, gui.dark[]]
+    turned = shape[lory.begin[pressed], 't.fields', one, 50.0, 50.0, 300.0, 200.0, gui.dark[]]
+    gui.focused_id[] eq ''
+    --- (what else the page draws has the frame's input still)
+    len[lory.events[turned.canvas]] eq 2
+    --- (still, the same press is the field's)
+    forget['lory.flip.t.fields']
+    shape[lory.begin[pressed], 't.fields', one, 50.0, 50.0, 300.0, 200.0, gui.dark[]]
+    gui.focused_id[] eq 't.name'
+    gui.unfocus[]
 
 test halfway_through_a_flip_both_faces_show_turned_in_perspective[]
     whole = _at['t.still', 0].canvas.verts
