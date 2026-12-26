@@ -21,7 +21,11 @@ kind of thing, leaves nothing behind that names or says the old one.
 5. FLOWS: a flow given another name is followed by the flow that starts after
    it and by the journey. Each time, the reader finds nothing wrong after
    Save, and nothing of the design says the old id.
-6. The helper and Chrome are stopped; the copy is kept, and its place said.
+6. KINDS: custom code made a write, a write made custom code, a dialog's
+   action made a change, a question made custom code and back: the file says
+   the new kind alone. Custom code set to run on a dialog's button is run by
+   it, and gives an output no more once it is told to.
+7. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -203,6 +207,63 @@ def flows(me, ck):
     ck.that(me.on_disk('journeys/count-and-weigh.yaml') == JOURNEY.replace('count-things ', 'count-them-all '), 'and so does the journey, the rest of its file as it was')
 
 
+def kinds(me, ck):
+    # (what the file says of an action or a question, by its keys)
+    def keys(flow, part, id_):
+        return [set(x) for x in me.model(flow)[part] if x['id'] == id_][0]
+
+    of_custom, of_write, of_layer = {'custom', 'as', 'with', 'gives'}, {'write', 'change', 'columns'}, {'dialog', 'shows', 'asks', 'buttons'}
+    me.flow('count-them-all')
+    me.press('card.do:count')
+    me.press('a.kind.write')
+    me.choose('a.table', 'things')
+    me.choose('a.col.id', 'numbered next')
+    me.choose('a.col.name', 'a fixed value…')
+    me.type('a.col.name.value', 'Counted')
+    me.settle()
+    now = keys('count-them-all', 'does', 'count')
+    ck.that('write' in now and not now & of_custom, 'custom code made a write says only what a write does (%s)' % ', '.join(sorted(now)))
+    ck.that(not me.model('count-them-all').get('gives'), 'and its flow gives its output no more')
+    me.press('a.kind.custom')
+    me.type('a.custom', 'counting.counted')
+    me.settle()
+    now = keys('count-them-all', 'does', 'count')
+    ck.that('custom' in now and not now & of_write, 'a write made custom code says only what custom code does (%s)' % ', '.join(sorted(now)))
+    me.flow('recount-thing')
+    me.press('card.do:ask-count')
+    me.press('a.kind.change')
+    me.choose('a.table', 'things')
+    me.choose('a.col.count', 'a fixed value…')
+    me.type('a.col.count.value', '3')
+    me.settle()
+    now = keys('recount-thing', 'does', 'ask-count')
+    ck.that('change' in now and not now & of_layer, 'a dialog\'s action made a change says only what a change does (%s)' % ', '.join(sorted(now)))
+    me.flow('list-things')
+    me.press('card.ask:looked-at')
+    me.press('q.by.code')
+    me.type('q.custom', 'counting.counted')
+    me.settle()
+    now = keys('list-things', 'asks', 'looked-at')
+    ck.that('custom' in now and 'query' not in now, 'a question made custom code says no query (%s)' % ', '.join(sorted(now)))
+    me.press('q.by.query')
+    me.settle()
+    now = keys('list-things', 'asks', 'looked-at')
+    ck.that('query' in now and not now & {'custom', 'with'}, 'and a query again, no custom code (%s)' % ', '.join(sorted(now)))
+
+
+def run_by_a_button(me, ck):
+    me.flow('recount-thing')
+    me.press('add.action')
+    me.press('a.kind.custom')
+    me.type('a.custom', 'counting.counted')
+    me.choose('a.press', 'Cancel is pressed, in How many are left?')
+    me.settle()
+    me.press('add.do')
+    made = [x for x in me.model('recount-thing')['does'] if x.get('custom') == 'counting.counted']
+    then = [b['then'] for x in me.model('recount-thing')['does'] for b in x.get('buttons', [])]
+    ck.that(len(made) == 1 and made[0]['id'] in then, 'custom code set to run on a dialog\'s button is what the button does next (%s)' % ', '.join(then))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scratch', required=True, help='the folder the working copies are made in (a new folder in it)')
@@ -234,7 +295,7 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows)]:
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds)]:
             try:
                 part(me, ck)
             except (Failed, studio.Refused) as e:

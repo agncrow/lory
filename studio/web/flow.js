@@ -3318,7 +3318,7 @@
     if (was === null) { asks.push(a); (o.gives || (o.gives = [])).push({ id: d.id, shape: 'rows', reach: 'flow' }); F.sel = 'ask:' + d.id; }
     else {
       const i = asks.findIndex((x) => x.id === was);
-      if (i >= 0) asks[i] = carried(asks[i], a, OWN_CASK);
+      if (i >= 0) asks[i] = carried(asks[i], a, OWN_CASK, OWN_ASKS);
       if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
     }
     mark(app, fl.file);
@@ -4541,7 +4541,7 @@
     const old_el = old && LAYERS.has(verb_of(old)) ? layer_el(old) : '';
     if (d.layer !== old_el && st.ix.by.get(app + '.' + d.layer)) return 'the id ' + d.layer + ' is used already in this app';
     const cols = d.row ? row_columns(app, d.row) : [];
-    const bad = layer_fault(d, cols);
+    const bad = layer_fault(d, cols) || given_no_more(app, o, old);
     if (bad) return bad;
     const num = (v) => (/^-?\d+(\.\d+)?$/.test(String(v)) ? Number(v) : v);
     const asked = k === 'dialog' ? d.asked : [];
@@ -4579,7 +4579,7 @@
     for (const k of Object.keys(A.inputs)) if (!(k in now)) now[k] = A.inputs[k];
     A.inputs = now;
     if (JSON.stringify(A.inputs) !== before) mark(app, 'samples/inputs.yaml');
-    if (old) does[does.indexOf(old)] = carried(old, x, OWN_LAYER); else does.push(x);
+    if (old) does[does.indexOf(old)] = carried(old, x, OWN_LAYER, OWN_DOES); else does.push(x);
     if (d.id !== was && was) for (const y of does) for (const b of y.buttons || []) if (b.then === was) b.then = d.id;
     if (d.row) take_row(o, d.row);
     if (was === null) F.sel = 'do:' + d.id; else if (d.id !== was && F.sel === 'do:' + was) F.sel = 'do:' + d.id;
@@ -4596,6 +4596,15 @@
         else if ((id && b.then === id) || (was && b.then === was)) b.then = '';
       });
     }
+  }
+  // (custom code that gave an output gives it no more: the output goes where nothing else of the flow
+  // gives it; why not, where another flow takes it)
+  function given_no_more(app, o, old) {
+    if (!old || !old.gives) return '';
+    if ((o.asks || []).some((a) => a.id === old.gives) || (o.does || []).some((x) => x !== old && x.gives === old.gives)) return '';
+    if (takers_of(app, o.id, old.gives).length) return old.gives + ' is taken by another flow: it is given while one takes it';
+    o.gives = (o.gives || []).filter((g) => g.id !== old.gives);
+    return '';
   }
   // (an action taken out: a button that ran it does nothing named next; a dialog's element, its steps and
   // what a test enters in it go with it)
@@ -4631,8 +4640,11 @@
 
   // (an item a panel made again: the keys its panel does not own are kept as they were, in their places;
   // x itself is the item, as what follows a commit may change it)
-  function carried(old, x, owned) {
+  // (one made another kind of thing keeps no key that says what it was: every kind's keys, `any`, are
+  // the panel's then, or the reader would go by the old one's, which it reads first)
+  function carried(old, x, owned, any) {
     if (!old) return x;
+    if (any && kind_said(old) !== kind_said(x)) owned = any;
     const y = {};
     for (const k of Object.keys(old)) { if (!owned.has(k)) y[k] = old[k]; else if (k in x) y[k] = x[k]; }
     for (const k of Object.keys(x)) if (!(k in y)) y[k] = x[k];
@@ -4641,6 +4653,8 @@
   }
   const OWN_ACT = new Set(['id', 'label', 'trigger', 'change', 'remove', 'write', 'row', 'columns', 'ask-first', 'clears', 'again', 'set', 'from', 'by', 'is', 'value', 'go', 'with', 'at', 'frame', 'done']);
   const OWN_CUSTOM = new Set(['id', 'label', 'trigger', 'custom', 'as', 'with', 'row', 'gives', 'fills', 'keeps', 'writes', 'signs-in', 'clears', 'again', 'done']);
+  // (what an action or a question is, by the keys that say it)
+  const kind_said = (x) => verb_of(x) || (x.query ? 'query' : x.combine ? 'combine' : '');
   // (what starts an action: a press of a button, a change of an input, or nothing where the flow names
   // no press; and what is wrong with it, as the checker says)
   const trigger_made = (o, d) => (no_press(o) ? null : d.change ? { change: d.change } : d.press ? { press: d.press } : null);
@@ -4659,6 +4673,7 @@
   // (the words once done: 20 at most)
   const done_fault = (d) => (d.done && typeof d.done === 'object' ? (!d.done.column ? 'choose the column of its answer the page says once done' : '') : String(d.done || '').trim().split(/\s+/).length > 20 ? 'words once done are 20 at most: a notice says what was done, not why' : '');
   const OWN_LAYER = new Set(['id', 'label', 'trigger', 'dialog', 'drawer', 'row', 'shows', 'asks', 'buttons']);
+  const OWN_DOES = new Set([...OWN_ACT, ...OWN_CUSTOM, ...OWN_LAYER]);
   // (a code editor's look: its mode and keys, each where the element said it, a new one at the end)
   function editor_look(e, look) {
     const lk = e.look || {};
@@ -4668,6 +4683,7 @@
   const OWN_SHOW = new Set(['element', 'reads', 'column', 'format', 'tone', 'sort', 'empty', 'columns', 'ends', 'chart', 'tiles', 'cells', 'while', 'tells']);
   const OWN_ASK = new Set(['id', 'label', 'query', 'runs', 'again']);
   const OWN_CASK = new Set(['id', 'label', 'custom', 'with', 'columns', 'more', 'key', 'fresh', 'again']);
+  const OWN_ASKS = new Set([...OWN_ASK, ...OWN_CASK]);
   const OWN_MIX = new Set(['id', 'label', 'combine']);
   const OWN_OVER = new Set(['id', 'label', 'query']);
   function commit(fl, app, kind, d, was) {
@@ -4780,7 +4796,7 @@
       if (was === null) { asks.push(a); (o.gives || (o.gives = [])).push({ id: d.id, shape: 'rows', reach: 'flow' }); F.sel = 'ask:' + d.id; }
       else {
         const i = asks.findIndex((x) => x.id === was);
-        if (i >= 0) asks[i] = carried(asks[i], a, OWN_ASK);
+        if (i >= 0) asks[i] = carried(asks[i], a, OWN_ASK, OWN_ASKS);
         if (d.id !== was) { a.id = was; rename(app, 'output', was, d.id, fl.o.id); a.id = d.id; }
       }
       mark(app, file);
@@ -4860,9 +4876,9 @@
         if (d.at_reads) { if (!d.at_column) return 'choose the column of ' + d.at_reads + ' that says the server\'s address'; x.at = { reads: d.at_reads, column: d.at_column }; }
       }
       const old = was === null ? null : does.find((y) => y.id === was);
-      // (custom code that gave an output gives it no more: the output goes where nothing else gives it)
-      if (old && old.gives && !(o.asks || []).some((a) => a.id === old.gives)) o.gives = (o.gives || []).filter((g) => g.id !== old.gives);
-      if (old) does[does.indexOf(old)] = carried(old, x, OWN_ACT); else does.push(x);
+      const held = given_no_more(app, o, old);
+      if (held) return held;
+      if (old) does[does.indexOf(old)] = carried(old, x, OWN_ACT, OWN_DOES); else does.push(x);
       wire_button(o, d.runs_on || '', d.id, was);
       if (row) take_row(o, row);
       if (was === null) F.sel = 'do:' + d.id; else if (d.id !== was && F.sel === 'do:' + was) F.sel = 'do:' + d.id;
@@ -4874,6 +4890,7 @@
       if (nb && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(d.custom || '')) return 'a notebook is named by its file: letters, digits and _, as heavy (notebooks/heavy.co)';
       if (!nb && !/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(d.custom || '')) return 'custom code is written file.function, as session.start';
       if (!ok_id(d.id)) return 'it needs an id';
+      if (d.id !== was && (o.does || []).some((y) => y.id === d.id)) return 'the flow has an action ' + d.id + ' already';
       const rf = runs_fault(app, o, d);
       if (rf) return rf;
       if (nb && !d.keeps) return 'choose the table its answer is kept as';
@@ -4905,33 +4922,36 @@
         // (asked again: the flow's own questions over the table it keeps, unless others are ticked)
         const chosen = d.again === null || d.again === undefined ? own_again(o, d.keeps) : d.again.slice();
         if (!same(chosen, own_again(o, d.keeps))) x.again = chosen;
-        if (nb && d.gives && !/^[A-Za-z][A-Za-z0-9_-]*$/.test(d.gives)) return 'the output it gives needs a name: a letter, then letters, digits, - or _';
         if (nb && d.gives && d.gives !== was_out && gives.some((g) => g.id === d.gives)) return 'the flow gives ' + d.gives + ' already';
         if (nb && d.gives && (o.asks || []).some((a) => a.id === d.gives)) return 'the flow asks a question named ' + d.gives + ': one gives it';
-        if (was_out && !d.gives && !(o.asks || []).some((a) => a.id === was_out)) {
-          if (takers_of(app, o.id, was_out).length) return was_out + ' is taken by another flow: it is given while one takes it';
-          o.gives = gives.filter((g) => g.id !== was_out);
-        }
+      }
+      if (d.gives && !ok_id(d.gives)) return 'the output it gives needs a name: a letter, then letters, digits, - or _';
+      // (an output it gives no more, or another of the flow's it gives now instead)
+      if (was_out && was_out !== d.gives && (!d.gives || gives.some((g) => g.id === d.gives))) {
+        const held = given_no_more(app, o, old);
+        if (held) return held;
       }
       if (d.done) x.done = d.done;
       // (the inputs its answer fills: written last, after its words once done, as the files write it)
       if (!nb && (d.fills || []).length) x.fills = d.fills.map((f) => ({ input: f.input, column: f.column }));
-      if (old) does[does.indexOf(old)] = carried(old, x, OWN_CUSTOM); else does.push(x);
+      if (old) does[does.indexOf(old)] = carried(old, x, OWN_CUSTOM, OWN_DOES); else does.push(x);
+      wire_button(o, d.runs_on || '', d.id, was);
       // (an action that gave, as its file says, an output this flow's gives does not say, as Skip
       // stock gives start-session's replay again and Cancel All the order a buy gives: that output
       // is another flow's, and stays unsaid here)
       const taken = !nb && !!d.gives && !!old && old.gives === d.gives && !(o.gives || []).some((y) => y.id === d.gives);
       if (d.gives && !taken) {
         const gs = o.gives || (o.gives = []);
-        let g = gs.find((y) => y.id === (was_out || d.gives));
+        let g = gs.find((y) => y.id === d.gives) || gs.find((y) => y.id === was_out);
         if (!g) { g = { id: d.gives }; gs.push(g); }
+        const called = g.id;
         const cols = d.columns.split(',').map((c) => c.trim()).filter(Boolean);
         // (a notebook's: rows of the table it keeps)
         const kept = { id: d.gives, shape: nb ? 'rows' : d.shape, reach: d.reach };
         if (cols.length) kept.columns = cols;
         for (const k of Object.keys(g)) delete g[k];
         Object.assign(g, kept);
-        if (was_out && was_out !== d.gives) for (const s of o.shows || []) if (s.reads === was_out) s.reads = d.gives;
+        if (called !== d.gives) rename(app, 'output', called, d.gives, o.id);
       }
       if (was === null) F.sel = 'do:' + d.id; else if (d.id !== was && F.sel === 'do:' + was) F.sel = 'do:' + d.id;
       mark(app, file);
