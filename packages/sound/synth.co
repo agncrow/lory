@@ -158,8 +158,19 @@ fn with_volume[s, db]
 
 --- ---- one note ----
 
---- how long a hit sounds: held, then its release
+--- whether a hit can sound: its start, its length and its pitch are
+--- numbers (a name that is no note has no pitch), and a string's pitch is
+--- above nothing
+fn _sounds[s, h]
+    if not (h.at + h.duration + h.hz lt 1.0 / 0.0)
+        return false
+    s.instrument ne 'pluck' or h.hz gt 0.0
+
+--- how long a hit sounds: held, then its release (no time at all where it
+--- cannot sound)
 fn sounds_for[s, h]
+    if not _sounds[s, h]
+        return 0.0
     if s.instrument eq 'pluck'
         return h.duration + s.release_time + 1.0 / h.hz
     if s.instrument eq 'fm' or s.instrument eq 'am'
@@ -184,6 +195,8 @@ fn _mono_voice[s, freqs, h, n, rate]
 --- `at` matters only to a duo's vibrato, which sways from time 0)
 fn voiced[s, h, rate]
     n = sound.frames_in[rate, sounds_for[s, h]]
+    if n eq 0
+        return zeros[0]
     steady = zeros[n] + h.hz
     gain = sound.gain_of[s.volume]
     if s.instrument eq 'mono'
@@ -288,7 +301,8 @@ fn played[s, hits, rate]
 fn played_from[s, hits, from, rate]
     end_at = from
     for h in hits
-        end_at = max[end_at, h.at + sounds_for[s, h]]
+        if _sounds[s, h]
+            end_at = max[end_at, h.at + sounds_for[s, h]]
     total = sound.frames_in[rate, end_at - from]
     out = zeros[total]
     kept = slice[[0.0], 0, 0]
@@ -297,7 +311,7 @@ fn played_from[s, hits, from, rate]
         for until in kept
             if until gt h.at
                 sounding = sounding + 1
-        if sounding lt 32
+        if sounding lt 32 and _sounds[s, h]
             kept = push[kept, h.at + sounds_for[s, h]]
             piece = voiced[s, h, rate]
             at = round[(h.at - from) * rate]
@@ -337,6 +351,8 @@ fn _nearest[sp, midi]
 --- slower by the semitones between (2^(semitones/12)), as hard as the
 --- hit, released over its release time as an exponential approach
 fn sampled[sp, h, rate]
+    if not (h.hz gt 0.0)
+        return zeros[0]
     exact = sound.midi_exact[h.hz]
     r = _nearest[sp, round[exact]]
     pace = 2.0 ^ ((exact - r.midi) / 12.0)
@@ -374,6 +390,14 @@ test hits_are_mixed_at_their_times[]
     after = played_from[s, [hit[0.5, 660.0, 0.05, 1.0]], 0.25, 8000.0]
     sound.duration_of[after] eq 1.3
 
+test a_note_that_is_no_note_is_not_heard[]
+    s = synth[]
+    good = hit[0.0, sound.hz['C4'], 0.05, 1.0]
+    tune = played[s, [hit[0.0, sound.hz['H9'], 0.05, 1.0], good, hit[0.0 / 0.0, 440.0, 0.05, 1.0]], 8000.0]
+    tune.left eq played[s, [good], 8000.0].left
+    len[voiced[s, hit[0.0, sound.hz['H9'], 0.05, 1.0], 8000.0]] eq 0
+    len[played[pluck_synth[], [hit[0.0, 0.0, 0.05, 1.0]], 16000.0].left] eq 0
+
 test a_sampler_plays_the_nearest_recording[]
     rate = 8000.0
     t = (0.0 + range[4000]) / rate
@@ -382,3 +406,4 @@ test a_sampler_plays_the_nearest_recording[]
     xs = sampled[sp, hit[0.0, sound.hz['D4'], 0.2, 1.0], rate]
     len[xs] gt 1600
     max[abs[xs]] gt 0.9
+    len[sampled[sp, hit[0.0, 0.0, 0.2, 1.0], rate]] eq 0
