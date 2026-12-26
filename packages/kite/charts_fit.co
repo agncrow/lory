@@ -160,7 +160,7 @@ fn _reversed_flags[vs]
 --- else by its length (a label's line of height per tick up and down,
 --- one per 40 pixels across), never more than its `most` (11 unless set)
 fn _tick_limit[sc, a]
-    most = a.most
+    most = _most_of[a]
     limit = inf
     if a.step eq a.step and a.step ne 0.0
         limit = (0.0 + ceil[sc.max / a.step]) - floor[sc.min / a.step] + 1.0
@@ -174,10 +174,16 @@ fn _tick_limit[sc, a]
         limit = min[most, limit]
     limit
 
+--- the most ticks asked for along the axis: nan where it was not said, or
+--- is not a number of ticks (naught, or less)
+fn _most_of[a]
+    if a.most gte 1.0
+        return a.most
+    nan
+
 fn _length_limit[sc, a]
     if sc.form eq 'radialLinear'
-        room = backdrop_height[a]
-        return 0.0 + ceil[sc.drawing_area / room]
+        return _fitting[sc.drawing_area, backdrop_height[a]]
     rad = charts_model.radians[a.min_rotation]
     ratio = cos[rad]
     length = sc.height
@@ -187,7 +193,15 @@ fn _length_limit[sc, a]
     if ratio eq 0.0
         ratio = 0.001
     line = charts_model.line_of[a.tick_size]
-    0.0 + ceil[length / min[40.0, line / ratio]]
+    _fitting[length, min[40.0, line / ratio]]
+
+--- how many labels of the height `room` fit along `length`: as many as
+--- asked for (inf) where they take no room, as they are not written or
+--- are of no size
+fn _fitting[length, room]
+    if room eq 0.0
+        return inf
+    0.0 + ceil[length / room]
 
 fn _max_digits[sc, a]
     length = sc.height
@@ -211,8 +225,9 @@ fn label_sizes[sc, a, pen]
     if n eq 0
         return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     limit = n
-    if a.most eq a.most
-        limit = min[0 + int[a.most], n]
+    most = _most_of[a]
+    if most eq most
+        limit = 0 + int[min[most, 0.0 + n]]
     every = max[1, n / max[limit, 1]]
     line = charts_model.line_of[a.tick_size]
     ws = charts_model.no_numbers[]
@@ -239,8 +254,9 @@ fn label_sizes[sc, a, pen]
 fn _turned[sc0, a, pen, chart_w]
     sc = sc0
     n = len[sc.ticks]
-    if a.most eq a.most
-        n = min[n, 0 + int[a.most]]
+    most = _most_of[a]
+    if most eq most
+        n = 0 + int[min[most, 0.0 + n]]
     least = a.min_rotation
     sc.rotation = least
     if not sc.shown or not a.ticks_shown or least gte a.max_rotation or n lte 1 or not sc.horizontal
@@ -293,7 +309,8 @@ fn _tick_size[sc, a, pen]
     w / s
 
 --- the axis's ticks thinned: as many as their
---- labels leave room for (major ticks kept first where the axis has them)
+--- labels leave room for (major ticks kept first where the axis has them),
+--- none where the axis has less than no room
 fn _skipped[sc0, a, pen]
     sc = sc0
     n = len[sc.ticks]
@@ -303,10 +320,12 @@ fn _skipped[sc0, a, pen]
     off = 1.0
     if a.offset
         off = 0.0
-    most_here = 0.0 + floor[min[sc.length / size + off, sc.max_length / size]]
-    limit = most_here
-    if a.most eq a.most
-        limit = min[a.most, most_here]
+    limit = 0.0 + n
+    if size gt 0.0
+        limit = 0.0 + floor[min[sc.length / size + off, sc.max_length / size]]
+    most = _most_of[a]
+    if most eq most
+        limit = min[most, limit]
     majors = charts_model.no_numbers[]
     if a.major
         i = 0
@@ -316,9 +335,14 @@ fn _skipped[sc0, a, pen]
             i = i + 1
     nm = len[majors]
     keep = charts_model.no_numbers[]
-    if 0.0 + nm gt limit
+    if limit eq 0.0
+        --- (room for less than one: the first alone)
+        keep = [0.0]
+        if nm gt 0
+            keep = [majors[0]]
+    else if limit gt 0.0 and 0.0 + nm gt limit
         keep = _majors_kept[n, majors, (0.0 + nm) / limit]
-    else
+    else if limit gt 0.0
         spacing = _spacing_of[majors, n, limit]
         if nm gt 0
             first = majors[0]
@@ -417,13 +441,17 @@ fn _even_spacing[majors]
     diff
 
 --- the ticks kept from `start` to `end`, one every `spacing` (spread
---- evenly between two major ticks where `between_majors`)
+--- evenly between two major ticks where `between_majors`, the first alone
+--- where they stand nearer than that)
 fn _kept_between[keep0, n, spacing0, start, end, between_majors]
     keep = keep0
     spacing = 0.0 + ceil[spacing0]
     if between_majors and end ne 0.0
         length = end - start
-        spacing = length / floor[length / spacing]
+        steps = floor[length / spacing]
+        spacing = 0.0 + n
+        if steps gt 0
+            spacing = length / steps
     stop = min[end, 0.0 + n]
     count = 0.0
     next = start
@@ -570,6 +598,10 @@ fn distance_of[sc, a, v]
         return (sc.max - v) * factor
     (v - sc.min) * factor
 
+--- the axis drawn in and moved so that its point labels fit about it. A
+--- label straight above or below is as wide however far out it stands, as
+--- one at a side is as high, so neither moves it that way; and it moves by
+--- no more than half its size, however long a label is
 fn _fitted_with_point_labels[sc0, a, pen, half]
     sc = sc0
     l0 = sc.left + half
@@ -594,19 +626,22 @@ fn _fitted_with_point_labels[sc0, a, pen, half]
         vl = _limits_of[angle, pos[1], size[1], 90.0, 270.0]
         si = abs[sin[rad]]
         co = abs[cos[rad]]
-        if hl[0] lt l0
+        upright = angle eq 0.0 or angle eq 180.0 or angle eq 360.0
+        level = angle eq 90.0 or angle eq 270.0
+        if hl[0] lt l0 and not upright
             lims[0] = min[lims[0], l0 - (l0 - hl[0]) / si]
-        else if hl[1] gt r0
+        else if hl[1] gt r0 and not upright
             lims[2] = max[lims[2], r0 + (hl[1] - r0) / si]
-        if vl[0] lt t0
+        if vl[0] lt t0 and not level
             lims[1] = min[lims[1], t0 - (t0 - vl[0]) / co]
-        else if vl[1] gt b0
+        else if vl[1] gt b0 and not level
             lims[3] = max[lims[3], b0 + (vl[1] - b0) / co]
         i = i + 1
-    left_move = l0 - lims[0]
-    right_move = lims[2] - r0
-    top_move = t0 - lims[1]
-    bottom_move = lims[3] - b0
+    most = max[sc.drawing_area, 0.0]
+    left_move = min[l0 - lims[0], most]
+    right_move = min[lims[2] - r0, most]
+    top_move = min[t0 - lims[1], most]
+    bottom_move = min[lims[3] - b0, most]
     sc.x_center = sc.x_center + floor[(left_move - right_move) / 2.0]
     sc.y_center = sc.y_center + floor[(top_move - bottom_move) / 2.0]
     most_move = max[max[left_move, right_move], max[top_move, bottom_move]]
@@ -665,6 +700,27 @@ test an_axis_takes_room_for_its_marks_and_its_title[]
     title_height[a] eq 0.0
     a.title_shown = true
     title_height[a] eq charts_model.line_of[a.title_size] + a.title_top + a.title_bottom
+
+test the_most_ticks_asked_for_is_a_number_of_ticks[]
+    ch = charts_model.chart_of['c', 'line', ['a', 'b']]
+    a = ch.axes[1]
+    sc = charts_scales.scales_of[ch][1]
+    sc.height = 400.0
+    _tick_limit[sc, a] eq 11.0
+    a.most = 3.0
+    _tick_limit[sc, a] eq 3.0
+    a.most = 0.0
+    _tick_limit[sc, a] eq 11.0
+    a.most = -2.0
+    _tick_limit[sc, a] eq 11.0
+    a.tick_size = 0.0
+    _tick_limit[sc, a] eq 11.0
+
+test a_stretch_with_no_room_for_a_second_label_keeps_its_first[]
+    none = charts_model.no_numbers[]
+    _kept_between[none, 12, 8.0, 0.0, 12.0, true] eq [0.0]
+    _kept_between[none, 12, 8.0, 2.0, 6.0, true] eq [2.0]
+    _kept_between[none, 12, 4.0, 0.0, 12.0, true] eq [0.0, 4.0, 8.0]
 
 test a_radial_axis_runs_out_from_its_centre_clockwise_from_straight_up[]
     ch = charts_model.chart_of['r', 'radar', ['a', 'b', 'c', 'd']]
