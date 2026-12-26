@@ -608,7 +608,7 @@ fn _inside[x, y, r]
 struct Reach [left, top, right, foot, over]
 
 fn _all_of_it[]
-    Reach[-inf, -inf, inf, inf, slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]]
+    Reach[-m.inf, -m.inf, m.inf, m.inf, slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]]
 
 --- whether the pointer at (x, y) reaches the list, or the thing dragged,
 --- of that id: a row scrolled out of its column is laid out all the same,
@@ -663,7 +663,7 @@ fn _reach_of[at, layers, boxes]
             above = l.level gt own or (l.level eq own and i gt at.layer)
         if above and l.id in boxes
             if l.modal
-                r.foot = -inf
+                r.foot = -m.inf
             else
                 r.over = push[r.over, _box_of[boxes[l.id]]]
         i = i + 1
@@ -2450,11 +2450,14 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     shown_tree = _others_rewritten[o, shown_tree, t, scale]
     shown_tree = _with_image[k, sensed, shown_tree, x, y, scale]
     given = c.events
+    c.events = _left_to_gui[c, k, sensed, o]
     if k.scroll_shift ne 0.0 and _laid_out[k, k.scroll_id]
+        _turned[k.scroll_id, k.scroll_shift / scale]
+        --- (and gui told of a wheel there that turns nothing: a part of the
+        --- tree kept as it was is laid again where one is turned)
         b = _layout[k, k.scroll_id]
         px = lory.px[c]
-        turned = lory.Ev['wheel', (b[0] + b[2] / 2.0) * px, (b[1] + b[3] / 2.0) * px, 0, 0.0, k.scroll_shift * px, '', '', '', false, false, false, false, 'mouse', '']
-        c.events = push[c.events, turned]
+        c.events = push[c.events, lory.Ev['wheel', (b[0] + b[2] / 2.0) * px, (b[1] + b[3] / 2.0) * px, 0, 0.0, 0.0, '', '', '', false, false, false, false, 'mouse', '']]
     shown = gui.show_at[c, shown_tree, x, y, w, look, scale = scale, radius = radius]
     canvas = shown.canvas
     canvas.events = given
@@ -2479,6 +2482,60 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     remember['lory.drag', k]
     remember['lory.drag/others', o]
     Dragged[canvas, events, shown.boxes, told]
+
+--- a scroll area turned `by` of its own pixels further, before gui draws
+--- it (which holds it to its ends)
+fn _turned[id, by]
+    held = recall['lory.gui', gui._fresh[]]
+    at = 0.0
+    if id in held.scrolls
+        at = held.scrolls[id]
+    held.scrolls[id] = max[0.0, at + by]
+    remember['lory.gui', held]
+
+--- the frame's events as gui is given them, which scrolls a column by the
+--- wheel turned or the finger drawn over it: without the moves of a finger
+--- that drags something in it (one on what slides across alone, once it
+--- has gone 8 pixels across: until then it may be going up or down), and
+--- the wheel, with Ctrl, that zooms a pinch or a honeycomb
+fn _left_to_gui[c, k, sensed, o]
+    px = lory.px[c]
+    mine = _no_texts[]
+    if k.stage eq 'dragging'
+        mine = push[mine, k.pointer]
+    if o.active ne '' and o.active in sensed.others
+        n = sensed.others[o.active]
+        g = o.grabs[o.active]
+        across = g.sort_of eq 'cards' or g.sort_of eq 'row' or (g.sort_of eq 'free' and _opt[n, 'drag_axis', 'both'] eq 'x')
+        if not across or _gone_across[g]
+            mine = push[mine, g.pointer]
+        for id in g.touch_ids
+            mine = push[mine, id]
+    kept = slice[c.events, 0, 0]
+    for e in c.events
+        dragged = e.on eq 'move' and e.device eq 'touch' and e.id in mine
+        if not (dragged or (e.on eq 'wheel' and e.ctrl and _zoomed_by[o, k, sensed, _in_page[e, px]]))
+            kept = push[kept, e]
+    kept
+
+--- whether the pointer that holds it has been 8 pixels across from where
+--- it was pressed
+fn _gone_across[g]
+    gone = false
+    for x in g.hist_x
+        if abs[x - g.hist_x[0]] gte 8.0
+            gone = true
+    gone
+
+--- whether a wheel is over a pinch or a honeycomb
+fn _zoomed_by[o, k, sensed, e]
+    zooms = false
+    for id in keys[sensed.others]
+        if id ne ''
+            n = sensed.others[id]
+            if (_is_kind[n, 'pinch'] or _is_kind[n, 'honey']) and _on_other[o, k, n, _grab_of[o, id, _opt[n, 'drag', '']], e]
+                zooms = true
+    zooms
 
 --- the lists' orders as the last drag left them, for the program to take
 --- into its data at that drag's `end`: `lists` (each list's ids, by the
@@ -4272,3 +4329,101 @@ test several_items_are_moved_or_cloned_together[]
     cloned = _several_dragged['clone', 'a3', -1.0, 0.0]
     cloned.a eq ['a0', 'a1*1', 'a2', 'a3*1', 'a4']
     cloned.b eq ['b0', 'b1', 'a1', 'a3']
+
+--- ---- in a column that scrolls ----
+
+--- a scrolled column of that id, 300 high: `kid`, and 600 of nothing under
+--- it
+fn _in_a_page[id, kid]
+    gui.column[[gui.scroll[id, 300.0, [kid, gui.space[600.0]]]]]
+
+fn _wheel[x, y, dy, ctrl]
+    '[{"type": "wheel", "x": `x`, "y": `y`, "dx": 0, "dy": `dy`, "shift": false, "ctrl": `ctrl`}]'
+
+--- how far the column of that id is scrolled
+fn _scrolled_by[id]
+    held = recall['lory.gui', gui._fresh[]]
+    if id in held.scrolls
+        return held.scrolls[id]
+    0.0
+
+--- a wheel turned with Ctrl over a pinch or a honeycomb zooms it and does
+--- not scroll the column it stands in; without Ctrl it scrolls the column
+test a_wheel_that_zooms_scrolls_no_column_round_it[]
+    trees = [_in_a_page['of photo', _photo[]], _in_a_page['of home', _comb[]]]
+    ids = ['photo', 'home']
+    i = 0
+    while i lt 2
+        _forgotten[]
+        first = show[_frame[0, '[]'], trees[i]]
+        b = first.boxes[ids[i]]
+        x = b[0] + b[2] / 2.0
+        y = b[1] + b[3] / 2.0
+        show[_frame[16, _wheel[x, y, -50.0, true]], trees[i]]
+        near = view_of[ids[i]][0]
+        show[_frame[32, _wheel[x, y, 40.0, true]], trees[i]]
+        far = view_of[ids[i]][0]
+        near gt 1.0 and far lt near
+        _scrolled_by['of `ids[i]`'] eq 0.0
+        show[_frame[48, _wheel[x, y, 40.0, false]], trees[i]]
+        view_of[ids[i]][0] eq far
+        _scrolled_by['of `ids[i]`'] gt 0.0
+        i = i + 1
+
+--- a finger that drags something in a scrolled column does not scroll the
+--- column too
+test a_finger_that_drags_scrolls_no_column_round_it[]
+    trees = [_in_a_page['round a1', list['a', _rows_of['a', 6], gap = 0.0]], _in_a_page['round ball', free['ball', gui.sized[gui.panel[[gui.space[40.0]]], 80.0]]], _in_a_page['round home', _comb[]]]
+    ids = ['a1', 'ball', 'home']
+    i = 0
+    while i lt 3
+        _forgotten[]
+        first = show[_frame[0, '[]'], trees[i]]
+        b = first.boxes[ids[i]]
+        x = b[0] + 20.0
+        y = b[1] + 20.0
+        on = _touch['down', 1, x, y]
+        show[_frame[16, '[`on`]'], trees[i]]
+        t = 32
+        while t lt 400
+            --- (45 down, and back up)
+            down = min[t - 16.0, 400.0 - t] / 4.0
+            on = _touch['move', 1, x, y + down]
+            show[_frame[t, '[`on`]'], trees[i]]
+            t = t + 16
+        _scrolled_by['round `ids[i]`'] eq 0.0
+        if ids[i] eq 'ball'
+            place_of['ball'] eq [0.0, 4.0]
+        i = i + 1
+
+--- a frame of a screen of `ratio` pixels to one, 900 by 700
+fn _dense_frame[t, ratio, given]
+    wide = 900 * ratio
+    tall = 700 * ratio
+    lory.begin[json['{"t": `t`, "width": `wide`, "height": `tall`, "ratio": `ratio`, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `wide`, "height": `tall`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+--- an item held at the edge of its column scrolls it `speed` pixels each
+--- 24 ms, as far on a screen of two pixels to one
+test a_column_is_scrolled_at_its_edge_as_far_on_a_dense_screen[]
+    gone = slice[[0.0], 0, 0]
+    for ratio in [1, 2]
+        _forgotten[]
+        id = 'edge `ratio`'
+        tree = gui.column[[gui.scroll[id, 200.0, [list['a', _rows_of['a', 20], gap = 0.0]]]]]
+        first = show[_dense_frame[0, ratio, '[]'], tree]
+        a1 = first.boxes['a1']
+        area = first.boxes[id]
+        x = (a1[0] + 100.0) * ratio
+        y = (a1[1] + 20.0) * ratio
+        foot = (area[1] + area[3] - 10.0) * ratio
+        show[_dense_frame[16, ratio, _ev['down', x, y]], tree]
+        show[_dense_frame[32, ratio, _ev['move', x, y + 4.0 * ratio]], tree]
+        show[_dense_frame[48, ratio, _ev['move', x, foot]], tree]
+        t = 64
+        while t lte 288
+            show[_dense_frame[t, ratio, '[]'], tree]
+            t = t + 16
+        gone = push[gone, _scrolled_by[id]]
+        show[_dense_frame[t, ratio, _ev['up', x, foot]], tree]
+    gone[0] gte 90.0 and gone[0] lte 110.0
+    gone[1] eq gone[0]
