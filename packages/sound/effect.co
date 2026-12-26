@@ -694,18 +694,24 @@ fn _wet[unit, s, from]
         return sound.stereo[s.rate, left, _channel[unit, s.right, from, s.rate]]
     sound.mono[s.rate, left]
 
---- how long an effect rings after the sound has stopped (seconds): its
---- echoes until they are a thousandth of the first, a reverb's decay
-fn tail_of[unit]
+--- how long an effect rings after a sound at `rate` has stopped
+--- (seconds): its echoes until they are a thousandth of the first (ten
+--- seconds of them at most), a reverb's decay, a phaser's allpasses
+--- until they let go of what is near their frequency
+fn tail_of[unit, rate = 16000.0]
     repeats = 0.0
     if unit.feedback gt 0.0
         repeats = min[200.0, ceil[ln[0.001] / ln[min[unit.feedback, 0.9999]]]]
-    trip = unit.delay + 128.0 / 16000.0
+    quantum = 128.0 / rate
+    trip = unit.delay + quantum
     if unit.name eq 'feedback_delay'
         return min[10.0, unit.delay + repeats * trip]
     if unit.name eq 'ping_pong_delay'
         return min[10.0, 2.0 * unit.delay + repeats * trip]
-    if unit.name eq 'chorus' or unit.name eq 'vibrato'
+    if unit.name eq 'chorus'
+        longest = unit.delay * (1.0 + unit.depth)
+        return min[10.0, longest + repeats * (longest + quantum) + 0.01]
+    if unit.name eq 'vibrato'
         return min[10.0, unit.delay * (1.0 + unit.depth) * (1.0 + repeats) + 0.01]
     if unit.name eq 'pitch_shift'
         return min[10.0, unit.window_size + unit.delay + repeats * (trip + unit.window_size)]
@@ -717,7 +723,11 @@ fn tail_of[unit]
     if unit.name eq 'schroeder_reverb'
         room = max[0.001, _comb_resonance[0.802, unit.room_size]]
         return min[10.0, 2251.0 / 25000.0 * ln[0.001] / ln[room] + 0.05]
-    if unit.name eq 'phaser' or unit.name eq 'auto_filter' or unit.name eq 'auto_wah'
+    if unit.name eq 'phaser'
+        --- (one allpass rings down to a thousandth in 7 of its time
+        --- constants, and each more of them takes 2.5 longer)
+        return min[10.0, (7.0 + 2.5 * unit.stages) * unit.q / (pi * unit.base_frequency)]
+    if unit.name eq 'auto_filter' or unit.name eq 'auto_wah'
         return 0.05
     0.0
 
@@ -738,7 +748,7 @@ fn _crossfaded[dry, wetted, wet]
 --- effect started: the sound and the effect's own crossfaded by `wet`, as
 --- long as the sound and the effect's tail
 fn applied[unit, s, from]
-    n = len[s.left] + sound.frames_in[s.rate, tail_of[unit]]
+    n = len[s.left] + sound.frames_in[s.rate, tail_of[unit, s.rate]]
     right = s.right
     if s.stereo
         right = _grown[s.right, n]
@@ -812,6 +822,25 @@ test each_echo_comes_a_render_quantum_after_its_delay[]
     _where_loud[slice[p.left, 0, 4000], 0.000001] eq [1000, 3128, 3256]
     _where_loud[slice[p.right, 0, 4000], 0.000001] eq [2000, 2128]
     abs[p.right[2128] - 0.5] lt 0.000001
+
+--- how loud an effect alone still is after its tail, against its loudest:
+--- a tone of `hz` stopped after 0.3 s, `from` seconds into the effect
+fn _left_after[unit, rate, hz, from]
+    xs = sin[(0.0 + range[int[0.3 * rate]]) * (2.0 * pi * hz / rate)]
+    s = sound.mono[rate, xs]
+    alone = with_wet[unit, 1.0]
+    heard = len[applied[alone, s, from].left]
+    whole = applied_over[alone, s, from, heard / rate + 1.0].left
+    max[abs[slice[whole, heard, len[whole]]]] / max[abs[whole]]
+
+test an_effect_rings_until_it_is_a_thousandth_of_itself[]
+    for rate in [8000.0, 16000.0]
+        _left_after[with_delay[chorus[], 0.0035, 0.8], rate, 440.0, 0.0] lt 0.0015
+        _left_after[with_delay[feedback_delay[], 0.01, 0.8], rate, 440.0, 0.0] lt 0.0015
+        _left_after[with_delay[ping_pong_delay[], 0.01, 0.8], rate, 440.0, 0.0] lt 0.0015
+        --- (its sweep at its lowest, 350 Hz, as the tone stops)
+        _left_after[phaser[], rate, 350.0, 1.2] lt 0.0015
+    abs[tail_of[feedback_delay[]] - (0.25 + 4.0 * 0.258)] lt 0.000001
 
 test an_effect_of_nothing_is_nothing[]
     s = sound.mono[8000.0, zeros[0]]
