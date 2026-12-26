@@ -24,7 +24,8 @@ struct Flight [at, turn, dragging, from_x, from_y, look_x, look_y]
 fn fly[c, id, lens_of, start, speed, turning]
     key = 'lory.controls.fly.`id`'
     f = recall[key, Flight[[0.0 + start[0], 0.0 + start[1], 0.0 + start[2]], [0.0, 0.0, 0.0, 1.0], false, 0.0, 0.0, 0.0, 0.0]]
-    f = flown[f, c]
+    c.events = _steering[c, key]
+    f = flown[f, c, speed = speed, turning = turning]
     remember[key, f]
     space.camera_placed[lens_of, space.compose[f.at, f.turn, [1.0, 1.0, 1.0]]]
 
@@ -33,8 +34,35 @@ fn _key[c, code]
         return 1.0
     0.0
 
---- the flight after a frame of the pointer's events and the keys held
-fn flown[f, c]
+--- the pointer that steers: the last one pressed on the scene
+struct Steering [by]
+
+--- the frame's events as the controls here take them: a wheel turned over
+--- the scene (the box `space.within` put it in, or the whole canvas),
+--- and one pointer's, from a press on the scene to its release — the last
+--- one pressed: another finger down on the page, or a press on a control
+--- beside the scene, steers nothing. `key` keeps which pointer it is
+fn _steering[c, key]
+    s = recall['`key`.by', Steering['']]
+    out = slice[c.events, 0, 0]
+    for ev in lory.events[c]
+        its = true
+        if ev.on eq 'down'
+            its = ev.device ne 'ray' and space._in_box[c, ev.x, ev.y]
+            if its
+                s.by = ev.id
+        if ev.on eq 'move' or ev.on eq 'up'
+            its = ev.id eq s.by
+        if ev.on eq 'wheel'
+            its = space._in_box[c, ev.x, ev.y]
+        if its
+            out = push[out, ev]
+    remember['`key`.by', s]
+    out
+
+--- the flight after a frame of the pointer's events and the keys held, at
+--- `speed` metres and `turning` radians a second
+fn flown[f, c, speed = 1.0, turning = 1.0]
     half_w = lory.width[c] / 2.0
     half_h = lory.height[c] / 2.0
     for ev in lory.events[c]
@@ -56,11 +84,11 @@ fn flown[f, c]
     pitch = _key[c, 'ArrowUp'] - _key[c, 'ArrowDown'] - f.look_y
     yaw = _key[c, 'ArrowLeft'] - _key[c, 'ArrowRight'] - f.look_x
     roll = _key[c, 'KeyQ'] - _key[c, 'KeyE']
-    flight_steered[f, [side, rise, back], [pitch, yaw, roll], dt]
+    flight_steered[f, [side * speed, rise * speed, back * speed], [pitch * turning, yaw * turning, roll * turning], dt]
 
---- the flight moved `go` (sideways, up, back: each -1 to 1, along the
---- camera's own axes) and turned `turn` (about its own x, y and z) for
---- `dt` seconds, at a metre and a radian a second
+--- the flight moved `go` (sideways, up, back: metres a second along the
+--- camera's own axes) and turned `turn` (about its own x, y and z: radians
+--- a second) for `dt` seconds
 fn flight_steered[f, go, turn, dt]
     a = turn[0] * dt * 0.5
     b = turn[1] * dt * 0.5
@@ -90,8 +118,8 @@ fn trackball[c, id, lens_of, target, from]
     key = 'lory.controls.trackball.`id`'
     t = [0.0 + target[0], 0.0 + target[1], 0.0 + target[2]]
     b = recall[key, Ball[[from[0] - t[0], from[1] - t[1], from[2] - t[2]], [0.0, 1.0, 0.0], t, false, 0.0, 0.0]]
-    for ev in lory.events[c]
-        if ev.on eq 'down' and ev.device ne 'ray'
+    for ev in _steering[c, key]
+        if ev.on eq 'down'
             b.dragging = true
             b.last_x = ev.x
             b.last_y = ev.y
@@ -157,20 +185,29 @@ struct Dragged [places, held, point, facing, offset]
 fn drag[c, id, cam, form, places]
     key = 'lory.controls.drag.`id`'
     d = recall[key, Dragged[places, -1, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]]
+    --- (things added or gone: the held one's number may be another's now)
     if len[d.places] ne len[places]
         d.places = places
+        d.held = -1
     r = space.pointer_ray[c, cam]
     w = cam.world
     toward_eye = _unit[[w[8], w[9], w[10]]]
-    for ev in lory.events[c]
-        if ev.on eq 'down' and ev.device ne 'ray'
-            d = taken[d, r, form, toward_eye]
+    for ev in _steering[c, key]
+        --- (taken where it was pressed: by the frame's end the pointer may
+        --- have left it)
+        if ev.on eq 'down'
+            d = taken[d, _ray_at[c, cam, ev.x, ev.y], form, toward_eye]
         if ev.on eq 'up' or ev.on eq 'leave'
             d.held = -1
     if d.held gte 0
         d = moved_to[d, r]
     remember[key, d]
     d
+
+--- the ray through a place on the canvas, through a camera
+fn _ray_at[c, cam, x, y]
+    b = space._frame_box[c]
+    space.ray_from[cam, (x - b[0]) / b[2] * 2.0 - 1.0, 1.0 - (y - b[1]) / b[3] * 2.0]
 
 --- the drag after a press along the ray: the nearest thing met taken
 --- there, its plane facing `facing`
@@ -257,3 +294,64 @@ test a_thing_is_taken_and_dragged_over_the_plane_facing_the_eye[]
     abs[moved.places[0][2]] lt 0.000001
     moved.places[1] eq [3.0, 0.0, 0.0]
     taken[d, space.Ray[[0.0, 5.0, 10.0], [0.0, 0.0, -1.0], true], box, [0.0, 0.0, 1.0]].held eq -1
+
+--- a frame of 900 by 700 `t` milliseconds in, and an event of a pointer
+fn _frame_of[t, given, pointers]
+    lory.begin[json['{"t": `t`, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [`given`], "pointers": [`pointers`], "controllers": [], "said": []}']]
+
+fn _by[on, id, x, y]
+    '{"type": "`on`", "device": "touch", "id": `id`, "x": `x`, "y": `y`, "button": 0}'
+
+fn _wheel_at[x, y, dy]
+    '{"type": "wheel", "device": "mouse", "x": `x`, "y": `y`, "dx": 0, "dy": `dy`}'
+
+--- a flight goes at the speed and turns at the rate it is given (both had
+--- been one, whatever a program asked)
+test a_flight_goes_as_fast_as_it_is_asked_to[]
+    lens_of = space.lens[50.0, 1.0, 0.1, 100.0]
+    held = '{"type": "key", "key": "w", "code": "KeyW"}, {"type": "key", "key": "ArrowLeft", "code": "ArrowLeft"}'
+    c = _frame_of[0, held, '']
+    fly[c, 'fast', lens_of, [0.0, 0.0, 0.0], 4.0, 0.0]
+    fly[c, 'turning', lens_of, [0.0, 0.0, 0.0], 0.0, 0.5]
+    lory.end[c]
+    c = _frame_of[100, '', '']
+    on = fly[c, 'fast', lens_of, [0.0, 0.0, 0.0], 4.0, 0.0].world
+    abs[on[14] + 0.4] lt 0.000001
+    turned = fly[c, 'turning', lens_of, [0.0, 0.0, 0.0], 0.0, 0.5].world
+    turned[14] eq 0.0
+    --- (a twentieth of a radian to the left: its own x axis runs that far
+    --- behind the scene's)
+    abs[turned[2] + sin[0.05]] lt 0.0001
+    lory.end[_frame_of[116, '{"type": "keyup", "key": "w", "code": "KeyW"}, {"type": "keyup", "key": "ArrowLeft", "code": "ArrowLeft"}', '']]
+
+--- a scene in a box of the page is turned by what is done in the box: a
+--- press on the page beside it, or a wheel there, leaves it, and so does a
+--- second finger set down beside it
+test a_scene_in_a_box_is_steered_from_its_box_alone[]
+    lens_of = space.lens[50.0, 1.0, 0.1, 100.0]
+    boxed = [400.0, 0.0, 500.0, 700.0]
+    still = trackball[space.within[_frame_of[0, '', ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world
+    beside = join[[_by['down', 1, 100, 100], _by['move', 1, 200, 100], _by['up', 1, 200, 100], _wheel_at[100, 100, 300]], ', ']
+    trackball[space.within[_frame_of[0, beside, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world eq still
+    pressed = join[[_by['down', 1, 500, 100], _by['down', 2, 100, 600], _by['move', 2, 300, 600]], ', ']
+    trackball[space.within[_frame_of[0, pressed, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world eq still
+    --- (the finger on it turns it still, once the other has gone)
+    after = join[[_by['up', 2, 300, 600], _by['move', 1, 600, 100]], ', ']
+    turned = trackball[space.within[_frame_of[0, after, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world
+    turned[12] lt -1.0
+
+--- a thing is taken where the press was made, though the pointer has left
+--- it by the frame's end, and a thing gone is held no more
+test a_thing_is_taken_where_it_was_pressed_and_let_go_when_it_is_gone[]
+    lens_of = space.lens[50.0, 900.0 / 700.0, 0.1, 100.0]
+    cam = space.camera_at[lens_of, [0.0, 0.0, 10.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    form = space.triangles[space.box[1.0, 1.0, 1.0]]
+    one = push[[], [3.0, 0.0, 0.0]]
+    two = push[push[[], [0.0, 0.0, 0.0]], [3.0, 0.0, 0.0]]
+    quick = join[[_by['down', 1, 450, 350], _by['move', 1, 650, 350]], ', ']
+    d = drag[_frame_of[0, quick, '{"x": 650, "y": 350, "down": true}'], 'quick', cam, form, two]
+    d.held eq 0
+    d.places[0][0] gt 1.0
+    fewer = drag[_frame_of[0, '', '{"x": 650, "y": 350, "down": true}'], 'quick', cam, form, one]
+    fewer.held eq -1
+    fewer.places[0] eq [3.0, 0.0, 0.0]
