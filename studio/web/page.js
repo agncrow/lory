@@ -122,12 +122,17 @@ function text_of(app, file) {
 // A file changed since by another hand (another window of the designer, an editor), or one that stood
 // where a page or a flow is made here, is not written over unseen: nothing is saved, and the reader is
 // told. The next Save writes this page's, and the other is kept in the design's .removed/. One that
-// cannot be read holds more than this page shows of it: it is never written over, only left out.
+// cannot be read holds more than this page shows of it: it is never written over, only left out. Where
+// what stands there cannot be told at all, as with a file of the design that is no text, nothing is
+// saved until it can.
 async function look_at_disk() {
   const told = [];
   for (const at of new Set([...st.dirty].map((key) => S.app_of(st.model, key.split('::')[0]).at))) {
     let there;
-    try { there = (await (await helper('/spec/all?at=' + at)).json()).files || {}; } catch (e) { continue; } // (what is wrong, the write says)
+    try { there = (await (await helper('/spec/all?at=' + at)).json()).files || {}; } catch (e) {
+      if (/the helper has no/.test(e.message)) continue; // (one from before it was asked so)
+      throw new Error('what stands on disk is not read, and nothing is written over it unseen: ' + e.message);
+    }
     for (const key of st.dirty) {
       const [id, file] = key.split('::'), app = S.app_of(st.model, id), text = there[file];
       if (app.at !== at) continue;

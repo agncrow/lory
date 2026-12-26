@@ -18,7 +18,8 @@ nothing on disk that the page has not read is written over unseen.
 4. A file another hand changed since the page read it (a page, data.yaml, a
    query), and one that stands where a new page's would, is not written over:
    nothing is saved and the status says which file; the next Save writes the
-   page's own and keeps the other in .removed/.
+   page's own and keeps the other in .removed/. Nor is it while a file of the
+   design that is no text keeps the helper from telling what stands there.
 5. A file that cannot be written does not keep the others from being saved,
    and stays to be saved itself.
 6. An import's query that is no queries/NAME.sql is said, and is no file to
@@ -276,6 +277,15 @@ def another_hand(me, ck):
     me.type('dp.im.sql', 'SELECT 3 AS third_words')
     told('A query', QUERY, changed(QUERY), 'third_words', kept=False)
     me.data_shut()
+    me.element('clock', 'clock-on')
+    me.type('props.label', 'Counting, beside a file that is no text')
+    hand, no_text = changed('pages/clock.yaml'), os.path.join(me.copy, 'design', 'pages', 'half-written.yaml')
+    with open(no_text, 'wb') as f:
+        f.write(b'page: \xff\xfe\n')
+    said = me.save()
+    ck.that(hand in me.on_disk('pages/clock.yaml') and said.startswith('not saved'), 'beside a file that is no text, a page changed on disk is not written over (%s)' % said[:110])
+    os.remove(no_text)
+    told('That file gone', 'pages/clock.yaml', hand, 'Counting, beside a file that is no text')
 
 
 def one_fails(me, ck):
