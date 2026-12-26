@@ -12,8 +12,8 @@
 --- or a part of it, a password too short) are worded here as a browser
 --- words them, so a reader meets the words they know. Lory's gui tells
 --- no field's leaving, so the example follows where the reader is from the
---- presses and Tab it is handed: a press outside the field the reader is
---- in leaves it.
+--- control that holds the focus after each frame (`gui.focused_id`): one
+--- gone from a field, by a press elsewhere or by Tab, has left it.
 use lory
 use lory.gui
 
@@ -196,53 +196,31 @@ fn _moved[s, to, at]
     s
 
 --- the checks whose answers have come by `at`, in the order they were
---- asked: a message shows, and a submission waiting goes on
+--- asked: a message shows, and a submission waiting goes on. An answer
+--- about an address the field no longer holds says nothing of the one it
+--- holds now, and is dropped; a submission that waited on it asks again.
 fn before[s, at]
     while len[s.waiting] gt 0 and s.waiting[0].due lte at
         w = s.waiting[0]
         s.waiting = slice[s.waiting, 1, len[s.waiting]]
-        message = answered[w.value]
-        if message eq ''
-            message = native['email', s.fields[0].value]
-        s = _checked[s, 'email', message]
-        if w.submit
-            failed = false
-            if message ne ''
-                s = _put_in[s, 'email', w.due]
-                failed = true
-            s = _submitted[s, 1, failed, w.due]
+        if w.value eq s.fields[0].value
+            message = answered[w.value]
+            s = _checked[s, 'email', message]
+            if w.submit
+                if message ne ''
+                    s = _put_in[s, 'email', w.due]
+                s = _submitted[s, 1, message ne '', w.due]
+        else if w.submit
+            s = _submitted[s, 0, false, w.due]
     s
 
---- the control at a point of the page (CSS pixels), '' where none is
-fn _control_at[boxes, x, y]
-    ids = push[_names[], 'submit']
-    at = for name in ids
-        id = 'forms.`name`'
-        if id in boxes
-            b = boxes[id]
-            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
-                name
-    if len[at] eq 0
-        return ''
-    at[0]
-
---- the control Tab moves to from `from` (Shift: back), '' past the ends
-fn _tabbed_from[from, back]
-    order = push[_names[], 'submit']
-    i = 0
-    found = -1
-    while i lt len[order]
-        if order[i] eq from
-            found = i
-        i = i + 1
-    if found lt 0
-        return ''
-    next = found + 1
-    if back
-        next = found - 1
-    if next lt 0 or next gte len[order]
-        return ''
-    order[next]
+--- the form's control that holds the focus, '' where none does
+fn _reader_in[]
+    id = gui.focused_id[]
+    for name in push[_names[], 'submit']
+        if id eq 'forms.`name`'
+            return name
+    ''
 
 --- a failed field's mark: a line in the look's danger colour under it
 fn marked[d]
@@ -273,13 +251,6 @@ fn tree[s, at, dark]
     gui.column[concat[[gui.text['Sign up', 26.0]], blocks, [gui.button['forms.submit', 'Submit']]], gap = 12.0]
 
 fn after[s, shown, at]
-    c = shown.canvas
-    k = lory.px[c]
-    for e in lory.events[c]
-        if e.on eq 'down'
-            s = _moved[s, _control_at[shown.boxes, e.x / k, e.y / k], at]
-        if e.on eq 'key' and e.key eq 'Tab'
-            s = _moved[s, _tabbed_from[s.focus, e.shift], at]
     for e in shown.events
         i = 0
         while i lt 3
@@ -291,11 +262,12 @@ fn after[s, shown, at]
                 if s.fields[i].error ne ''
                     s.fields[i].error = ''
                     s.fields[i].glow = false
-            --- (Enter in a field submits the form)
-            if e.id eq 'forms.`name`' and e.act eq 'submit'
-                s = _submitted[s, 0, false, at]
             i = i + 1
-        if e.id eq 'forms.submit' and e.act eq 'press'
+    --- (a field typed in and left in one frame is checked as typed)
+    s = _moved[s, _reader_in[], at]
+    for e in shown.events
+        --- (Enter in a field submits the form, as its button does)
+        if e.act eq 'submit' or (e.id eq 'forms.submit' and e.act eq 'press')
             s = _submitted[s, 0, false, at]
     s
 
@@ -309,9 +281,10 @@ fn seen[s, at]
     g = join[glows, ', ']
     '{"t": `encode[at]`, "errors": {`e`}, "glow": {`g`}, "focus": `encode[s.focus]`, "logged": `encode[s.logged]`}'
 
---- a page 1000 by 900 at `t` ms with no input, as the page hands a frame
-fn _page[t]
-    json['{"t": `t`, "width": 1000, "height": 900, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1000, "height": 900, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']
+--- a page 1000 by 900 at `t` ms with the input given, as the page hands a
+--- frame
+fn _page[t, given]
+    json['{"t": `t`, "width": 1000, "height": 900, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1000, "height": 900, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']
 
 test an_address_is_checked_part_by_part[]
     email_said['abc'] eq 'Please include an \'@\' in the email address. \'abc\' is missing an \'@\'.'
@@ -335,6 +308,36 @@ test a_taken_address_is_told_when_the_server_answers[]
     before[s, 199.0].fields[0].error eq ''
     before[s, 200.0].fields[0].error eq 'mary@example.com is already being used'
 
+test an_answer_about_an_address_changed_since_is_dropped[]
+    s = fresh[0.0]
+    s.fields[0].value = 'mary@example.com'
+    s.focus = 'email'
+    s = _moved[s, 'password', 0.0]
+    s.fields[0].value = 'new@person.org'
+    s = before[s, 200.0]
+    s.fields[0].error eq ''
+    len[s.waiting] eq 0
+    --- (submitted, then changed: the address there now is asked about)
+    s.fields[1].value = 'abcdefgh'
+    s.fields[2].value = 'abcdefgh'
+    s.password = 'abcdefgh'
+    s.fields[0].value = 'mary@example.com'
+    s = _submitted[s, 0, false, 1000.0]
+    s.fields[0].value = 'new@person.org'
+    s = before[s, 1200.0]
+    len[s.logged] eq 0
+    before[s, 1400.0].logged eq ['Done']
+
+test a_field_reached_and_left_by_tab_is_checked[]
+    gui.unfocus[]
+    s = fresh[0.0]
+    for i in range[2]
+        shown = gui.show[lory.begin[_page[16.0 * i, '[{"type": "key", "key": "Tab", "code": "Tab"}]']], tree[s, 0.0, false]]
+        s = after[s, shown, 16.0 * i]
+        lory.end[shown.canvas]
+    s.focus eq 'password'
+    s.fields[0].error eq 'Please fill out this field.'
+
 test a_sound_form_logs_done_once_the_server_has_answered[]
     gui.unfocus[]
     s = fresh[0.0]
@@ -350,6 +353,6 @@ test its_fields_are_drawn[]
     s = fresh[0.0]
     s.fields[1].glow = true
     s.fields[1].error = 'Please fill out this field.'
-    shown = gui.show[lory.begin[_page[0.0]], tree[s, 0.0, false]]
+    shown = gui.show[lory.begin[_page[0.0, '[]']], tree[s, 0.0, false]]
     'forms.confirmpassword' in shown.boxes
     'forms.submit' in shown.boxes
