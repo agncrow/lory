@@ -697,9 +697,13 @@ fn arrows_off[length, page, disabled = false]
 --- them, or with `visible` 0 as many as fit its width, `wide` or the width
 --- it stood at the frame before), the `page` shown filled; each is a stop
 --- of Tab, and pressing one (or Enter or space on it) tells `page` with
---- the page it goes to, as Left and Right do on any of them; the arrows
+--- the page it goes to, as Left and Right do on any of them (the focus
+--- goes to the page shown once the button it is on is set aside, or not
+--- among those shown any more); the arrows
 --- before the first page and after the last are set aside, and all of it
 --- where `disabled`. `first_last` adds arrows to the first and last page.
+--- From a `page` that is none of the pages there are (a list grown
+--- shorter), each goes to one that is.
 fn pagination[id, length, page, visible = 0, wide = 0.0, first_last = false, disabled = false, size = 40.0]
     items = pages_shown[length, page, visible]
     if visible lte 0
@@ -711,20 +715,48 @@ fn pagination[id, length, page, visible = 0, wide = 0.0, first_last = false, dis
         else
             items = pages_shown[length, page, 7]
     off = arrows_off[length, page, disabled]
+    if not disabled
+        _focus_kept[id, items, page, off]
     kids = _none[]
     if first_last
         kids = push[kids, _page_part['`id`:first', 'first', 1, id, length, page, off[0], size]]
-    kids = push[kids, _page_part['`id`:prev', 'chevron_left', page - 1, id, length, page, off[0], size]]
+    kids = push[kids, _page_part['`id`:prev', 'chevron_left', _among_pages[page - 1, length], id, length, page, off[0], size]]
     for one in items
         if one eq 0
             kids = push[kids, gui.drawn['', 0.0, size, size, _page_painter, words = _packed[['…', '', '', '', '']]]]
         else
             kids = push[kids, _page_part['`id`:p`one`', '', one, id, length, page, disabled, size]]
-    kids = push[kids, _page_part['`id`:next', 'chevron_right', page + 1, id, length, page, off[1], size]]
+    kids = push[kids, _page_part['`id`:next', 'chevron_right', _among_pages[page + 1, length], id, length, page, off[1], size]]
     if first_last
         kids = push[kids, _page_part['`id`:last', 'last', length, id, length, page, off[1], size]]
     row = gui.row[kids, gap = 4.0, align = 'center']
     display.grounded[id, gui.column[[row], gap = 0.0, align = 'center'], 'none', 'none']
+
+--- the page, or the nearest to it there is (the first, where there are
+--- none)
+fn _among_pages[page, length]
+    max[1, min[page, length]]
+
+--- the focus given to the page shown's button from an arrow that is set
+--- aside now, or a page's button not among those shown any more: neither
+--- answers a key, and the arrows go on from the page shown
+fn _focus_kept[id, items, page, off]
+    on = gui.focused_id[]
+    if not starts[on, '`id`:'] or not (page in items)
+        return on
+    lost = false
+    if on eq '`id`:first' or on eq '`id`:prev'
+        lost = off[0]
+    if on eq '`id`:next' or on eq '`id`:last'
+        lost = off[1]
+    mark = '`id`:p'
+    if starts[on, mark]
+        n = _whole[slice[on, len[mark], len[on]]]
+        if on eq '`mark``n`' and not (n in items)
+            lost = true
+    if lost
+        return gui.focus_only['`mark``page`']
+    on
 
 fn _page_part[part, glyph, target, id, length, page, off, size]
     words = str[target]
@@ -764,9 +796,9 @@ fn _page_painter[d]
     length = d.lo
     page = d.hi
     if _typed[d, 'ArrowLeft'] and page gt 1.0
-        return _told[d, owner, act, '', page - 1.0]
+        return _told[d, owner, act, '', max[1.0, min[page - 1.0, length]]]
     if _typed[d, 'ArrowRight'] and page lt length
-        return _told[d, owner, act, '', page + 1.0]
+        return _told[d, owner, act, '', max[1.0, page + 1.0]]
     d
 
 --- ---- pagination in windows ----
@@ -1602,6 +1634,44 @@ test a_pagination_tells_the_page_pressed_and_its_keys_step[]
     fit = _shown[_away[], fitting]
     'fit:p2' in fit.boxes and 'fit:p20' in fit.boxes
     not ('fit:p3' in fit.boxes)
+
+fn _paged[given, length, page, visible]
+    _shown[_frame_t[0, given, '[]'], gui.column[[pagination['pages', length, page, visible], gui.button['after', 'After']]]]
+
+--- Right goes on page by page past the window it began in, the focus
+--- going to the page shown as its own button leaves it; pressed to the
+--- last page, the arrow on gives the focus to that page, whose Left goes
+--- back
+test a_paginations_arrows_go_on_as_its_window_moves[]
+    _fresh[]
+    laid = _paged[_press[899.0, 699.0], 20, 5, 7]
+    b = laid.boxes['pages:p5']
+    _paged[_press[b[0] + 5.0, b[1] + 5.0], 20, 5, 7]
+    page = 5
+    while page lt 20
+        told = _event_of[_paged['[{"type": "key", "key": "ArrowRight", "code": "ArrowRight"}]', 20, page, 7], 'pages', 'page']
+        told.num eq page + 1.0
+        page = page + 1
+    b = _paged['[]', 20, 19, 7].boxes['pages:next']
+    _event_of[_paged[_press[b[0] + 5.0, b[1] + 5.0], 20, 19, 7], 'pages', 'page'].num eq 20.0
+    gui.focused_id[] eq 'pages:next'
+    _paged['[]', 20, 20, 7]
+    gui.focused_id[] eq 'pages:p20'
+    _event_of[_paged['[{"type": "key", "key": "ArrowLeft", "code": "ArrowLeft"}]', 20, 20, 7], 'pages', 'page'].num eq 19.0
+
+--- a page past the last (the list grown shorter) or before the first:
+--- the arrows go to pages there are
+test a_pagination_out_of_its_pages_goes_to_one_there_is[]
+    _fresh[]
+    for one in [[10, 15, 10], [2, 5, 2], [0, 3, 1]]
+        laid = _paged[_press[899.0, 699.0], one[0], one[1], 7]
+        b = laid.boxes['pages:prev']
+        _event_of[_paged[_press[b[0] + 5.0, b[1] + 5.0], one[0], one[1], 7], 'pages', 'page'].num eq 0.0 + one[2]
+    b = _paged[_press[899.0, 699.0], 10, -3, 7].boxes['pages:next']
+    _event_of[_paged[_press[b[0] + 5.0, b[1] + 5.0], 10, -3, 7], 'pages', 'page'].num eq 1.0
+    b = _paged['[]', 10, 15, 7].boxes['pages:p8']
+    _paged[_press[b[0] + 5.0, b[1] + 5.0], 10, 15, 7]
+    _event_of[_paged['[{"type": "key", "key": "ArrowLeft", "code": "ArrowLeft"}]', 10, 15, 7], 'pages', 'page'].num eq 10.0
 
 --- pages in windows: each button tells the page it moves to, for the
 --- program to take or refuse
