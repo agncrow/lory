@@ -1202,11 +1202,20 @@ fn broken_rule[g, k, row, column, v]
     if r.listed and not (words in choices_of[g, k, row, column])
         return 'must be one of the choices'
     if r.unique
-        for other in k.display
-            if other.id ne row and not dt.is_group[other]
-                if cell_words[cell_value[g, k, other.id, column]] eq words
+        --- (every row of the data, those a filter hides or a closed group
+        --- holds too)
+        c = _column_in[g, k, column]
+        for other in k.models.core.flat
+            if other.id ne row
+                if cell_words[_held_in[g, other, c]] eq words
                     return 'must be unique'
     ''
+
+--- a column by its id, drawn or hidden
+fn _column_in[g, k, id]
+    if id in k.places
+        return k.columns[k.places[id]]
+    dt.column_of[k.table, id]
 
 --- a value as a column holds what was typed: a number for a number's
 --- editor (text where it reads as none, for its rule to refuse; no value
@@ -1227,69 +1236,140 @@ fn typed_value[g, column, words]
         return dt.truth[words eq 'true']
     dt.words[words]
 
-fn _with_cell[rows, id, column, v]
-    out = rows
-    i = 0
-    while i lt len[out]
-        r = out[i]
-        if r.id eq id
-            r.cells = set[r.cells, column, v]
-            out[i] = r
-        else if len[r.subs] gt 0
-            r.subs = _with_cell[r.subs, id, column, v]
-            out[i] = r
-        i = i + 1
-    out
-
-fn _column_key[k, column]
-    if column in k.places
-        return k.columns[k.places[column]].key
-    column
-
 --- The grid with a cell set to a value (an edit, a paste, a feed): held
 --- as a draft where edits wait to be saved, else written into its row;
 --- checked by its column's rules; known as changed; and the cells its
---- relations rule cleared where their value is no longer a choice.
+--- relations rule cleared where their value is no longer a choice. The
+--- rules other cells broke are looked at again, as this one may have
+--- mended them. A row the table no longer holds takes no edit.
 fn cell_set[g, k, row, column, v]
-    key = _key_of[row, column]
+    _cells_set[g, k, [change[row, column, v]], false]
+
+--- Cells set one after another; with `asked`, those of them that may be
+--- edited when their turn comes, as a paste and a clear ask. Each waits as
+--- a draft until the last is set, where the checks of the next read it,
+--- and the rows are then written once, unless edits wait to be saved.
+fn _cells_set[g, k, changes, asked]
     if g.sheet.columns gt 0
-        name = _sheet_cell[g, row, column]
-        if name eq ''
-            return g
-        g.sheet = sheet_set[g.sheet, name, cell_words[v]]
-        g.table = _sheet_shown[g.table, g.sheet]
-        e = g.edits
-        e.changed = set[e.changed, key, true]
-        g.edits = e
-        return g
+        return _sheet_cells_set[g, k, changes, asked]
+    if not g.drafts and _reads_others[g]
+        --- (the layout given may be from before an earlier edit)
+        return _table_cells_set[g, grid_laid[g], changes, asked]
+    _table_cells_set[g, k, changes, asked]
+
+fn _table_cells_set[g, k, changes, asked]
+    rows = _no_texts[]
+    for ch in changes
+        rows = push[rows, ch.row]
+    held = _rows_held[g.table, rows]
+    waiting = g.edits.drafts
+    i = 0
+    while i lt len[changes]
+        ch = changes[i]
+        if ch.row in held and (not asked or editable[g, k, ch.row, ch.column])
+            g = _cell_put[g, k, ch.row, ch.column, ch.value]
+        i = i + 1
+    g = _errors_mended[g, k]
     if g.drafts
-        e = g.edits
-        e.drafts = set[e.drafts, key, v]
-        g.edits = e
-    else
-        t = g.table
-        t.rows = _with_cell[t.rows, row, _column_key[k, column], v]
-        g.table = t
-    e = g.edits
-    e.changed = set[e.changed, key, true]
-    g.edits = e
-    k2 = k
-    if not g.drafts
-        k2 = grid_laid[g]
-    why = broken_rule[g, k2, row, column, v]
-    e = g.edits
+        return g
+    made = _no_texts[]
+    for key in keys[g.edits.drafts]
+        if not (key in waiting)
+            made = push[made, key]
+    _drafts_written[g, made]
+
+fn _sheet_cells_set[g, k, changes, asked]
+    i = 0
+    while i lt len[changes]
+        ch = changes[i]
+        name = _sheet_cell[g, ch.row, ch.column]
+        if name ne '' and (not asked or editable[g, k, ch.row, ch.column])
+            g.sheet = sheet_set[g.sheet, name, cell_words[ch.value]]
+            g.edits.changed[_key_of[ch.row, ch.column]] = true
+        i = i + 1
+    g.table = _sheet_shown[g.table, g.sheet]
+    g
+
+--- whether a cell's checks read other cells: a unique column's do, and a
+--- relation's
+fn _reads_others[g]
+    for s in g.specs
+        if s.rules.unique
+            return true
+    len[g.relations] gt 0
+
+fn _cell_put[g, k, row, column, v]
+    key = _key_of[row, column]
+    g.edits.drafts[key] = v
+    g.edits.changed[key] = true
+    why = broken_rule[g, k, row, column, v]
     if why ne ''
-        e.errors = set[e.errors, key, why]
-    else if key in e.errors
-        e.errors = del[e.errors, key]
-    g.edits = e
+        g.edits.errors[key] = why
+    else if key in g.edits.errors
+        g.edits.errors = del[g.edits.errors, key]
     for rel in g.relations
         if rel.source eq column
-            now_choices = choices_of[g, k2, row, rel.target]
-            held = cell_words[cell_value[g, k2, row, rel.target]]
-            if held ne '' and len[now_choices] gt 0 and not (held in now_choices)
-                g = cell_set[g, k2, row, rel.target, dt.words['']]
+            now_choices = choices_of[g, k, row, rel.target]
+            now_held = cell_words[cell_value[g, k, row, rel.target]]
+            if now_held ne '' and len[now_choices] gt 0 and not (now_held in now_choices)
+                g = _cell_put[g, k, row, rel.target, typed_value[g, rel.target, '']]
     g
+
+--- the grid with the rules its cells broke looked at again: an edit mends
+--- another cell's where the two held the same words in a unique column,
+--- or where it decides the other's choices
+fn _errors_mended[g, k]
+    for key in keys[g.edits.errors]
+        if key ne '' and _row_of_key[key] in k.models.found
+            parts = split[key, '\t']
+            why = broken_rule[g, k, parts[0], parts[1], cell_value[g, k, parts[0], parts[1]]]
+            if why eq ''
+                g.edits.errors = del[g.edits.errors, key]
+            else
+                g.edits.errors[key] = why
+    g
+
+--- the name a column's cells are held by in its rows
+fn _column_key[t, id]
+    c = dt.column_of[t, id]
+    if c.key ne ''
+        return c.key
+    id
+
+--- the grid with these drafts written into their rows, drafts no longer
+fn _drafts_written[g, made]
+    if len[made] eq 0
+        return g
+    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
+    for key in made
+        parts = split[key, '\t']
+        changes = push[changes, change[parts[0], _column_key[g.table, parts[1]], g.edits.drafts[key]]]
+        g.edits.drafts = del[g.edits.drafts, key]
+    --- (the table is taken out and put back: a table that may fail, its rows
+    --- read from a file, has no field a compiled program could set in place)
+    t = g.table
+    t.rows = _changed_rows[t.rows, _by_row[changes], _no_flashes[], 0.0].rows
+    g.table = t
+    g
+
+fn _marked_held[rows, wanted, held]
+    for r in rows
+        if r.id in wanted
+            held = set[held, r.id, true]
+        if len[r.subs] gt 0
+            held = _marked_held[r.subs, wanted, held]
+    held
+
+--- Which of these ids are of rows the table holds, sub-rows too. A table
+--- given a page of its rows at a time, or those of a filter, may hold the
+--- rest elsewhere: every id is then taken for a row's.
+fn _rows_held[t, ids]
+    wanted = map['' = true]
+    for id in ids
+        wanted = set[wanted, id, true]
+    if t.options.manual_pages or t.options.manual_filtering
+        return wanted
+    _marked_held[t.rows, wanted, del[map['' = true], '']]
 
 --- whether a cell was changed since the last save
 fn cell_dirty[g, row, column]
@@ -1305,14 +1385,23 @@ fn cell_error[g, row, column]
 fn _row_of_key[key]
     split[key, '\t'][0]
 
---- the ids of the rows with a changed cell, in the order they first changed
+--- the ids of the rows with a changed cell that the table still holds, in
+--- the order of the ids as text
 fn dirty_rows[g]
-    out = _no_texts[]
+    ids = _no_texts[]
+    seen = map['' = true]
     for key in keys[g.edits.changed]
-        if key ne ''
-            r = _row_of_key[key]
-            if not (r in out)
-                out = push[out, r]
+        r = _row_of_key[key]
+        if not (r in seen)
+            seen = set[seen, r, true]
+            ids = push[ids, r]
+    if len[ids] eq 0
+        return ids
+    held = _rows_held[g.table, ids]
+    out = _no_texts[]
+    for id in ids
+        if id in held
+            out = push[out, id]
     out
 
 --- whether a row has a changed cell
@@ -1320,10 +1409,17 @@ fn row_dirty[g, row]
     row in dirty_rows[g]
 
 --- whether the edits may be saved: none breaks a rule (of one row, or
---- of all of them)
+--- of all of them; a row the table no longer holds is not asked)
 fn can_save[g, row = '']
+    broken = _no_texts[]
     for key in keys[g.edits.errors]
         if key ne '' and (row eq '' or _row_of_key[key] eq row)
+            broken = push[broken, _row_of_key[key]]
+    if len[broken] eq 0
+        return true
+    held = _rows_held[g.table, broken]
+    for id in broken
+        if id in held
             return false
     true
 
@@ -1337,28 +1433,24 @@ fn _saved_keys[g, row]
 --- The grid with its edits saved, all of them or one row's (`row`): each
 --- draft written into its row, and the cells known as changed no longer.
 --- Edits that break a rule are not saved: the grid is answered as it was.
+--- Those of a row the table no longer holds are let go.
 fn saved[g, row = '']
     if not can_save[g, row]
         return g
-    k = grid_laid[g]
-    t = g.table
-    e = g.edits
+    made = _no_texts[]
     for key in _saved_keys[g, row]
-        if key in e.drafts
-            parts = split[key, '\t']
-            t.rows = _with_cell[t.rows, parts[0], _column_key[k, parts[1]], e.drafts[key]]
-            e.drafts = del[e.drafts, key]
-        e.changed = del[e.changed, key]
-    if row eq ''
-        e.added = _no_texts[]
-    else
-        kept = _no_texts[]
-        for a in e.added
+        if key in g.edits.drafts
+            made = push[made, key]
+        if key in g.edits.errors
+            g.edits.errors = del[g.edits.errors, key]
+        g.edits.changed = del[g.edits.changed, key]
+    g = _drafts_written[g, made]
+    kept = _no_texts[]
+    if row ne ''
+        for a in g.edits.added
             if a ne row
                 kept = push[kept, a]
-        e.added = kept
-    g.table = t
-    g.edits = e
+    g.edits.added = kept
     g
 
 --- the grid with its drafts let go and their rule breaks forgotten
@@ -1707,18 +1799,17 @@ fn pasted[g, k, t]
         return g
     er = len[data] + sr - 1
     ec = min[len[data[0]] + sc, len[k.columns]] - 1
-    g = _batch_begun[g]
+    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
     r = 0
     while r + sr lte er and r + sr lt len[k.page]
         c = 0
         while c + sc lte ec
-            row = k.page[r + sr].id
             column = k.columns[c + sc].id
-            if c lt len[data[r]] and editable[g, k, row, column]
-                g = cell_set[g, k, row, column, typed_value[g, column, data[r][c]]]
+            if c lt len[data[r]]
+                changes = push[changes, change[k.page[r + sr].id, column, typed_value[g, column, data[r][c]]]]
             c = c + 1
         r = r + 1
-    g = _batch_ended[g]
+    g = _batch_ended[_cells_set[_batch_begun[g], k, changes, true]]
     a = _spot_at[k, sr, sc]
     z = _spot_at[k, min[er, len[k.page] - 1], ec]
     g.sel = [Range[a.row, a.column, z.row, z.column, false]]
@@ -1732,18 +1823,16 @@ fn cleared[g, k]
     b = _acted_on[g, k]
     if b.top lt 0 or b.left lt 0
         return g
-    g = _batch_begun[g]
+    changes = slice[[Change['', '', dt.missing[]]], 0, 0]
     r = b.top
     while r lte b.bottom
         c = b.left
         while c lte b.right
-            row = k.page[r].id
             column = k.columns[c].id
-            if editable[g, k, row, column]
-                g = cell_set[g, k, row, column, typed_value[g, column, '']]
+            changes = push[changes, change[k.page[r].id, column, typed_value[g, column, '']]]
             c = c + 1
         r = r + 1
-    _batch_ended[g]
+    _batch_ended[_cells_set[_batch_begun[g], k, changes, true]]
 
 --- the grid editing its focused cell, its editor holding the cell's words
 --- (nothing where the cell may not be edited)
@@ -2354,15 +2443,35 @@ fn time_set[g, ms]
     g.now = ms
     g
 
---- a change a feed makes to a cell
+--- A change a feed makes to a cell. (A Change made of a value that can
+--- fail makes the cells of every row values that can: pass it through here,
+--- where the call is what fails.)
 fn change[row, column, value]
     Change[row, column, value]
 
+--- changes by the row each is of
+fn _by_row[changes]
+    by_row = map['' = slice[[Change['', '', dt.missing[]]], 0, 0]]
+    for ch in changes
+        list = slice[[Change['', '', dt.missing[]]], 0, 0]
+        if ch.row in by_row
+            list = by_row[ch.row]
+        by_row = set[by_row, ch.row, push[list, ch]]
+    by_row
+
+--- rows with changes made to them and to the rows under them, and the
+--- flashes that leaves: only a row that is changed, or that has rows under
+--- it, is taken out and put back
 fn _changed_rows[rows, by_row, flashes, at_ms]
     out = rows
+    places = []
     i = 0
-    while i lt len[out]
-        r = out[i]
+    for r in rows
+        if r.id in by_row or len[r.subs] gt 0
+            places = push[places, i]
+        i = i + 1
+    for at in places
+        r = out[at]
         if r.id in by_row
             for ch in by_row[r.id]
                 way = 0
@@ -2375,14 +2484,11 @@ fn _changed_rows[rows, by_row, flashes, at_ms]
                             way = -1
                 r.cells = set[r.cells, ch.column, ch.value]
                 flashes = set[flashes, _key_of[r.id, ch.column], Flash[at_ms, way]]
-            out[i] = r
         if len[r.subs] gt 0
             inner = _changed_rows[r.subs, by_row, flashes, at_ms]
-            r = out[i]
             r.subs = inner.rows
-            out[i] = r
             flashes = inner.flashes
-        i = i + 1
+        out[at] = r
     Fed[out, flashes]
 
 --- rows with changes made, and the flashes they leave
@@ -2395,14 +2501,8 @@ struct Fed [rows, flashes]
 --- down where a number rose or fell. A feed's change is no edit: it
 --- leaves no draft and marks nothing dirty.
 fn ticked[g, changes]
-    by_row = map['' = slice[[Change['', '', dt.missing[]]], 0, 0]]
-    for ch in changes
-        list = slice[[Change['', '', dt.missing[]]], 0, 0]
-        if ch.row in by_row
-            list = by_row[ch.row]
-        by_row = set[by_row, ch.row, push[list, ch]]
-    fed = _changed_rows[g.table.rows, by_row, g.flashes, g.now]
     t = g.table
+    fed = _changed_rows[t.rows, _by_row[changes], g.flashes, g.now]
     t.rows = fed.rows
     g.table = t
     g.flashes = fed.flashes
@@ -3339,6 +3439,110 @@ test a_number_cleared_holds_nothing_and_a_mean_passes_over_it[]
     --- (0, 2, 4, 6 and 8 are left)
     p = painting[g, 450.0, 300.0]
     p.boxes[len[p.boxes] - 1].words eq 'mean 4'
+
+test an_edit_mends_the_rule_another_cell_broke[]
+    g = grid['people', _sample[]]
+    g = specs_set[g, [spec['name', unique = true, listed = true]]]
+    g = relations_set[g, [relation['team', 'name', choices = map[red = 'n0|n1|n9', blue = 'n2|n3|n4', gold = 'n0|n5']]]]
+    k = grid_laid[g]
+    g = cell_set[g, k, 'r1', 'name', dt.words['n0']]
+    cell_error[g, 'r1', 'name'] eq 'must be unique'
+    not can_save[g]
+    --- (the row that held it first gives it up)
+    g = cell_set[g, k, 'r0', 'name', dt.words['n9']]
+    cell_error[g, 'r1', 'name'] eq ''
+    can_save[g]
+    --- (a name its team does not have, until its team is another)
+    g = cell_set[g, k, 'r5', 'name', dt.words['n3']]
+    cell_error[g, 'r5', 'name'] eq 'must be one of the choices'
+    g = cell_set[g, k, 'r3', 'name', dt.words['n2']]
+    g = cell_set[g, k, 'r5', 'team', dt.words['blue']]
+    cell_error[g, 'r5', 'name'] eq ''
+    --- (that left two rows with n2, and one of them is still wrong)
+    cell_error[g, 'r3', 'name'] eq 'must be unique'
+
+test a_unique_column_is_asked_of_every_row_of_the_data[]
+    g = grid['people', _sample[]]
+    g = specs_set[g, [spec['name', unique = true]]]
+    g.table = dt.search_set[g.table, dt.words['blue']]
+    len[grid_laid[g].display] eq 3
+    g = cell_set[g, grid_laid[g], 'r2', 'name', dt.words['n5']]
+    cell_error[g, 'r2', 'name'] eq 'must be unique'
+    --- (and of rows whose group is closed)
+    g = grid['people', dt.grouping_set[_sample[], ['team']]]
+    g = specs_set[g, [spec['name', unique = true]]]
+    g = cell_set[g, grid_laid[g], 'r2', 'name', dt.words['n5']]
+    cell_error[g, 'r2', 'name'] eq 'must be unique'
+
+--- the grid with a row of its table taken away, as its program would
+fn _without_row[g, id]
+    kept = _no_rows[]
+    for r in g.table.rows
+        if r.id ne id
+            kept = push[kept, r]
+    g.table.rows = kept
+    g
+
+test a_row_taken_away_neither_blocks_a_save_nor_takes_an_edit[]
+    for wait in [true, false]
+        g = grid['people', _sample[]]
+        g.drafts = wait
+        g = specs_set[g, [spec['hours', number = true]]]
+        g = cell_set[g, grid_laid[g], 'r1', 'hours', dt.words['x']]
+        g = cell_set[g, grid_laid[g], 'r2', 'hours', dt.number[7]]
+        not can_save[g]
+        --- (an edit open on a row as it goes)
+        g = focused_on[g, 'r4', 'name']
+        g = edit_started[g, grid_laid[g]]
+        g.draft = 'late'
+        g = _without_row[_without_row[g, 'r1'], 'r4']
+        dirty_rows[g] eq ['r2']
+        g = edit_finished[g, grid_laid[g]]
+        g.editing.row eq ''
+        dirty_rows[g] eq ['r2']
+        can_save[g]
+        can_save[g, 'r1']
+        g = saved[g]
+        g.table.rows[1].cells['hours'].num eq 7.0
+        len[dirty_rows[g]] eq 0
+        cell_error[g, 'r1', 'hours'] eq ''
+
+test edits_on_the_rows_of_another_page_are_kept_where_a_server_pages_them[]
+    t = _sample[]
+    t.options.manual_pages = true
+    g = grid['people', t]
+    g.drafts = true
+    g = specs_set[g, [spec['hours', number = true]]]
+    g = cell_set[g, grid_laid[g], 'r1', 'hours', dt.words['x']]
+    g = _without_row[g, 'r1']
+    dirty_rows[g] eq ['r1']
+    not can_save[g]
+
+test an_edit_is_written_where_its_column_reads[]
+    t = _sample[]
+    t.columns[1].id = 'who'
+    g = grid['people', t]
+    g = cell_set[g, grid_laid[g], 'r1', 'who', dt.words['eve']]
+    g.table.rows[1].cells['name'].words eq 'eve'
+    cell_words[cell_value[g, grid_laid[g], 'r1', 'who']] eq 'eve'
+
+test cells_pasted_together_are_checked_one_after_another[]
+    for wait in [true, false]
+        g = grid['people', _sample[]]
+        g.drafts = wait
+        g = specs_set[g, [spec['name', unique = true, listed = true], spec['hours', editor = 'number']]]
+        g = relations_set[g, [relation['team', 'name', choices = map[red = 'n0|n1', blue = 'n2|n3|n4|x', gold = 'n5']], relation['team', 'hours', off = ['gold']]]]
+        g = focused_on[g, 'r0', 'team']
+        --- (a team and a name it has; a name twice; a team with no hours)
+        g = pasted[g, grid_laid[g], 'blue\tx\t5\nblue\tx\t6\ngold\tn5\t9']
+        k = grid_laid[g]
+        [cell_words[cell_value[g, k, 'r0', 'name']], cell_error[g, 'r0', 'name']] eq ['x', '']
+        cell_error[g, 'r1', 'name'] eq 'must be unique'
+        cell_words[cell_value[g, k, 'r1', 'hours']] eq '6'
+        cell_words[cell_value[g, k, 'r2', 'team']] eq 'gold'
+        cell_words[cell_value[g, k, 'r2', 'hours']] eq '4'
+        --- (written into the rows at once, unless edits wait)
+        g.table.rows[0].cells['name'].words eq 'x' ne wait
 
 test a_quote_in_a_pasted_cell_is_a_character_like_the_rest[]
     --- (a list of screens by their inches: three rows of two cells)
