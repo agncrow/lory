@@ -370,62 +370,103 @@ fn matching[ch, ps, sc, form]
 
 --- ---- stacks ----
 
---- the value at the dataset's index value `iv` (the last one standing
---- there, as a stack keeps it; its `j`th where its index values rise and
---- none after it stands there too), nan for none
-fn value_at[p, iv, j]
-    n = len[p.ivs]
-    if j gte 0 and j lt n and p.sorted and p.ivs[j] eq iv
-        if j eq n - 1 or p.ivs[j + 1] ne iv
-            return p.vvs[j]
-    k = n - 1
-    while k gte 0
-        if p.ivs[k] eq iv
-            return p.vvs[k]
-        k = k - 1
+--- the value of `vvs` that stands at index value `iv` among `ivs` (the
+--- last one standing there, as a stack keeps it; looked for at the `j`th
+--- first, and by halving, where the index values rise), nan for none
+fn value_at[ivs, vvs, rising, iv, j]
+    n = len[ivs]
+    if not rising
+        k = n - 1
+        while k gte 0
+            if ivs[k] eq iv
+                return vvs[k]
+            k = k - 1
+        return nan
+    if j lt n and ivs[j] eq iv
+        if j eq n - 1 or ivs[j + 1] ne iv
+            return vvs[j]
+    lo = 0
+    hi = n
+    while lo lt hi
+        mid = (lo + hi) / 2
+        if ivs[mid] lte iv
+            lo = mid + 1
+        else
+            hi = mid
+    if lo gt 0 and ivs[lo - 1] eq iv
+        return vvs[lo - 1]
     nan
 
---- the dataset's `j`th value with those of its stack found before it
+--- the dataset's values, each with those of its stack found before it
 --- (`order`: the shown datasets in the order found) added, as a chart
 --- stacks a value: those of its sign, or all where `single`; 0 where the
---- dataset is not among those found
-fn stacked_value[ps, order, d, j, single]
+--- dataset is not among those found. A whole dataset at a time, as a
+--- record is copied each time it is taken from its list
+fn stacked_values[ps, order, d, single]
     p = ps[d]
-    value = p.vvs[j]
-    if value ne value
-        return value
-    iv = p.ivs[j]
+    ivs = p.ivs
+    out = p.vvs
     k = 0
-    while k lt len[order]
-        o = order[k]
-        if o eq d
-            return value
-        q = ps[o]
+    while k lt len[order] and order[k] ne d
+        q = ps[order[k]]
         if q.stacked and q.key eq p.key
-            other = value_at[q, iv, j]
-            if charts_model.finite[other] and (single or value eq 0.0 or charts_model.sign_of[value] eq charts_model.sign_of[other])
-                value = value + other
+            out = _stacked_on[out, ivs, q.ivs, q.vvs, q.sorted, single]
         k = k + 1
-    0.0
+    if k lt len[order]
+        return out
+    j = 0
+    while j lt len[out]
+        if out[j] eq out[j]
+            out[j] = 0.0
+        j = j + 1
+    out
 
---- the last dataset found (of the same kind) in the stack at index value
---- `iv` whose value there is above naught (`up`) or below it; -1 for
---- none: the bars a stack's rounded ends belong to
-fn stack_end[ch, ps, scales, d, iv, up]
+--- the values `vs` (standing at `ivs`) with those of a dataset beneath
+--- them added
+fn _stacked_on[vs, ivs, under_ivs, under_vvs, rising, single]
+    out = vs
+    j = 0
+    while j lt len[out]
+        value = out[j]
+        if value eq value
+            other = value_at[under_ivs, under_vvs, rising, ivs[j], j]
+            if charts_model.finite[other] and (single or value eq 0.0 or charts_model.sign_of[value] eq charts_model.sign_of[other])
+                out[j] = value + other
+        j = j + 1
+    out
+
+--- at each of the dataset's values, the last dataset found (of the same
+--- kind) in its stack there whose value is above naught (`up`) or below
+--- it, -1 for none and where it is not stacked: the bars a stack's rounded
+--- ends belong to
+fn stack_ends[ch, ps, scales, d, up]
     p = ps[d]
+    out = []
+    for i in range[len[p.ivs]]
+        out = push[out, -1]
     kv = scale_at[scales, p.v_id]
-    if kv lt 0
-        return -1
+    if kv lt 0 or not p.stacked
+        return out
     found = matching[ch, ps, scales[kv], p.form]
-    k = len[found] - 1
-    while k gte 0
+    k = 0
+    while k lt len[found]
         q = ps[found[k]]
         if q.stacked and q.key eq p.key
-            v = value_at[q, iv, -1]
-            if (up and v gt 0.0) or (not up and v lt 0.0)
-                return found[k]
-        k = k - 1
-    -1
+            out = _ended_by[out, found[k], p.ivs, q.ivs, q.vvs, q.sorted, up]
+        k = k + 1
+    out
+
+--- the stacks' last datasets (`before`: those found so far) with the
+--- dataset at `o` set where it stands on them
+fn _ended_by[before, o, ivs, its_ivs, its_vvs, rising, up]
+    out = before
+    j = 0
+    while j lt len[ivs]
+        v = value_at[its_ivs, its_vvs, rising, ivs[j], j]
+        if (up and v gt 0.0) or (not up and v lt 0.0)
+            out[j] = o
+        j = j + 1
+    out
 
 --- ---- the range each axis spans ----
 
@@ -515,35 +556,32 @@ fn _set_range[ch, ps, scales, d, sc, can_stack, order]
             other_lo = scales[ko].user_min
         if _max_defined[scales[ko]]
             other_hi = scales[ko].user_max
-    stacking = can_stack and p.visible and p.stacked and not on_index
+    vs = p.vvs
+    ws = p.ivs
+    if on_index
+        vs = p.ivs
+        ws = p.vvs
+    if p.i_axis eq 'r'
+        ws = vs
+    --- stacked by sign here, whatever the axis's own stacking
+    heights = vs
+    if can_stack and p.visible and p.stacked and not on_index
+        heights = stacked_values[ps, order, d, false]
+    floating = p.form eq 'bar' and not on_index
     j = 0
-    while j lt len[p.vvs]
-        v = p.vvs[j]
-        w = p.ivs[j]
-        if on_index
-            v = p.ivs[j]
-            w = p.vvs[j]
-        if p.i_axis eq 'r'
-            w = v
+    while j lt len[vs]
+        w = ws[j]
         if w eq 0.0 - inf
             w = nan
-        skip = not charts_model.finite[v] or other_lo gt w or other_hi lt w
+        skip = not charts_model.finite[vs[j]] or other_lo gt w or other_hi lt w
         if not skip
-            value = v
-            if stacking
-                value = _range_stacked[ps, order, d, j]
-            lo = min[lo, value]
-            hi = max[hi, value]
-            if not on_index and floats[p, j]
+            lo = min[lo, heights[j]]
+            hi = max[hi, heights[j]]
+            if floating and floats[p, j]
                 lo = min[lo, min[p.starts[j], p.ends[j]]]
                 hi = max[hi, max[p.starts[j], p.ends[j]]]
         j = j + 1
     [lo, hi]
-
---- a value stacked as it is when an axis's range is counted
---- (by sign, whatever the axis's own stacking)
-fn _range_stacked[ps, order, d, j]
-    stacked_value[ps, order, d, j, false]
 
 --- each axis's range from the datasets, before its ticks are chosen
 fn ranged[ch, ps, scales]
@@ -1565,3 +1603,21 @@ test a_time_series_answers_the_time_at_a_pixel[]
     pixel[sc, day + 1000.0] eq 50.0
     value_at_pixel[sc, 50.0] eq day + 1000.0
     value_at_pixel[sc, 75.0] eq day + 5000.0
+
+test a_stack_adds_what_stands_beneath_each_value[]
+    ch = charts_model.chart_of['s', 'bar', ['a', 'b', 'c']]
+    ch.sets = [charts_model.dataset['bar', 'one', [1.0, -2.0, nan]], charts_model.dataset['bar', 'two', [3.0, 4.0, 5.0]], charts_model.dataset['bar', 'three', [-1.0, 1.0, 1.0]]]
+    ch.axes[1].stacked = 'true'
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    order = visible_order[ch, ps]
+    stacked_values[ps, order, 1, false] eq [4.0, 4.0, 5.0]
+    stacked_values[ps, order, 2, false] eq [-1.0, 5.0, 6.0]
+    stacked_values[ps, order, 2, true] eq [3.0, 3.0, 6.0]
+    stack_ends[ch, ps, scales, 0, true] eq [1, 2, 2]
+    stack_ends[ch, ps, scales, 0, false] eq [2, 0, -1]
+    value_at[[0.0, 1.0, 1.0, 3.0], [5.0, 6.0, 7.0, 8.0], true, 1.0, 0] eq 7.0
+    value_at[[0.0, 1.0, 1.0, 3.0], [5.0, 6.0, 7.0, 8.0], true, 3.0, 9] eq 8.0
+    value_at[[3.0, 1.0, 0.0], [5.0, 6.0, 7.0], false, 3.0, 2] eq 5.0
+    none = value_at[[0.0, 1.0, 3.0], [5.0, 6.0, 7.0], true, 2.0, 1]
+    none ne none

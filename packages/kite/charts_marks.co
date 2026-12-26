@@ -34,8 +34,10 @@ struct Layer [set, what, marks, first, count]
 --- what a dataset's bars share across their slots: the least room
 --- between two of them (`least`), the pixel of each value along the index
 --- axis, how many stacks share a slot, the share of the slot a bar takes
---- (`ratio`) and the axis's ends
-struct Ruler [least, pixels, stack_count, ratio, start, end]
+--- (`ratio`), the axis's ends, how many index axes the chart's bars are
+--- laid along (`axes`), this dataset's place among those (`axis`) and its
+--- stack's place among the stacks (`stack`)
+struct Ruler [least, pixels, stack_count, ratio, start, end, axes, axis, stack]
 
 --- ---- every dataset ----
 
@@ -54,8 +56,8 @@ fn marked[ch, laid, reset]
 
 --- the marks of the dataset at `d`
 fn layer_of[ch, laid, ps, d, reset]
-    p = ps[d]
-    form = p.form
+    s = ch.sets[d]
+    form = charts_model.form_of[ch, s]
     marks = _no_marks[]
     if form eq 'bar'
         marks = bars_of[ch, laid, ps, d, reset]
@@ -72,8 +74,8 @@ fn layer_of[ch, laid, ps, d, reset]
     j = 0
     while j lt len[marks]
         m = marks[j]
-        m.fill = charts_model.fill_at[ch, d, j]
-        m.edge = charts_model.edge_at[ch, d, j]
+        m.fill = charts_model.fill_of[s.fills, form, d, j]
+        m.edge = charts_model.edge_of[s.edges, form, d, j]
         marks[j] = m
         j = j + 1
     shown = _drawn_run[ch, laid, ps, d, len[marks]]
@@ -112,27 +114,30 @@ fn bars_of[ch, laid, ps, d, reset]
         return out
     isc = laid.scales[ki]
     vsc = laid.scales[kv]
-    ruler = _ruler[ch, ps, laid.scales, d, isc]
-    order = charts_scales.visible_order[ch, ps]
+    ruler = _ruler[ch, ps, d, isc]
     base = charts_scales.base_pixel[vsc]
+    ivs = p.ivs
+    vvs = p.vvs
+    lengths = vvs
+    if p.stacked
+        lengths = charts_scales.stacked_values[ps, charts_scales.visible_order[ch, ps], d, p.single]
+    tops = charts_scales.stack_ends[ch, ps, laid.scales, d, true]
+    bottoms = charts_scales.stack_ends[ch, ps, laid.scales, d, false]
     j = 0
-    while j lt len[p.vvs]
+    while j lt len[vvs]
         m = _mark['bar', d, j]
         head = base
         size = nan
         m.base = base
-        if not reset and not _none[p.vvs[j]]
-            vp = _value_pixels[ch, ps, order, d, j, vsc]
+        if not reset and not _none[vvs[j]]
+            vp = _value_pixels[ch, s, p, j, lengths[j], vsc]
             m.base = vp[0]
             head = vp[1]
             size = vp[2]
-        ip = _index_pixels[ch, ps, laid.scales, d, j, isc, ruler]
+        ip = _index_pixels[ch, ps, s, d, j, isc, ruler]
         m.horizontal = vsc.horizontal
-        top = -1
-        bottom = -1
-        if p.stacked
-            top = charts_scales.stack_end[ch, ps, laid.scales, d, p.ivs[j], true]
-            bottom = charts_scales.stack_end[ch, ps, laid.scales, d, p.ivs[j], false]
+        top = tops[j]
+        bottom = bottoms[j]
         m.rounded = not p.stacked or charts_scales.floats[p, j] or d eq top or d eq bottom
         if m.horizontal
             m.x = head
@@ -150,14 +155,9 @@ fn bars_of[ch, laid, ps, d, reset]
     out
 
 --- what the dataset's bars share: their ruler
-fn _ruler[ch, ps, scales, d, isc]
+fn _ruler[ch, ps, d, isc]
     s = ch.sets[d]
     p = ps[d]
-    pixels = charts_model.no_numbers[]
-    j = 0
-    while j lt len[p.ivs]
-        pixels = push[pixels, charts_scales.pixel[isc, p.ivs[j]]]
-        j = j + 1
     least = nan
     ratio = 1.0
     if s.bar_thickness gt 0.0
@@ -166,7 +166,24 @@ fn _ruler[ch, ps, scales, d, isc]
         least = _least_room[ch, ps, isc, p.form]
         ratio = s.category_percentage * s.bar_percentage
     count = len[_stacks[ch, ps, isc, d, -1, -1]]
-    Ruler[least, pixels, count, ratio, isc.start_pixel, isc.end_pixel]
+    axes = _index_axes[ch]
+    id = charts_model.axis_id_of[ch, s, ch.index_axis]
+    axis = 0
+    i = 0
+    while i lt len[axes]
+        if axes[i] eq id
+            axis = i
+        i = i + 1
+    Ruler[least, _pixels_of[isc, p.ivs], count, ratio, isc.start_pixel, isc.end_pixel, len[axes], axis, _stack_index[ch, ps, isc, d, -1]]
+
+--- the pixel of each of the values along the axis
+fn _pixels_of[sc, vs]
+    out = charts_model.no_numbers[]
+    i = 0
+    while i lt len[vs]
+        out = push[out, charts_scales.pixel[sc, vs[i]]]
+        i = i + 1
+    out
 
 --- the least room between two neighbouring values of the axis's shown
 --- datasets of that kind, or between two of its ticks: the room a bar's
@@ -176,21 +193,14 @@ fn _least_room[ch, ps, isc, form]
     found_values = charts_model.no_numbers[]
     k = 0
     while k lt len[found]
-        q = ps[found[k]]
+        ivs = ps[found[k]].ivs
         j = 0
-        while j lt len[q.ivs]
-            if charts_model.finite[q.ivs[j]]
-                found_values = push[found_values, q.ivs[j]]
+        while j lt len[ivs]
+            if charts_model.finite[ivs[j]]
+                found_values = push[found_values, ivs[j]]
             j = j + 1
         k = k + 1
-    spots = _sorted_unique[found_values]
-    least = isc.length
-    pixels = charts_model.no_numbers[]
-    i = 0
-    while i lt len[spots]
-        pixels = push[pixels, charts_scales.pixel[isc, spots[i]]]
-        i = i + 1
-    least = _least_gap[least, pixels]
+    least = _least_gap[isc.length, _pixels_of[isc, charts_scales._unique_sorted[found_values]]]
     ticks = charts_model.no_numbers[]
     i = 0
     while i lt len[isc.ticks]
@@ -217,29 +227,6 @@ fn _least_gap[least0, pixels]
             have = true
         i = i + 1
     least
-
---- the numbers in rising order, each once
-fn _sorted_unique[vs]
-    out = charts_model.no_numbers[]
-    rest = vs
-    while len[rest] gt 0
-        k = 0
-        i = 1
-        while i lt len[rest]
-            if rest[i] lt rest[k]
-                k = i
-            i = i + 1
-        low = rest[k]
-        if len[out] eq 0 or out[len[out] - 1] ne low
-            out = push[out, low]
-        kept = charts_model.no_numbers[]
-        i = 0
-        while i lt len[rest]
-            if i ne k
-                kept = push[kept, rest[i]]
-            i = i + 1
-        rest = kept
-    out
 
 --- the stacks the dataset's kind of bars are grouped in along their
 --- index axis, in the order they are found, up to the dataset at `last`
@@ -277,10 +264,12 @@ fn _named[names, name]
 --- whether the dataset has no value where it first stands at index
 --- value `iv`
 fn _no_value_at[q, iv]
+    ivs = q.ivs
+    vvs = q.vvs
     i = 0
-    while i lt len[q.ivs]
-        if q.ivs[i] eq iv
-            return q.vvs[i] ne q.vvs[i]
+    while i lt len[ivs]
+        if ivs[i] eq iv
+            return vvs[i] ne vvs[i]
         i = i + 1
     true
 
@@ -309,36 +298,23 @@ fn _index_axes[ch]
         i = i + 1
     out
 
---- where the dataset's `j`th bar stands across its slot: its middle and
---- its width (its height, running across)
-fn _index_pixels[ch, ps, scales, d, j, isc, ruler]
-    s = ch.sets[d]
-    p = ps[d]
+--- where the `j`th bar of the dataset `s` (at `d`) stands across its
+--- slot: its middle and its width (its height, running across)
+fn _index_pixels[ch, ps, s, d, j, isc, ruler]
     most = s.max_bar_thickness
     if most ne most
         most = inf
     if not s.grouped
-        centre = charts_scales.pixel[isc, p.ivs[j]]
-        return [centre, min[most, ruler.least * ruler.ratio]]
+        return [ruler.pixels[j], min[most, ruler.least * ruler.ratio]]
     count = ruler.stack_count
+    place = ruler.stack + ruler.axis
     if s.skip_null
         count = len[_stacks[ch, ps, isc, d, -1, j]]
-    axes = _index_axes[ch]
-    parts = 0.0 + count * len[axes]
+        place = _stack_index[ch, ps, isc, d, j] + ruler.axis
+    parts = 0.0 + count * ruler.axes
     traits = _fit_traits[s, ruler, j, parts]
     if s.bar_thickness eq -1.0
         traits = _flex_traits[s, ruler, j, parts]
-    id = charts_model.axis_id_of[ch, s, ch.index_axis]
-    axis_number = 0
-    i = 0
-    while i lt len[axes]
-        if axes[i] eq id
-            axis_number = i
-        i = i + 1
-    at = -1
-    if s.skip_null
-        at = j
-    place = _stack_index[ch, ps, isc, d, at] + axis_number
     chunk = traits[0]
     centre = traits[2] + chunk * place + chunk / 2.0
     [centre, min[most, chunk * traits[1]]]
@@ -381,21 +357,17 @@ fn _flex_traits[s, ruler, j, parts]
     [size / parts, s.bar_percentage, start]
 
 --- where the dataset's `j`th bar runs along its value axis: its base,
---- its end (`head`) and its signed length
-fn _value_pixels[ch, ps, order, d, j, vsc]
-    s = ch.sets[d]
-    p = ps[d]
+--- its end (`head`) and its signed length (`stacked`: its value on those
+--- beneath it, the value itself where it is not stacked)
+fn _value_pixels[ch, s, p, j, stacked, vsc]
     real_base = s.base
     if real_base ne real_base
         real_base = 0.0
     value = p.vvs[j]
     start = 0.0
     length = value
-    if p.stacked
-        length = charts_scales.stacked_value[ps, order, d, j, p.single]
-    if length ne value
-        start = length - value
-        length = value
+    if stacked ne value
+        start = stacked - value
     floating = charts_scales.floats[p, j]
     if floating
         from = charts_scales.bar_start[p, j]
@@ -527,23 +499,23 @@ fn points_of[ch, laid, ps, d, reset]
         return out
     isc = laid.scales[ki]
     vsc = laid.scales[kv]
-    order = charts_scales.visible_order[ch, ps]
     widest_gap = s.span_gaps
     if widest_gap eq 0.0
         widest_gap = inf
     base = charts_scales.base_pixel[vsc]
+    ivs = p.ivs
+    vvs = p.vvs
+    heights = vvs
+    if p.stacked
+        heights = charts_scales.stacked_values[ps, charts_scales.visible_order[ch, ps], d, p.single]
     j = 0
-    while j lt len[p.vvs]
+    while j lt len[vvs]
         m = _mark['point', d, j]
-        v = p.vvs[j]
-        missing = _none[v]
-        along = charts_scales.pixel[isc, p.ivs[j]]
+        missing = _none[vvs[j]]
+        along = charts_scales.pixel[isc, ivs[j]]
         across = base
         if not reset and not missing
-            w = v
-            if p.stacked
-                w = charts_scales.stacked_value[ps, order, d, j, p.single]
-            across = charts_scales.pixel[vsc, w]
+            across = charts_scales.pixel[vsc, heights[j]]
         if isc.horizontal
             m.x = along
             m.y = across
@@ -551,7 +523,7 @@ fn points_of[ch, laid, ps, d, reset]
             m.x = across
             m.y = along
         m.skip = along ne along or across ne across or missing
-        m.stop = j gt 0 and abs[p.ivs[j] - p.ivs[j - 1]] gt widest_gap
+        m.stop = j gt 0 and abs[ivs[j] - ivs[j - 1]] gt widest_gap
         m.radius = s.point_radius
         m.reach = s.hit_radius
         m.hover_radius = s.hover_radius
@@ -1088,7 +1060,7 @@ fn polar_arcs[ch, laid, ps, d, reset]
 test bars_find_their_least_room_and_their_stacks[]
     _least_gap[100.0, [10.0, 30.0, 35.0, 35.0, 80.0]] eq 5.0
     _least_gap[100.0, [10.0, 32767.0, 30.0]] eq 20.0
-    _sorted_unique[[3.0, 1.0, 2.0, 1.0, 3.0]] eq [1.0, 2.0, 3.0]
+    charts_scales._unique_sorted[[3.0, 1.0, 2.0, 1.0, 3.0]] eq [1.0, 2.0, 3.0]
     _letters_of[['left', 'top']] eq 'tl'
     _edge_of['start', 'bottom', 'top', false] eq 'bottom'
     _edge_of['start', 'bottom', 'top', true] eq 'top'
