@@ -952,12 +952,12 @@ fn _decoded[data]
 --- the bytes as Latin-1 spells them, a character a byte (how a PLY or
 --- PCD header is read), from `from` up to `upto`
 fn _latin[data, from, upto]
-    out = ''
+    out = slice[[''], 0, 0]
     i = from
     while i lt upto
-        out = '`out``char[sys.byte[data, i]]`'
+        out = push[out, char[sys.byte[data, i]]]
         i = i + 1
-    out
+    join[out, '']
 
 --- whether the bytes hold the word at a place
 fn _bytes_say[data, at, word]
@@ -1219,24 +1219,29 @@ fn read_ply[data]
     _ply_read[data, h, false]
 
 --- a PLY file's header: its lines to the one that is
---- `end_header`, each byte a character
+--- `end_header`, each byte a character (a file that does not begin `ply`,
+--- or has no such line, is none that Lory reads)
 fn _ply_header[data]
+    none = slice[[_Element['', 0, slice[[_Property['', '', '', '']], 0, 0]]], 0, 0]
+    if not _bytes_say[data, 0, 'ply']
+        return _Header['', none, 0, 'a PLY file begins with ply; this one does not']
     n = len[data]
     i = 0
-    line = ''
+    begun = 0
     lines = slice[[''], 0, 0]
     going = true
     while going and i lt n
         b = sys.byte[data, i]
         i = i + 1
-        if b ne 10 and b ne 13
-            line = '`line``char[b]`'
-        else
+        if b eq 10 or b eq 13
+            line = _latin[data, begun, i - 1]
+            begun = i
             if line eq 'end_header'
                 going = false
             if line ne ''
                 lines = push[lines, line]
-                line = ''
+    if going
+        return _Header['', none, 0, 'the PLY file has no end_header line after its header']
     if _bytes_say[data, 0, 'ply\r\n']
         i = i + 1
     joined = join[lines, '\r']
@@ -1273,6 +1278,8 @@ fn _ply_header[data]
                     current.properties = push[current.properties, _Property[_piece[said_words, 2], form, '', '']]
     if current.count gte 0
         elements = push[elements, current]
+    if not (format eq 'ascii' or format eq 'binary_little_endian' or format eq 'binary_big_endian')
+        return _Header[format, elements, i, 'the PLY file\'s format is \'`format`\' (Lory reads ascii, binary_little_endian and binary_big_endian)']
     _Header[format, elements, i, '']
 
 --- where a property of one of the names (the first name that has one)
@@ -1307,7 +1314,8 @@ fn _plan_of[properties]
 --- an element's row read from the text's words at `at`: each property's
 --- number as its type reads it (parseInt for whole types, parseFloat for
 --- floats, not a number for a type it does not know), a list's items
---- after its count; not whole where the words end first
+--- after its count; not whole where the words end first (a file cut
+--- short, or one whose header counts more than it holds)
 fn _text_row[words, at, properties, first_list, second_list, coords_at]
     numbers = []
     corners = []
@@ -1457,13 +1465,19 @@ fn _ply_read[data, h, as_text]
     at = 0
     if not as_text
         at = h.length
-    stopped = false
     e = 0
-    while e lt len[h.elements] and not stopped
+    while e lt len[h.elements]
         element = h.elements[e]
         properties = element.properties
+        --- (an element of no properties takes no room in the file: one of
+        --- them says all that any number of them would)
+        count = element.count
+        if len[properties] eq 0
+            count = min[count, 1]
         plan = _plan_of[properties]
         if element.name eq 'vertex'
+            if count gt 0 and (plan.x lt 0 or plan.y lt 0 or plan.z lt 0)
+                return _failed['the PLY file\'s vertices name no x, y and z']
             gathered.vertex_plan = plan
         if element.name eq 'face'
             gathered.face_plan = plan
@@ -1472,27 +1486,23 @@ fn _ply_read[data, h, as_text]
         second_list = _list_at[properties, 'vertex_index']
         coords_at = _list_at[properties, 'texcoord']
         j = 0
-        while j lt element.count and not stopped
+        while j lt count
             row = _Row[[], [], [], [], 0, false]
             if as_text
                 row = _text_row[words, at, properties, first_list, second_list, coords_at]
             else
                 row = _binary_row[data, at, properties, little, first_list, second_list, coords_at]
             if not row.whole
-                if as_text
-                    stopped = true
-                else if row.upto lt 0
+                if row.upto lt 0
                     return _failed['the PLY file\'s element `element.name` has a property of a type Lory does not read']
-                else
-                    return _failed['the PLY file ends inside its element `element.name` (number `j`)']
-            else
-                at = row.upto
-                if element.name eq 'vertex'
-                    gathered = _vertex_gathered[gathered, plan, row]
-                else if element.name eq 'face'
-                    gathered = _face_gathered[gathered, plan, properties, row]
-                    if gathered.failure ne ''
-                        return _failed[gathered.failure]
+                return _failed['the PLY file ends inside its element `element.name` (number `j`)']
+            at = row.upto
+            if element.name eq 'vertex'
+                gathered = _vertex_gathered[gathered, plan, row]
+            else if element.name eq 'face'
+                gathered = _face_gathered[gathered, plan, properties, row]
+                if gathered.failure ne ''
+                    return _failed[gathered.failure]
             j = j + 1
         e = e + 1
     _ply_model[gathered]
@@ -1642,6 +1652,14 @@ fn _unindexed[xs, size, indices, typed]
                 out = push[out, missing]
     out
 
+--- the first of these indices that is past so many vertices (-1 where
+--- none is)
+fn _past_all[indices, vertices]
+    for i in indices
+        if i gte vertices
+            return i
+    -1
+
 --- the geometry made of what a PLY's reading gathered
 fn _ply_model[gathered]
     vp = gathered.vertex_plan
@@ -1669,6 +1687,9 @@ fn _ply_model[gathered]
             return _failed['no array keeps the PLY type `vp.color_form` (the colours\')']
         colors = _all_kept_as[gathered.colors, color_typed]
     indices = _index_kept[gathered.indices]
+    past = _past_all[indices, len[positions] / 3]
+    if past gte 0
+        return _failed['the PLY file\'s faces name vertex `past`, past its `len[positions] / 3` vertices']
     expanded = false
     if len[gathered.face_uvs] gt 0 or len[gathered.face_colors] gt 0
         if len[indices] gt 0
@@ -3437,6 +3458,26 @@ test a_file_lory_cannot_read_says_why[]
     not readable[read_vtk[sys.bytes['`xml``pad`']]]
     grid = '# vtk DataFile Version 3.0\nan unstructured grid\nASCII\nDATASET UNSTRUCTURED_GRID\nPOINTS 1 float\n0 0 0\n'
     'POLYDATA' in read_vtk[sys.bytes['`grid``pad`']].failure
+
+test a_ply_that_is_none_or_is_cut_short_says_so_and_one_that_counts_nothings_is_read[]
+    'begins with ply' in read_ply[sys.bytes['']].failure
+    'begins with ply' in read_ply[sys.bytes['hello\n']].failure
+    'no end_header' in read_ply[sys.bytes['ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n']].failure
+    head = 'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n'
+    whole = '`head`element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n'
+    read_ply[sys.bytes[whole]].parts[0].geometry.indices eq [0, 1, 2]
+    read_ply[sys.bytes[replace[whole, '\n', '\r\n']]].parts[0].geometry.indices eq [0, 1, 2]
+    'binary_middle_endian' in read_ply[sys.bytes[replace[whole, 'ascii', 'binary_middle_endian']]].failure
+    --- (text that ends early says where, as binary data does)
+    'inside its element face (number 0)' in read_ply[sys.bytes[slice[whole, 0, len[whole] - 5]]].failure
+    'inside its element vertex (number 4)' in read_ply[sys.bytes[replace[whole, 'vertex 3', 'vertex 9']]].failure
+    'name vertex 7, past its 3 vertices' in read_ply[sys.bytes[replace[whole, '3 0 1 2', '3 0 1 7']]].failure
+    'past its 3 vertices' in read_ply[sys.bytes[replace[whole, '3 0 1 2', '3 0 1 -1']]].failure
+    'name no x, y and z' in read_ply[sys.bytes[replace[whole, 'float z', 'float w']]].failure
+    --- (four billion rows of an element with no properties take no room in
+    --- the file, and no time)
+    crowded = read_ply[sys.bytes[replace[whole, 'element face', 'element note 4000000000\nelement face']]]
+    crowded.parts[0].geometry.indices eq [0, 1, 2]
 
 test a_short_stl_reads_as_text_and_a_short_vtk_reads[]
     --- (an STL file shorter than its 84-byte binary header is text; a VTK
