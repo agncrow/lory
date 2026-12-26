@@ -1404,6 +1404,92 @@ fn lit[s]
     inner = replace[replace[replace[s, bs, '`bs``bs`'], sq, '`bs``sq`'], bt, '`bs``bt`']
     return '`sq``inner``sq`'
 
+--- whether a text is as a pattern says: a plain yes or no (`matches` may
+--- fail, and a function that asks it in an `if` answers a failure too)
+fn is_like[t, pattern]
+    m = matches[t, pattern]
+    if not m.ok
+        return false
+    return m
+
+--- Crow's own words, none of which is a name
+fn crow_words[]
+    return ['and', 'break', 'continue', 'derive', 'else', 'eq', 'false', 'fn', 'for', 'gt', 'gte', 'if', 'in', 'lt', 'lte', 'ne', 'not', 'or', 'return', 'struct', 'then', 'true', 'use', 'view', 'while']
+
+--- whether text is a name Crow's code can hold (`frame.new[pnl = …]`)
+fn is_word[t]
+    return is_like[t, '^[A-Za-z_][A-Za-z0-9_]*$'] and t not in crow_words[]
+
+--- whether a dot reads a column by its name: not one that is no word, nor
+--- one a frame answers itself (`f.columns` is its columns' names)
+fn dot_reads[col]
+    return is_word[col] and col not in ['ok', 'reason', 'kind', 'trace', 'columns', 'shape', 'dtypes']
+
+--- a column of the frame `f`, as Crow: `f.pnl`, or its name quoted between
+--- backticks where no dot reads it
+fn col_code[f, col]
+    if dot_reads[col]
+        return '`f`.`col`'
+    bt = '\`'
+    return '`f`.`bt``lit[col]``bt`'
+
+--- a cell of it. One the output's source left empty (a database's NULL, a
+--- join's row with no partner) is missing, and read as words it is a
+--- failure that takes the whole view's place, or stops a handler: what
+--- reads a cell asks `.ok` of it first
+fn cell_code[f, col, i]
+    return '`col_code[f, col]`[`i`]'
+
+--- a cell's words
+fn said_code[f, col, i]
+    cell = cell_code[f, col, i]
+    if dot_reads[col]
+        bt = '\`'
+        return '\'`bt``cell``bt`\''
+    return 'str[`cell`]'
+
+--- whether a cell says true (one that is missing does not)
+fn true_code[f, col, i]
+    cell = cell_code[f, col, i]
+    said = said_code[f, col, i]
+    return '`cell`.ok and `said` eq \'true\''
+
+--- a frame written out, each of its columns the code of its cells
+fn rows_code[names, cells]
+    parts = no_texts[]
+    renamed = no_texts[]
+    i = 0
+    while i lt len[names]
+        n = names[i]
+        if not is_word[n]
+            n = 'column_`i`'
+            renamed = push[renamed, '`lit[n]`, `lit[names[i]]`']
+        parts = push[parts, '`n` = [`cells[i]`]']
+        i = i + 1
+    out = 'frame.new[`commas[parts]`]'
+    for pair in renamed
+        out = 'rename[`out`, `pair`]'
+    return out
+
+--- the columns of the frame `f` as the words of a JSON object, a list
+--- each, as code
+fn columns_code[names]
+    held = no_texts[]
+    apart = no_texts[]
+    whole = true
+    for n in names
+        col = col_code['f', n]
+        held = push[held, '`n` = `col`']
+        before = '`encode[n]`: '
+        if len[apart] gt 0
+            before = ', `before`'
+        apart = push[apart, '`lit[before]`, encode[`col`]']
+        if not is_word[n]
+            whole = false
+    if whole
+        return 'encode[map[`commas[held]`]]'
+    return 'join[[\'{\', `commas[apart]`, \'}\'], \'\']'
+
 --- text as one YAML scalar: plain where it is a plain word or path, else
 --- in single quotes (what convert.co and new.co write)
 fn yaml_text[t]
@@ -3185,7 +3271,7 @@ fn formula_code[t]
     while i lt len[pieces]
         p = pieces[i]
         if is_name_piece[p]
-            out = push[out, 'f.`p`']
+            out = push[out, col_code['f', p]]
         else if p eq '*'
             out = push[out, '.*']
         else if p eq '/'
@@ -3391,9 +3477,11 @@ fn mix_function_lines[m, sa, sb, kept]
             lines = push[lines, '    if len[rows_b] eq 0']
             lines = push[lines, '        f = rows_a']
             for c in b_cols
-                lines = push[lines, '        f.`c.id` = `empty_cell[c.holds]`']
+                given = col_code['f', c.id]
+                lines = push[lines, '        `given` = `empty_cell[c.holds]`']
             for col in m.made
-                lines = push[lines, '        f.`col` = 0.0']
+                given = col_code['f', col]
+                lines = push[lines, '        `given` = 0.0']
             lines = push[lines, '        return frame.select[f, [`lits[names]`]]']
         else
             lines = push[lines, '    if len[rows_b] eq 0']
@@ -3412,13 +3500,15 @@ fn mix_function_lines[m, sa, sb, kept]
             lines = push[lines, '    f = fill[f, \'_matched\', false]']
             k = 0
             while k lt len[m.made]
-                lines = push[lines, '    f.`m.made[k]` = where[f._matched, `formula_code[m.formulas[k]]`, 0.0]']
+                given = col_code['f', m.made[k]]
+                lines = push[lines, '    `given` = where[f._matched, `formula_code[m.formulas[k]]`, 0.0]']
                 k = k + 1
         else
             lines = push[lines, '    f = join[fa, fb, `lit[m.on]`]']
             k = 0
             while k lt len[m.made]
-                lines = push[lines, '    f.`m.made[k]` = `formula_code[m.formulas[k]]`']
+                given = col_code['f', m.made[k]]
+                lines = push[lines, '    `given` = `formula_code[m.formulas[k]]`']
                 k = k + 1
         lines = push[lines, '    return frame.select[f, [`lits[names]`]]']
         return lines
@@ -3445,7 +3535,8 @@ fn mix_function_lines[m, sa, sb, kept]
             lines = push[lines, '    f = rename[f, `lit[summed]`, `lit[col]`]']
     k = 0
     while k lt len[m.made]
-        lines = push[lines, '    f.`m.made[k]` = `formula_code[m.formulas[k]]`']
+        given = col_code['f', m.made[k]]
+        lines = push[lines, '    `given` = `formula_code[m.formulas[k]]`']
         k = k + 1
     lines = push[lines, '    return frame.select[f, [`lits[names]`]]']
     return lines
@@ -3600,10 +3691,10 @@ fn over_empty[m, a, cs]
     if m.keep eq 'count' and m.by eq ''
         return 'frame.new[count = [0]]'
     if m.keep eq 'sum' and m.by eq ''
-        parts = no_texts[]
+        held = no_texts[]
         for col in a.columns
-            parts = push[parts, '`col` = [`empty_cell[holds_in[cs, col]]`]']
-        return 'frame.new[`commas[parts]`]'
+            held = push[held, empty_cell[holds_in[cs, col]]]
+        return rows_code[a.columns, held]
     return 'f'
 
 fn holds_in[cs, id]
@@ -3725,9 +3816,7 @@ fn worked_out[flows, sources, id, kept, given, data, depth]
 fn mix_try_code[flows, sources, m, kept, given, data]
     bt = '\`'
     w = worked_out[flows, sources, m.id, kept, given, data, 0]
-    cols = no_texts[]
-    for c in output_source[flows, sources, m.id, 0].columns
-        cols = push[cols, '`c.id` = f.`c.id`']
+    cells = columns_code[col_ids[output_source[flows, sources, m.id, 0].columns]]
     lines = ['use frame, magpie', 'use design.rows as table_rows', '']
     lines = concat[lines, w.lines]
     lines = push[lines, 'began = float[now[]]']
@@ -3740,7 +3829,7 @@ fn mix_try_code[flows, sources, m, kept, given, data]
     lines = push[lines, '    if len[f] eq 0']
     lines = push[lines, '        log[\'{"count": 0, "ms": `bt`took`bt`, "names": [], "columns": {}}\']']
     lines = push[lines, '    else']
-    lines = push[lines, '        cells = encode[map[`commas[cols]`]]']
+    lines = push[lines, '        cells = `cells`']
     lines = push[lines, '        log[\'{"count": `bt`len[f]`bt`, "ms": `bt`took`bt`, "names": `bt`encode[f.columns]`bt`, "columns": `bt`cells`bt`}\']']
     lines = push[lines, '']
     return join[lines, '\n']
@@ -5241,6 +5330,7 @@ fn cond_lines[c, holds, kept]
     bt = '\`'
     p = 'p_`named[c.source, kept]`'
     said = '\'`bt``p``bt`\''
+    held = col_code['f', c.column]
     pad = ''
     lines = no_texts[]
     if c.unless_empty
@@ -5253,15 +5343,17 @@ fn cond_lines[c, holds, kept]
         reads = 'float'
         if holds eq 'whole'
             reads = 'int'
-        lines = push[lines, '    `pad`n_`c.column` = `reads`[`said`]']
-        lines = push[lines, '    `pad`if n_`c.column`.ok']
-        lines = push[lines, '    `pad`    f = f[f.`c.column` eq n_`c.column`]']
+        tail = sub[c.column, '[^A-Za-z0-9_]', '_']
+        n = 'n_`tail`'
+        lines = push[lines, '    `pad``n` = `reads`[`said`]']
+        lines = push[lines, '    `pad`if `n`.ok']
+        lines = push[lines, '    `pad`    f = f[`held` eq `n`]']
         lines = push[lines, '    `pad`else']
         lines = push[lines, '    `pad`    f = head[f, 0]']
         return lines
     if holds eq 'yes-no'
         p = said
-    return push[lines, '    `pad`f = f[f.`c.column` eq `p`]']
+    return push[lines, '    `pad`f = f[`held` eq `p`]']
 
 --- a question as the function that asks it: the table read at `place` (an
 --- expression for its folder), then its conditions, order, limit, columns
@@ -5365,6 +5457,16 @@ fn reader_of[holds]
         return 'cells.number'
     return ''
 
+--- the name a table's lines hold a column's read cells by: `c_` and the
+--- column's, or its place among them where that is no name
+fn read_name[cols, col]
+    if is_like[col, '^[A-Za-z0-9_]+$']
+        return 'c_`col`'
+    i = 0
+    while i lt len[cols] and cols[i] ne col
+        i = i + 1
+    return 'cells_`i`'
+
 fn table_lines[s, a, src, kept, picked, partners]
     return picking_table_lines[s, a, src, kept, picked, partners, false]
 
@@ -5389,19 +5491,27 @@ fn picking_table_lines[s, a, src, kept, picked, partners, several]
         if r ne ''
             read_as = push[read_as, c.column]
     for col in read_as
-        lines = push[lines, '    c_`col` = []']
+        lines = push[lines, '    `read_name[read_as, col]` = []']
     if len[read_as] gt 0
         lines = push[lines, '    i = 0']
         lines = push[lines, '    while i lt len[f]']
         for col in read_as
             r = reader_of[holds_of[src, col]]
-            lines = push[lines, '        c_`col` = push[c_`col`, `r`[f.`col`[i]]]']
+            c = read_name[read_as, col]
+            cell = cell_code['f', col, 'i']
+            --- (a missing cell is what the kind's reader gives one of no
+            --- number)
+            lines = push[lines, '        if `cell`.ok']
+            lines = push[lines, '            `c` = push[`c`, `r`[`cell`]]']
+            lines = push[lines, '        else']
+            lines = push[lines, '            `c` = push[`c`, `empty_cell[holds_of[src, col]]`]']
         lines = push[lines, '        i = i + 1']
     if key ne ''
         lines = concat[lines, marked_lines[key, several]]
     lines = push[lines, '    g = f']
     for col in read_as
-        lines = push[lines, '    g.`col` = c_`col`']
+        given = col_code['g', col]
+        lines = push[lines, '    `given` = `read_name[read_as, col]`']
     if key ne ''
         lines = push[lines, '    g._picked = marks']
     toned = no_texts[]
@@ -5547,11 +5657,18 @@ fn spans_lines[s, el, kept, picked]
     lines = push[lines, 'fn `n`_chose[k]']
     lines = push[lines, '    `n`_picked = \'`bt`k`bt`\'']
     lines = push[lines, '']
-    lines = push[lines, '--- the span picked in `s.element`, none where none is']
+    return concat[lines, picked_row_lines[s, kept, 'span', 'id']]
+
+--- the row picked in a part whose rows are pressed one by one (a trace's
+--- spans, tiles, code cells): the one whose key says what the press kept,
+--- a key that is a whole number too
+fn picked_row_lines[s, kept, what, key]
+    n = named[s.element, kept]
+    lines = ['--- the `what` picked in `s.element`, none where none is']
     lines = push[lines, 'fn `n`_row_of[f, picked]']
     lines = push[lines, '    if len[f] eq 0']
     lines = push[lines, '        return f']
-    lines = concat[lines, marked_lines['id', false]]
+    lines = concat[lines, marked_lines[key, false]]
     lines = push[lines, '    g = f']
     lines = push[lines, '    g._picked = marks']
     lines = push[lines, '    return g[g._picked eq true]']
@@ -5588,7 +5705,7 @@ fn spans_faults[fl, s, a, g, flows, keyed]
 --- its key the one `picked` holds, or, where several are picked, one of
 --- the keys it holds joined by commas
 fn marked_lines[key, several]
-    bt = '\`'
+    k = said_code['f', key, 'i']
     lines = ['    marks = [false]']
     lines = push[lines, '    marks = slice[marks, 0, 0]']
     if several
@@ -5596,9 +5713,9 @@ fn marked_lines[key, several]
     lines = push[lines, '    i = 0']
     lines = push[lines, '    while i lt len[f]']
     if several
-        lines = push[lines, '        marks = push[marks, \'`bt`f.`key`[i]`bt`\' in chosen]']
+        lines = push[lines, '        marks = push[marks, `k` in chosen]']
     else
-        lines = push[lines, '        marks = push[marks, \'`bt`f.`key`[i]`bt`\' eq picked]']
+        lines = push[lines, '        marks = push[marks, `k` eq picked]']
     lines = push[lines, '        i = i + 1']
     return lines
 
@@ -5621,13 +5738,20 @@ fn tile_lines[s, el, a, kept, picked]
     cells = 'frame.new[tile = slice[[\'\'], 0, 0], at = slice[[0], 0, 0], name = slice[[\'\'], 0, 0], cell = slice[[\'\'], 0, 0]]'
     if c.cells ne ''
         cells = named[c.cells, kept]
-    lines = ['--- shows `s.element`: `s.reads` as tiles, a card a row, each drawn by its `c.draw`']
+    lines = ['--- a cell of a tile of `s.element` as words, none where it holds none']
+    lines = push[lines, 'fn `n`_said[f, column, i]']
+    lines = push[lines, '    xs = f.`bt`column`bt`']
+    lines = push[lines, '    if xs[i].ok']
+    lines = push[lines, '        return \'`bt`xs[i]`bt`\'']
+    lines = push[lines, '    return \'\'']
+    lines = push[lines, '']
+    lines = push[lines, '--- shows `s.element`: `s.reads` as tiles, a card a row, each drawn by its `c.draw`']
     lines = push[lines, 'view _`n`_card[f, i, bars, cells, first]']
     if key ne ''
-        lines = push[lines, '    k = \'`bt`f.`key`[i]`bt`\'']
+        lines = push[lines, '    k = `n`_said[f, `lit[key]`, i]']
     else
         lines = push[lines, '    k = \'`bt`i`bt`\'']
-    lines = push[lines, '    drawn = \'`bt`f.`c.draw`[i]`bt`\'']
+    lines = push[lines, '    drawn = `n`_said[f, `lit[c.draw]`, i]']
     lines = push[lines, '    did = \'\'']
     ids = [c.drawn_bars, c.drawn_number, c.drawn_table]
     kinds = ['bars', 'number', 'table']
@@ -5639,22 +5763,22 @@ fn tile_lines[s, el, a, kept, picked]
         j = j + 1
     problem = '\'\''
     if c.problem ne ''
-        problem = '\'`bt`f.`c.problem`[i]`bt`\''
+        problem = '`n`_said[f, `lit[c.problem]`, i]'
     caption = '\'\''
     if c.caption ne ''
-        caption = '\'`bt`f.`c.caption`[i]`bt`\''
+        caption = '`n`_said[f, `lit[c.caption]`, i]'
     figure = '\'\''
     if c.figure ne ''
-        figure = '\'`bt`f.`c.figure`[i]`bt`\''
+        figure = '`n`_said[f, `lit[c.figure]`, i]'
     said = '\'\''
     if c.said ne ''
-        said = '\'`bt`f.`c.said`[i]`bt`\''
+        said = '`n`_said[f, `lit[c.said]`, i]'
     lines = push[lines, '    inside = views.tile_rows[views.tile_table[cells, k]]']
     lines = push[lines, '    if drawn eq \'bars\'']
     lines = push[lines, '        inside = views.tile_bars[views.tile_labels[bars, k], views.tile_amounts[bars, k]]']
     lines = push[lines, '    else if drawn eq \'number\'']
     lines = push[lines, '        inside = views.tile_figure[`figure`, `said`]']
-    title = '\'`bt`f.`c.title`[i]`bt`\''
+    title = '`n`_said[f, `lit[c.title]`, i]'
     if picked and key ne ''
         lines = push[lines, '    mine = k eq `n`_picked']
         lines = push[lines, '    heading = row[p[views.tile_title_words[`title`, mine], weight = \'bold\'], click = `n`_chose[k], gap = \'s\', align = \'center\', class = \'kit-tile-head\']']
@@ -5684,12 +5808,7 @@ fn tile_lines[s, el, a, kept, picked]
         lines = push[lines, 'fn `n`_chose[k]']
         lines = push[lines, '    `n`_picked = \'`bt`k`bt`\'']
         lines = push[lines, '']
-        lines = push[lines, '--- the tile picked in `s.element`, none where none is']
-        lines = push[lines, 'derive `n`_row']
-        lines = push[lines, '    f = `named[s.reads, kept]`']
-        lines = push[lines, '    if not f.ok']
-        lines = push[lines, '        return f']
-        lines = push[lines, '    return f[f.`key` eq `n`_picked]']
+        lines = concat[lines, picked_row_lines[s, kept, 'tile', key]]
     return lines
 
 --- code cells of an output's rows (code-cells.yaml): a card a row, its
@@ -5713,7 +5832,8 @@ fn cell_lines[s, el, a, kept, picked, editor]
     lines = push[lines, '']
     lines = push[lines, 'view _`n`_card[f, i, first]']
     if key ne ''
-        lines = push[lines, '    k = \'`bt`f.`key`[i]`bt`\'']
+        k_said = said_code['f', key, 'i']
+        lines = push[lines, '    k = `k_said`']
     else
         lines = push[lines, '    k = \'`bt`i`bt`\'']
     if picked and key ne ''
@@ -5748,12 +5868,7 @@ fn cell_lines[s, el, a, kept, picked, editor]
         lines = push[lines, 'fn `n`_chose[k]']
         lines = push[lines, '    `n`_picked = \'`bt`k`bt`\'']
         lines = push[lines, '']
-        lines = push[lines, '--- the cell picked in `s.element`, none where none is']
-        lines = push[lines, 'derive `n`_row']
-        lines = push[lines, '    f = `named[s.reads, kept]`']
-        lines = push[lines, '    if not f.ok']
-        lines = push[lines, '        return f']
-        lines = push[lines, '    return f[f.`key` eq `n`_picked]']
+        lines = concat[lines, picked_row_lines[s, kept, 'cell', key]]
     return lines
 
 --- a chart of an output's rows (the kit's chart, manifests/chart.yaml):
@@ -5776,16 +5891,21 @@ fn chart_lines[s, el, kept, tint]
     if empty_words eq ''
         empty_words = 'Nothing to show yet'
     lines = push[lines, '        return stack[p[`lit[el.label]`, color = \'muted\', size = \'xs\'], views.blank[`lit[empty_words]`], id = `lit[el.id]`, gap = \'xs\', class = \'kit-chart\']']
+    along = col_code['asked', c.time]
     if c.form eq 'lines' or c.form eq 'points'
-        lines = push[lines, '    across = charts.numbers_of[asked.`c.time`]']
+        lines = push[lines, '    across = charts.numbers_of[`along`]']
     else
-        lines = push[lines, '    across = charts.texts_of[asked.`c.time`]']
+        lines = push[lines, '    across = charts.texts_of[`along`]']
     aside = '\'\''
     if c.note ne ''
-        aside = 'charts.note_of[asked.`c.note`]'
+        noted = col_code['asked', c.note]
+        aside = 'charts.note_of[`noted`]'
     said_by = 'slice[[\'\'], 0, 0]'
     if c.label ne ''
-        said_by = 'charts.texts_of[asked.`c.label`]'
+        worded = col_code['asked', c.label]
+        said_by = 'charts.texts_of[`worded`]'
+    by_line = col_code['asked', c.lines]
+    by_series = col_code['asked', c.series]
     lines = push[lines, '    made = slice[[\'\'], 0, 0]']
     for v in c.amounts
         more = ''
@@ -5793,16 +5913,17 @@ fn chart_lines[s, el, kept, tint]
             more = v
         heading = chart_title_code[s, el, more]
         vid = lit['`el.id`-`v`']
+        ys = col_code['asked', v]
         if c.form eq 'lines' and c.series ne ''
-            lines = push[lines, '    made = concat[made, charts.of_lines_apart[`vid`, `heading`, across, charts.numbers_of[asked.`v`], charts.texts_of[asked.`c.lines`], charts.texts_of[asked.`c.series`], `aside`]]']
+            lines = push[lines, '    made = concat[made, charts.of_lines_apart[`vid`, `heading`, across, charts.numbers_of[`ys`], charts.texts_of[`by_line`], charts.texts_of[`by_series`], `aside`]]']
         else if c.form eq 'lines'
-            lines = push[lines, '    made = push[made, charts.of_lines[`vid`, `heading`, across, charts.numbers_of[asked.`v`], charts.texts_of[asked.`c.lines`], `aside`]]']
+            lines = push[lines, '    made = push[made, charts.of_lines[`vid`, `heading`, across, charts.numbers_of[`ys`], charts.texts_of[`by_line`], `aside`]]']
         else if c.form eq 'points'
-            lines = push[lines, '    made = push[made, charts.of_points[`vid`, `heading`, across, charts.numbers_of[asked.`v`], `said_by`, `tint`, `aside`]]']
+            lines = push[lines, '    made = push[made, charts.of_points[`vid`, `heading`, across, charts.numbers_of[`ys`], `said_by`, `tint`, `aside`]]']
         else if c.series ne ''
-            lines = push[lines, '    made = concat[made, charts.of_series[`vid`, `heading`, `lit[c.form]`, across, charts.numbers_of[asked.`v`], charts.texts_of[asked.`c.series`], `tint`]]']
+            lines = push[lines, '    made = concat[made, charts.of_series[`vid`, `heading`, `lit[c.form]`, across, charts.numbers_of[`ys`], charts.texts_of[`by_series`], `tint`]]']
         else
-            lines = push[lines, '    made = push[made, charts.of_rows[`vid`, `heading`, `lit[c.form]`, across, charts.numbers_of[asked.`v`], `tint`]]']
+            lines = push[lines, '    made = push[made, charts.of_rows[`vid`, `heading`, `lit[c.form]`, across, charts.numbers_of[`ys`], `tint`]]']
     lines = push[lines, '    return charts.chart_box[`lit[el.id]`, `lit[el.label]`, charts.chart_group[250, 0, 250, made]]']
     return lines
 
@@ -5811,7 +5932,6 @@ fn chart_lines[s, el, kept, tint]
 --- or none (`title: none`: its box's label says what it is, once); `more`
 --- what follows it, a value's column where it draws several
 fn chart_title_code[s, el, more]
-    bt = '\`'
     t = s.charted.title
     after = ''
     if more ne ''
@@ -5819,7 +5939,12 @@ fn chart_title_code[s, el, more]
     if t eq 'none'
         return lit[more]
     if t ne ''
-        return '\'`bt`asked.`t`[0]`bt``after`\''
+        --- (the kit's reader of a column's first cell, none where it is
+        --- missing)
+        titled = col_code['asked', t]
+        if after eq ''
+            return 'charts.note_of[`titled`]'
+        return 'join[[charts.note_of[`titled`], `lit[after]`], \'\']'
     return lit['`el.label``after`']
 
 --- a chart of candles of the one row an output gives (the kit's chart,
@@ -5834,7 +5959,13 @@ fn candle_lines[s, el, kept]
     lines = push[lines, '    asked = `named[s.reads, kept]`']
     lines = push[lines, '    if not asked.ok']
     lines = push[lines, '        return stack[p[`lit[el.label]`, color = \'muted\', size = \'xs\'], views.refused[\'`s.reads` could not be asked\', \'`bt`asked.reason`bt`\'], id = `lit[el.id]`, gap = \'xs\', class = \'kit-chart\']']
-    lines = push[lines, '    if len[asked] eq 0']
+    --- (a row that lacks one of the columns that say which bars to draw is
+    --- none to draw)
+    none_there = 'len[asked] eq 0'
+    for col in [k.symbol, k.day, k.lo, k.hi, k.head]
+        cell = cell_code['asked', col, '0']
+        none_there = '`none_there` or not `cell`.ok'
+    lines = push[lines, '    if `none_there`']
     empty_words = s.empty_words
     if empty_words eq ''
         empty_words = 'Nothing to show yet'
@@ -5846,10 +5977,14 @@ fn candle_lines[s, el, kept]
         lines = push[lines, '        extras = charts.drawn_over[over.what, over.secs, over.until, over.price, over.words, over.side, over.tint, over.tone]']
     playing = 'false'
     if k.playing ne ''
-        playing = '\'`bt`asked.`k.playing`[0]`bt`\' eq \'true\''
-    cell = '\'`bt`asked.`k.symbol`[0]`bt`\''
+        playing = true_code['asked', k.playing, '0']
+    symbol = said_code['asked', k.symbol, '0']
+    day = said_code['asked', k.day, '0']
+    lo = cell_code['asked', k.lo, '0']
+    hi = cell_code['asked', k.hi, '0']
+    at = cell_code['asked', k.head, '0']
     heading = chart_title_code[s, el, '']
-    one = 'charts.candle_chart[`lit[el.id]`, `heading`, \'\', \'`bt`asked.`k.day`[0]`bt`\', `cell`, `k.every`, charts.whole_in[asked.`k.lo`[0]], charts.whole_in[asked.`k.hi`[0]], charts.whole_in[asked.`k.head`[0]], `playing`, `k.recent`, `k.in_view`, `lit[k.look]`, extras]'
+    one = 'charts.candle_chart[`lit[el.id]`, `heading`, \'\', `day`, `symbol`, `k.every`, charts.whole_in[`lo`], charts.whole_in[`hi`], charts.whole_in[`at`], `playing`, `k.recent`, `k.in_view`, `lit[k.look]`, extras]'
     lines = push[lines, '    return charts.chart_box[`lit[el.id]`, `lit[el.label]`, charts.fed_grid[420, 1, 390, `lit[k.bars]`, \'\', [`one`]]]']
     return lines
 
@@ -5868,26 +6003,30 @@ fn chart_tint[el, kit_parts]
 
 fn stat_lines[s, el, kept]
     n = named[s.element, kept]
-    bt = '\`'
-    sq = '\''
+    cell = cell_code['r', s.column, '0']
     lines = ['--- shows `s.element`: the `s.column` of `s.reads`']
     lines = push[lines, 'view _`n`[r]']
-    lines = push[lines, '    if len[r] eq 0']
+    lines = push[lines, '    if len[r] eq 0 or not `cell`.ok']
     lines = push[lines, '        return views.stat[`lit[el.id]`, `lit[el.label]`, \'—\']']
-    value = '`sq``bt`r.`s.column`[0]`bt``sq`'
+    value = said_code['r', s.column, '0']
     if crow_format[s.format] ne ''
-        value = 'cells.formatted[r.`s.column`[0], `lit[crow_format[s.format]]`]'
+        value = 'cells.formatted[`cell`, `lit[crow_format[s.format]]`]'
     --- (its tone: from its value's sign, its value above a number, or a
     --- column of its row that names the tone)
     tone = ''
     if s.tone eq 'by-sign'
-        tone = 'cells.sign_tone[r.`s.column`[0]]'
+        tone = 'cells.sign_tone[`cell`]'
     if starts[s.tone, 'column:']
         col = slice[s.tone, 7, len[s.tone]]
-        tone = 'cells.tone_named[`sq``bt`r.`col`[0]`bt``sq`]'
+        named_by = cell_code['r', col, '0']
+        said = said_code['r', col, '0']
+        lines = push[lines, '    tone = \'plain\'']
+        lines = push[lines, '    if `named_by`.ok']
+        lines = push[lines, '        tone = cells.tone_named[`said`]']
+        tone = 'tone'
     if starts[s.tone, 'above:']
         pieces = split[s.tone, ':']
-        tone = 'cells.above_tone[r.`s.column`[0], `pieces[1]`, `lit[pieces[2]]`]'
+        tone = 'cells.above_tone[`cell`, `pieces[1]`, `lit[pieces[2]]`]'
     if tone ne ''
         lines = push[lines, '    return views.toned_stat[`lit[el.id]`, `lit[el.label]`, `value`, `tone`]']
     else
@@ -5902,50 +6041,50 @@ fn stat_lines[s, el, kept]
 --- words wrapping)
 fn text_lines[s, el, kept, crow]
     n = named[s.element, kept]
-    bt = '\`'
-    sq = '\''
+    cell = cell_code['r', s.column, '0']
+    said = said_code['r', s.column, '0']
     lines = ['--- shows `s.element`: the `s.column` of `s.reads`']
     lines = push[lines, 'view _`n`[r]']
-    lines = push[lines, '    if len[r] eq 0']
+    lines = push[lines, '    if len[r] eq 0 or not `cell`.ok']
     --- (a listing: its lines numbered, Crow coloured where the output's
     --- column `crow` says true)
     if look_value[el, 'lays'] eq 'listing'
         lines = push[lines, '        return views.listing[`lit[el.id]`, `lit[el.label]`, \'\', false]']
         coloured = 'false'
         if crow
-            coloured = '`sq``bt`r.crow[0]`bt``sq` eq \'true\''
-        lines = push[lines, '    return views.listing[`lit[el.id]`, `lit[el.label]`, `sq``bt`r.`s.column`[0]`bt``sq`, `coloured`]']
+            coloured = true_code['r', 'crow', '0']
+        lines = push[lines, '    return views.listing[`lit[el.id]`, `lit[el.label]`, `said`, `coloured`]']
         return lines
     if look_value[el, 'lays'] eq 'block'
         lines = push[lines, '        return views.block[`lit[el.id]`, `lit[el.label]`, \'\']']
-        lines = push[lines, '    return views.block[`lit[el.id]`, `lit[el.label]`, `sq``bt`r.`s.column`[0]`bt``sq`]']
+        lines = push[lines, '    return views.block[`lit[el.id]`, `lit[el.label]`, `said`]']
         return lines
     --- (its look `tone`: the words in the tone it picks, the accent bold)
     tone = text_tone[el]
     if look_value[el, 'lays'] eq 'labelled' and tone ne ''
         lines = push[lines, '        return views.toned_labelled[`lit[el.id]`, `lit[el.label]`, \'—\', `lit[tone]`]']
-        lines = push[lines, '    return views.toned_labelled[`lit[el.id]`, `lit[el.label]`, `sq``bt`r.`s.column`[0]`bt``sq`, `lit[tone]`]']
+        lines = push[lines, '    return views.toned_labelled[`lit[el.id]`, `lit[el.label]`, `said`, `lit[tone]`]']
         return lines
     --- (a block or words wrapping where long: `lays: wrapped-block`,
     --- `lays: wrapped`)
     if look_value[el, 'lays'] eq 'wrapped-block'
         lines = push[lines, '        return views.wrapped_block[`lit[el.id]`, `lit[el.label]`, \'\']']
-        lines = push[lines, '    return views.wrapped_block[`lit[el.id]`, `lit[el.label]`, `sq``bt`r.`s.column`[0]`bt``sq`]']
+        lines = push[lines, '    return views.wrapped_block[`lit[el.id]`, `lit[el.label]`, `said`]']
         return lines
     if look_value[el, 'lays'] eq 'wrapped'
         lines = push[lines, '        return views.wrapped_words[`lit[el.id]`, `lit[el.label]`]']
-        lines = push[lines, '    return views.wrapped_words[`lit[el.id]`, `sq``bt`r.`s.column`[0]`bt``sq`]']
+        lines = push[lines, '    return views.wrapped_words[`lit[el.id]`, `said`]']
         return lines
     if look_value[el, 'lays'] eq 'labelled'
         lines = push[lines, '        return views.labelled[`lit[el.id]`, `lit[el.label]`, \'—\']']
-        lines = push[lines, '    return views.labelled[`lit[el.id]`, `lit[el.label]`, `sq``bt`r.`s.column`[0]`bt``sq`]']
+        lines = push[lines, '    return views.labelled[`lit[el.id]`, `lit[el.label]`, `said`]']
         return lines
     if tone ne ''
         lines = push[lines, '        return views.toned_words[`lit[el.id]`, `lit[el.label]`, `lit[tone]`]']
-        lines = push[lines, '    return views.toned_words[`lit[el.id]`, `sq``bt`r.`s.column`[0]`bt``sq`, `lit[tone]`]']
+        lines = push[lines, '    return views.toned_words[`lit[el.id]`, `said`, `lit[tone]`]']
         return lines
     lines = push[lines, '        return views.words[`lit[el.id]`, `lit[el.label]`]']
-    lines = push[lines, '    return views.words[`lit[el.id]`, `sq``bt`r.`s.column`[0]`bt``sq`]']
+    lines = push[lines, '    return views.words[`lit[el.id]`, `said`]']
     return lines
 
 --- the tone a text's look picks, '' for its own (muted)
@@ -5972,7 +6111,10 @@ fn list_lines[s, el, kept, kit_parts, shut]
     lines = push[lines, '    found = slice[[\'\'], 0, 0]']
     lines = push[lines, '    i = 0']
     lines = push[lines, '    while i lt len[f]']
-    lines = push[lines, '        found = push[found, \'`bt`f.`s.column`[i]`bt`\']']
+    cell = cell_code['f', s.column, 'i']
+    words = said_code['f', s.column, 'i']
+    lines = push[lines, '        if `cell`.ok']
+    lines = push[lines, '            found = push[found, `words`]']
     lines = push[lines, '        i = i + 1']
     lines = push[lines, '    return found']
     if pressed
@@ -6018,22 +6160,22 @@ fn list_lines[s, el, kept, kit_parts, shut]
 --- its label where the output has no row or could not be asked
 fn words_lines[s, el, kept]
     n = named[s.element, kept]
-    bt = '\`'
+    cell = cell_code['asked', s.column, '0']
+    said = said_code['asked', s.column, '0']
     lines = ['--- the words of `s.element`: the `s.column` of `s.reads`, its label where it has none']
     lines = push[lines, 'derive `n`_words']
     lines = push[lines, '    asked = `named[s.reads, kept]`']
     lines = push[lines, '    if not asked.ok']
     lines = push[lines, '        return `lit[el.label]`']
-    lines = push[lines, '    if len[asked] eq 0']
+    lines = push[lines, '    if len[asked] eq 0 or not `cell`.ok']
     lines = push[lines, '        return `lit[el.label]`']
-    lines = push[lines, '    return \'`bt`asked.`s.column`[0]`bt`\'']
+    lines = push[lines, '    return `said`']
     return lines
 
 --- a slider's two ends read from an output of one row, each a whole
 --- number: the kit's own ends (0 to 100) where it has no row
 fn ends_lines[s, kept]
     n = named[s.element, kept]
-    bt = '\`'
     lines = no_texts[]
     sides = [['from', s.ends_lo, '0'], ['to', s.ends_hi, '100']]
     for side in sides
@@ -6043,9 +6185,11 @@ fn ends_lines[s, kept]
         lines = push[lines, '    asked = `named[s.ends_reads, kept]`']
         lines = push[lines, '    if not asked.ok']
         lines = push[lines, '        return `side[2]`']
-        lines = push[lines, '    if len[asked] eq 0']
+        cell = cell_code['asked', side[1], '0']
+        said = said_code['asked', side[1], '0']
+        lines = push[lines, '    if len[asked] eq 0 or not `cell`.ok']
         lines = push[lines, '        return `side[2]`']
-        lines = push[lines, '    return table_rows.whole_or[\'`bt`asked.`side[1]`[0]`bt`\', `side[2]`]']
+        lines = push[lines, '    return table_rows.whole_or[`said`, `side[2]`]']
     return lines
 
 --- the show that gives an element its ends, one of no element where none does
@@ -6272,22 +6416,29 @@ fn bound_lines[st, flows, kept, said]
             low = a.low
             if not int[a.low].ok
                 low = 'least_`v`'
-                lines = push[lines, '    `low` = r.`a.low`[0]']
+                cell = cell_code['r', a.low, '0']
+                lines = push[lines, '    `low` = `cell`']
             low_said = low
+            under = '`v` lt `low`'
             if not int[a.low].ok
                 low_said = '`bt``low``bt`'
-            lines = push[lines, '    if `v` lt `low`']
+                --- (a row that says no bound sets none)
+                under = '`low`.ok and `under`'
+            lines = push[lines, '    if `under`']
             lines = push[lines, '        notice[\'`unquoted[said]`: `unquoted[lb]` is at least `low_said`\']']
             lines = push[lines, '        return']
         if a.high ne ''
             high = a.high
             if not int[a.high].ok
                 high = 'most_`v`'
-                lines = push[lines, '    `high` = r.`a.high`[0]']
+                cell = cell_code['r', a.high, '0']
+                lines = push[lines, '    `high` = `cell`']
             high_said = high
+            over = '`v` gt `high`'
             if not int[a.high].ok
                 high_said = '`bt``high``bt`'
-            lines = push[lines, '    if `v` gt `high`']
+                over = '`high`.ok and `over`'
+            lines = push[lines, '    if `over`']
             lines = push[lines, '        notice[\'`unquoted[said]`: `unquoted[lb]` is at most `high_said`\']']
             lines = push[lines, '        return']
     return lines
@@ -6360,21 +6511,31 @@ fn layer_lines[st, fl, pg, flows, sources, kept, kit_parts, shared_ids]
         lines = push[lines, '--- the `st.verb` `ly.element`: "`title`", the row picked in `st.row_el` in it']
         lines = push[lines, 'view _`named[ly.element, kept]`[r]']
         row_parts = no_texts[]
+        --- (what it reads of the row, a dash for a cell the row lacks)
+        reading = no_texts[]
+        for c in ly.reads
+            cell = cell_code['r', c, '0']
+            said_as = said_code['r', c, '0']
+            says = read_name[ly.reads, c]
+            reading = push[reading, '    `says` = \'—\'']
+            reading = push[reading, '    if `cell`.ok']
+            reading = push[reading, '        `says` = `said_as`']
         if st.verb eq 'drawer'
             for c in ly.reads
                 sid = lit['`ly.element`-`c`']
                 slabel = lit[column_label[flows, st.row_el, c]]
-                row_parts = push[row_parts, 'views.stat[`sid`, `slabel`, \'`bt`r.`c`[0]`bt`\']']
+                row_parts = push[row_parts, 'views.stat[`sid`, `slabel`, `read_name[ly.reads, c]`]']
         else if len[ly.reads] gt 0
             cells = no_texts[]
             for c in ly.reads
-                cells = push[cells, '`bt`r.`c`[0]`bt`']
+                cells = push[cells, '`bt``read_name[ly.reads, c]``bt`']
             dot = ' · '
             joined = join[cells, dot]
             row_parts = push[row_parts, 'p[\'`joined`\', color = \'muted\', size = \'s\']']
         none_said = 'views.blank[\'No row picked\']'
         lines = push[lines, '    if len[r] eq 0']
         lines = push[lines, '        return `layer_body[code, names, vals, push[slice[row_parts, 0, 0], none_said], controls]`']
+        lines = concat[lines, reading]
         lines = push[lines, '    return `layer_body[code, names, vals, row_parts, controls]`']
     else
         lines = push[lines, '--- the `st.verb` `ly.element`: "`title`"']
@@ -6487,13 +6648,15 @@ fn first_asking[flows, press]
 --- as text (none where the output could not be asked)
 fn choice_lines[s, kept]
     n = named[s.element, kept]
-    bt = '\`'
     lines = ['--- the choices of `s.element`: the `s.column` of `s.reads`']
     lines = push[lines, 'fn `n`_choices[f]']
     lines = push[lines, '    found = slice[[\'\'], 0, 0]']
     lines = push[lines, '    i = 0']
     lines = push[lines, '    while i lt len[f]']
-    lines = push[lines, '        found = push[found, \'`bt`f.`s.column`[i]`bt`\']']
+    cell = cell_code['f', s.column, 'i']
+    words = said_code['f', s.column, 'i']
+    lines = push[lines, '        if `cell`.ok']
+    lines = push[lines, '            found = push[found, `words`]']
     lines = push[lines, '        i = i + 1']
     lines = push[lines, '    return found']
     return lines
@@ -6540,21 +6703,29 @@ fn custom_lines[st, fl, pg, kept, across, kit_parts]
     --- (fills: each input given a column of the one row it answers)
     if len[st.puts] gt 0
         lines = push[lines, '    if len[got] gt 0']
+        --- (from a cell the row lacks an input of words is emptied: what a
+        --- row before it put there is not left beside this one's)
         for p in st.puts
             holds = part_drawing[kit_parts, element_of[pg, p.input].type].holds
-            cell = '\'`bt`got.`p.column`[0]`bt`\''
+            cell = cell_code['got', p.column, '0']
+            words = said_code['got', p.column, '0']
+            given = named[p.input, kept]
             if part_drawing[kit_parts, element_of[pg, p.input].type].picks_row
-                lines = push[lines, '        `named[p.input, kept]`_picked = `cell`']
-            else if holds eq 'yes-no'
-                lines = push[lines, '        `named[p.input, kept]` = `cell` eq \'true\'']
+                given = '`given`_picked'
+            if holds eq 'yes-no'
+                says_yes = true_code['got', p.column, '0']
+                lines = push[lines, '        `given` = `says_yes`']
             else if holds eq 'whole'
                 --- (a whole number from its words, kept as it was where they are none;
                 --- read back as a list's item, a plain number: a fact written
                 --- straight from a function that may fail is held as a result,
                 --- and a slider shown from it is bound to no fact)
-                lines = push[lines, '        `named[p.input, kept]` = [table_rows.whole_or[`cell`, `named[p.input, kept]`]][0]']
+                lines = push[lines, '        if `cell`.ok']
+                lines = push[lines, '            `given` = [table_rows.whole_or[`words`, `given`]][0]']
             else
-                lines = push[lines, '        `named[p.input, kept]` = `cell`']
+                lines = push[lines, '        `given` = \'\'']
+                lines = push[lines, '        if `cell`.ok']
+                lines = push[lines, '            `given` = `words`']
     if across
         lines = push[lines, '    shared = shared_outputs.kept[`shared_place[st.gives, kept]`, got]']
         lines = push[lines, '    if not shared.ok']
@@ -6594,9 +6765,10 @@ fn done_lines[body, st, flows, kept]
     if done_column[st] ne ''
         --- (the words its custom code chose: the column of the row it
         --- answered, nothing told where they are none)
-        bt = '\`'
-        found = push[found, '    if len[got] gt 0']
-        found = push[found, '        done_words = \'`bt`got.`done_column[st]`[0]`bt`\'']
+        cell = cell_code['got', done_column[st], '0']
+        said = said_code['got', done_column[st], '0']
+        found = push[found, '    if len[got] gt 0 and `cell`.ok']
+        found = push[found, '        done_words = `said`']
         found = push[found, '    done_for = done_reader']
     else if st.done ne ''
         found = push[found, '    done_words = `lit[st.done]`']
@@ -6725,15 +6897,17 @@ fn go_hand_lines[el, st, kept, flows]
     lines = no_texts[]
     bt = '\`'
     if st.at_reads ne ''
+        cell = cell_code['asked', st.at_column, '0']
+        said = said_code['asked', st.at_column, '0']
         lines = push[lines, '']
         lines = push[lines, '--- where `el.id` goes: the server at the `st.at_column` of `st.at_reads`']
         lines = push[lines, 'derive `named[el.id, kept]`_at']
         lines = push[lines, '    asked = `named[st.at_reads, kept]`']
         lines = push[lines, '    if not asked.ok']
         lines = push[lines, '        return \'\'']
-        lines = push[lines, '    if len[asked] eq 0']
+        lines = push[lines, '    if len[asked] eq 0 or not `cell`.ok']
         lines = push[lines, '        return \'\'']
-        lines = push[lines, '    return \'`bt`asked.`st.at_column`[0]`bt`\'']
+        lines = push[lines, '    return `said`']
     for p in st.go_with
         if not p.next and not p.said
             from_it = named[p.input, kept]
@@ -6746,15 +6920,17 @@ fn go_hand_lines[el, st, kept, flows]
             lines = push[lines, 'derive `named[el.id, kept]`_hands_`named[p.column, kept]`']
             lines = push[lines, '    return encode[\'`bt``from_it``bt`\', \'url\']']
         if p.next
+            cell = cell_code['asked', p.value, '0']
+            said = said_code['asked', p.value, '0']
             lines = push[lines, '']
             lines = push[lines, '--- what `el.id` hands as `p.column`: the `p.value` of `p.input`']
             lines = push[lines, 'derive `named[el.id, kept]`_hands_`named[p.column, kept]`']
             lines = push[lines, '    asked = `named[p.input, kept]`']
             lines = push[lines, '    if not asked.ok']
             lines = push[lines, '        return \'\'']
-            lines = push[lines, '    if len[asked] eq 0']
+            lines = push[lines, '    if len[asked] eq 0 or not `cell`.ok']
             lines = push[lines, '        return \'\'']
-            lines = push[lines, '    return encode[\'`bt`asked.`p.value`[0]`bt`\', \'url\']']
+            lines = push[lines, '    return encode[`said`, \'url\']']
     return lines
 
 fn group_lines[g, pg, flows, kept, kit_parts, pages]
@@ -7219,9 +7395,8 @@ fn group_across_lines[g, kept]
     lines = push[lines, '        return `n`']
     lines = push[lines, '    if len[asked] eq 0']
     lines = push[lines, '        return `n`']
-    bt = '\`'
-    c = g.across[1]
-    lines = push[lines, '    many = int[\'`bt`asked.`c`[0]`bt`\']']
+    said = said_code['asked', g.across[1], '0']
+    lines = push[lines, '    many = int[`said`]']
     lines = push[lines, '    if not many.ok']
     lines = push[lines, '        return `n`']
     lines = push[lines, '    return many']
@@ -7440,7 +7615,7 @@ fn cell_lit[t, holds]
 --- a table's sample rows as the frame that holds them, written as Crow:
 --- each declared column's cells as literals of its kind
 fn sample_frame[sm, src]
-    cols = no_texts[]
+    held = no_texts[]
     k = 0
     while k lt len[src.columns]
         vals = no_texts[]
@@ -7448,9 +7623,9 @@ fn sample_frame[sm, src]
         while r lt sm.rows
             vals = push[vals, cell_lit[sm.cells[k * sm.rows + r], src.columns[k].holds]]
             r = r + 1
-        cols = push[cols, '`src.columns[k].id` = [`commas[vals]`]']
+        held = push[held, commas[vals]]
         k = k + 1
-    return 'frame.new[`commas[cols]`]'
+    return rows_code[col_ids[src.columns], held]
 
 --- the function that writes the design's sample rows to a test's folder
 fn seed_lines[samples, sources, kept]
@@ -7582,7 +7757,8 @@ fn walk_lines_timed[fl, pg, flows, sources, inputs, seeds, kept, kit_parts, open
             src = ask_source[q, flows, sources]
             place = whole_of[tx[inputs, d.id]] - 1
             k = 'k_`named[d.id, kept]`'
-            lines = push[lines, '    `k` = `sq``bt`a.`named[q.id, kept]`.`src.keys[0]`[`place`]`bt``sq`']
+            key_of = said_code['a.`named[q.id, kept]`', src.keys[0], '`place`']
+            lines = push[lines, '    `k` = `key_of`']
             lines = push[lines, '    click[a, `named[d.id, kept]`_chose[`k`]]']
         else if d.verb eq 'enter' or d.verb eq 'pick'
             given = tx[inputs, d.id]
@@ -7608,7 +7784,8 @@ fn walk_lines_timed[fl, pg, flows, sources, inputs, seeds, kept, kit_parts, open
             --- (a list's first entry pressed, its words handed on)
             lsh = read_show_of[flows, d.id]
             k = 'k_`named[d.id, kept]`'
-            lines = push[lines, '    `k` = `sq``bt`a.`named[lsh.reads, kept]`.`lsh.column`[0]`bt``sq`']
+            key_of = said_code['a.`named[lsh.reads, kept]`', lsh.column, '0']
+            lines = push[lines, '    `k` = `key_of`']
             lines = push[lines, '    click[a, `handler_of[d.id, kept]`[`k`]]']
         else if d.verb eq 'press' and look_value[el, 'stands'] eq 'in-rows'
             --- (a button in a table's rows: the one of the row picked)
@@ -12239,7 +12416,7 @@ test a_chart_reads_the_columns_its_configuration_names_of_an_output[]
     untitled = page_code[pg, [chart_flow[ChartConf['line', 'day', ['n'], '', no_candle[], '', '', '', 'none']]], test_sources[], no_samples[], inputs, kept_names[], kit_parts, [pg]]
     assert['charts.of_rows[\'p-trend-n\', \'\', \'line\'' in untitled and 'charts.chart_box[\'p-trend\', \'Trend\'' in untitled, untitled]
     titled = page_code[pg, [chart_flow[ChartConf['line', 'day', ['n'], '', no_candle[], '', '', '', 'day']]], test_sources[], no_samples[], inputs, kept_names[], kit_parts, [pg]]
-    assert['charts.of_rows[\'p-trend-n\', \'\`asked.day[0]\`\', \'line\'' in titled, titled]
+    assert['charts.of_rows[\'p-trend-n\', charts.note_of[asked.day], \'line\'' in titled, titled]
     tf = faults_of[chart_page[], [chart_flow[ChartConf['line', 'day', ['n'], '', no_candle[], '', '', '', 'why']]], test_sources[], inputs, kit_parts]
     assert[any_says[tf, 'takes its title from why, which rows does not give'], faults_said[tf]]
 
@@ -12324,7 +12501,7 @@ test a_chart_of_candles_reads_one_row_and_the_apps_bars[]
     code = page_code[pg, [fl], no_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg]]
     assert['use kit.charts' in code, code]
     assert['extras = charts.drawn_over[over.what, over.secs, over.until, over.price, over.words, over.side, over.tint, over.tone]' in code, code]
-    assert['charts.candle_chart[\'q-chart\', \'Chart\', \'\', \'\`asked.day[0]\`\', \'\`asked.symbol[0]\`\', 30, charts.whole_in[asked.lo[0]], charts.whole_in[asked.hi[0]], charts.whole_in[asked.secs[0]], \'\`asked.playing[0]\`\' eq \'true\', 600, 60, \'scanner\', extras]' in code, code]
+    assert['charts.candle_chart[\'q-chart\', \'Chart\', \'\', \'\`asked.day[0]\`\', \'\`asked.symbol[0]\`\', 30, charts.whole_in[asked.lo[0]], charts.whole_in[asked.hi[0]], charts.whole_in[asked.secs[0]], asked.playing[0].ok and \'\`asked.playing[0]\`\' eq \'true\', 600, 60, \'scanner\', extras]' in code, code]
     assert['charts.fed_grid[420, 1, 390, \'/app/bars\', \'\', [' in code, code]
     assert['_q_chart[]' in code, 'the group draws the chart']
 
@@ -12335,7 +12512,7 @@ test an_action_is_handed_its_own_answers_and_fills_the_row_picked[]
     pg = code_page[]
     fl = code_flow[good_rows[], does, good_kinds[]]
     code = page_code[pg, [fl], no_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg]]
-    assert['q_list_picked = \'\`got.kind[0]\`\'' in code, code]
+    assert['        q_list_picked = \'\'\n        if got.\`\'kind\'\`[0].ok\n            q_list_picked = str[got.\`\'kind\'\`[0]]' in code, code]
     --- (a row the flow does not take as a row is not filled)
     not_taken = act_flow['flow:\n  id: other\n  page: q\n  takes:\n    - { press: q-load }\n  does:\n    - { id: load, trigger: { press: q-load }, custom: lists.kept, with: [], gives: kept, fills: [{ input: q-list, column: kind }] }\n  gives:\n    - { id: kept, shape: row, reach: flow, columns: [kind] }\n']
     nt = faults_of[code_page[], [not_taken], no_sources[], json['{}'], test_kit[]]
@@ -12798,7 +12975,7 @@ test custom_code_chooses_its_words_once_done[]
     found = faults_of[pg, [fl], act_sources[], json['{}'], kit_parts]
     assert[len[found] eq 0, faults_said[found]]
     code = page_code[pg, [fl], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [pg]]
-    assert['    if len[got] gt 0\n        done_words = \'\`got.said[0]\`\'\n    done_for = done_reader' in code, code]
+    assert['    if len[got] gt 0 and got.said[0].ok\n        done_words = \'\`got.said[0]\`\'\n    done_for = done_reader' in code, code]
     off = act_flow[replace[words, 'done: { column: said }', 'done: { column: why }']]
     of = faults_of[pg, [off], act_sources[], json['{}'], kit_parts]
     assert[any_says[of, 'says the column why once done, which went does not give (n, said)'], faults_said[of]]
@@ -13491,7 +13668,7 @@ test build_asks_a_question_by_custom_code_and_fills_a_select_and_inputs[]
     assert['fn q_clear_pressed[]\n    q_list_picked = \'\'' in code, code]
     assert['click = q_clear_pressed, disabled = q_list_picked eq \'\'' in code, code]
     --- (the answer's one row fills the inputs, a yes or no as one)
-    assert['    kept = got\n    if len[got] gt 0\n        q_kind = \'\`got.kind[0]\`\'\n        q_on = \'\`got.alone[0]\`\' eq \'true\'' in code, code]
+    assert['    kept = got\n    if len[got] gt 0\n        q_kind = \'\'\n        if got.\`\'kind\'\`[0].ok\n            q_kind = str[got.\`\'kind\'\`[0]]\n        q_on = got.alone[0].ok and \'\`got.alone[0]\`\' eq \'true\'' in code, code]
     --- (a table whose label is not its group's is drawn under its label)
     assert['views.titled[\'q-last\', \'The last run\', _q_last[]]' in code and 'div[_q_list[], id = \'q-list\']' in code, code]
     --- describe: the question's card, what it is handed run into it
@@ -13575,7 +13752,7 @@ test build_hands_the_row_picked_runs_an_action_as_the_page_opens_and_fills_a_who
     assert['    rows_rounds = rows_rounds + 1' in code, code]
     --- (a whole number filled from its words, kept as it was where they are none)
     assert['use design.rows as table_rows' in code, code]
-    assert['        o_n = [table_rows.whole_or[\'\`got.newest[0]\`\', o_n]][0]\n        o_name = \'\`got.name[0]\`\'' in code, code]
+    assert['        if got.newest[0].ok\n            o_n = [table_rows.whole_or[\'\`got.newest[0]\`\', o_n]][0]\n        o_name = \'\'\n        if got.name[0].ok\n            o_name = \'\`got.name[0]\`\'' in code, code]
     --- (the action as the page opens: its own handler, called from opened)
     assert['--- does put-back: Put back, as the page opens\nfn fill_in_put_back_on_opening[]\n    got = custom_lists.kept[]' in code or 'fn fill_in_put_back_on_opening[]\n    got = custom_lists.kept[]' in code, code]
     assert['fn opened[]\n    fill_in_put_back_on_opening[]' in code, code]
@@ -13819,7 +13996,7 @@ test a_link_to_another_server_and_a_top_bar_press_shown_while_are_checked_and_bu
     fl = far_flow['{ reads: front, column: address }']
     pg = wl_page[]
     code = page_code[pg, [fl], no_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [pg, wl_hand[]]]
-    assert['derive w_query_at\n    asked = front\n    if not asked.ok\n        return \'\'\n    if len[asked] eq 0\n        return \'\'\n    return \'\`asked.address[0]\`\'' in code, code]
+    assert['derive w_query_at\n    asked = front\n    if not asked.ok\n        return \'\'\n    if len[asked] eq 0 or not asked.address[0].ok\n        return \'\'\n    return \'\`asked.address[0]\`\'' in code, code]
     assert['href = \'\`w_query_at\`/w\', id = \'w-query\', class = \'button kit-go\'' in code, code]
     assert['view _top[]\n    return row[\n        _w_new_while[],' in code and 'derive w_new_showing\n    asked = many' in code, code]
     assert['view _w_new_while[]\n    if not w_new_showing\n        return stack[hidden = true, class = \'kit-gone\']\n    return a[\'New one\', href = \'/h\', id = \'w-new\', class = \'button kit-go\']' in code, code]
@@ -14194,7 +14371,7 @@ test a_dialog_is_written_with_the_kits_line_and_its_buttons_run_the_next_step[]
     assert['fn t_recount_pressed[]\n    if t_list_picked eq \'\'\n        notice[\'Count again: pick a row of Things first\']\n        return\n    t_recount_dialog_1 = 0\n    t_recount_dialog_open = true\n' in code, code]
     --- Save: the bounds held, the change by the one checked path, then shut
     assert['fn t_recount_dialog_2_pressed[]\n    r = t_list_row\n' in code, code]
-    assert['    most_t_recount_dialog_1 = r.count[0]\n    if t_recount_dialog_1 gt most_t_recount_dialog_1\n        notice[\'Save: Count is at most \`most_t_recount_dialog_1\`\']\n        return\n' in code, code]
+    assert['    most_t_recount_dialog_1 = r.count[0]\n    if most_t_recount_dialog_1.ok and t_recount_dialog_1 gt most_t_recount_dialog_1\n        notice[\'Save: Count is at most \`most_t_recount_dialog_1\`\']\n        return\n' in code, code]
     assert['done = table_rows.written[workspace.at[\'things\'], things_declared[], \'change\', [\'count\'], [\'\`t_recount_dialog_1\`\'], t_list_picked' in code, code]
     assert['    all_v_rounds = all_v_rounds + 1\n    t_recount_dialog_open = false\n' in code, code]
     --- Cancel: nothing done, shut
@@ -14203,8 +14380,8 @@ test a_dialog_is_written_with_the_kits_line_and_its_buttons_run_the_next_step[]
     assert[not ('fn _pressed[]' in code), code]
     --- the kit's lines: the dialog, its field, its buttons (the one that
     --- does something the primary, last)
-    assert['modal[views.dialog[\'t-recount-dialog\', \'Count again\', stack[p[\'\`r.name[0]\` · \`r.count[0]\`\', color = \'muted\', size = \'s\'], field[\'Count\', t_recount_dialog_1, type = \'number\', id = \'t-recount-dialog-1\', class = \'ctl\'], row[button[\'Cancel\', click = t_recount_dialog_3_pressed, id = \'t-recount-dialog-3\'], button[\'Save\', click = t_recount_dialog_2_pressed, id = \'t-recount-dialog-2\', class = \'primary\'], gap = \'s\', justify = \'end\', wrap = true]]], open = t_recount_dialog_open]' in code, code]
-    assert['drawer[views.dialog[\'t-details-drawer\', \'The thing\', stack[views.stat[\'t-details-drawer-name\', \'name\', \'\`r.name[0]\`\'], views.stat[\'t-details-drawer-count\', \'count\', \'\`r.count[0]\`\'], row[button[\'Close\', click = t_details_drawer_1_pressed, id = \'t-details-drawer-1\'], gap = \'s\', justify = \'end\', wrap = true]]], open = t_details_drawer_open, side = \'right\']' in code, code]
+    assert['modal[views.dialog[\'t-recount-dialog\', \'Count again\', stack[p[\'\`c_name\` · \`c_count\`\', color = \'muted\', size = \'s\'], field[\'Count\', t_recount_dialog_1, type = \'number\', id = \'t-recount-dialog-1\', class = \'ctl\'], row[button[\'Cancel\', click = t_recount_dialog_3_pressed, id = \'t-recount-dialog-3\'], button[\'Save\', click = t_recount_dialog_2_pressed, id = \'t-recount-dialog-2\', class = \'primary\'], gap = \'s\', justify = \'end\', wrap = true]]], open = t_recount_dialog_open]' in code, code]
+    assert['drawer[views.dialog[\'t-details-drawer\', \'The thing\', stack[views.stat[\'t-details-drawer-name\', \'name\', c_name], views.stat[\'t-details-drawer-count\', \'count\', c_count], row[button[\'Close\', click = t_details_drawer_1_pressed, id = \'t-details-drawer-1\'], gap = \'s\', justify = \'end\', wrap = true]]], open = t_details_drawer_open, side = \'right\']' in code, code]
     --- the group writes each after its other parts, handed the row picked
     assert['_t_recount_dialog[r_t_list_row],' in code and '_t_details_drawer[r_t_list_row],' in code, code]
     --- the press that opens it is shut until a row is picked
@@ -14933,13 +15110,13 @@ test a_grid_of_tiles_reads_the_columns_its_configuration_names[]
     code = page_code[pg, [fl], no_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [pg]]
     assert['view _b_tiles_card[f, i, bars, cells, first]' in code, code]
     assert['    if first and drawn eq \'number\'\n        did = \'b-number\'' in code, code]
-    assert['inside = views.tile_figure[\'\`f.figure[i]\`\', \'\`f.said[i]\`\']' in code, code]
+    assert['inside = views.tile_figure[b_tiles_said[f, \'figure\', i], b_tiles_said[f, \'said\', i]]' in code, code]
     assert['inside = views.tile_bars[views.tile_labels[bars, k], views.tile_amounts[bars, k]]' in code, code]
     assert['click = b_tiles_chose[k]' in code, code]
     assert['firsts = views.tile_firsts[views.tile_texts[asked, \'draw\']]' in code, code]
     assert['return views.tile_grid[\'b-tiles\', cards]' in code, code]
     assert['return p[\'No tiles yet\', color = \'muted\', size = \'s\', id = \'b-tiles\']' in code, code]
-    assert['    return f[f.tile eq b_tiles_picked]' in code, code]
+    assert['        marks = push[marks, \'\`f.tile[i]\`\' eq picked]' in code and 'b_tiles_row_of[f, b_tiles_picked]' in code, code]
     assert['b_tiles_picked eq \'\'' in code, 'Remove tile is shut until a tile is picked: `code`']
     assert[not ('_b_number[' in code), 'the number tile\'s element is drawn by the tiles alone: `code`']
     said = flow_json[fl, pg, [fl]]
@@ -15024,7 +15201,7 @@ test a_code_editor_presses_its_buttons_and_code_cells_draw_it_in_a_card[]
     assert[not ('_n_source[' in code) and not ('n-editor\'], class' in code and '_n_editor[' in code), 'the parts the cards carry are drawn there alone: `code`']
     assert['n_cells_picked eq \'\'' in code, 'Run is shut until a cell is picked: `code`']
     --- (the listing, Crow coloured where the question says so)
-    assert['views.listing[\'n-text\', \'File text\', \'\`r.text[0]\`\', \'\`r.crow[0]\`\' eq \'true\']' in code, code]
+    assert['views.listing[\'n-text\', \'File text\', \'\`r.text[0]\`\', r.crow[0].ok and \'\`r.crow[0]\`\' eq \'true\']' in code, code]
     said = flow_json[good, pg, [good]]
     assert['"cells": {"editor": "n-editor", "drawn": {"status": "n-status"' in said, said]
     --- the checker: a key that presses no button, cells with no key, an
@@ -15207,3 +15384,61 @@ test a_link_hands_each_value_as_an_address_writes_it[]
     assert['--- what k-go hands as h-word: what k-word holds\nderive k_go_hands_h_word\n    return encode[\'\`k_word\`\', \'url\']\n' in code, code]
     assert['--- what k-go hands as h-list: the row picked in k-list\nderive k_go_hands_h_list\n    return encode[\'\`k_list_picked\`\', \'url\']\n' in code, code]
     assert['        return \'\'\n    return encode[\'\`asked.name[0]\`\', \'url\']\n' in code, code]
+
+--- a page of a part of each kind that reads a cell, over custom code whose
+--- columns have names a dot does not read (`kind`, two words)
+fn cl_page[]
+    kinds = [['c-word', 'textfield', 'Word'], ['c-pick', 'select', 'Pick'], ['c-level', 'slider', 'Level'], ['c-go', 'button', 'Go'], ['c-away', 'button', 'Away'], ['c-price', 'stat', 'Price'], ['c-kind', 'stat', 'Kind'], ['c-told', 'text', 'Told'], ['c-names', 'list', 'Names'], ['c-list', 'table', 'Things'], ['c-board', 'tiles', 'Board']]
+    els = for k in kinds
+        el_of[k[0], k[1], k[2], 'cg']
+    return Page['c', 'C', '/c', [Group['cg', 'Cells', '', '', no_texts[], no_texts[], no_texts[], no_texts[]]], els, false, '']
+
+fn cl_flow[]
+    cols = 'num, kind, first name, price, lo, draw'
+    takes = '    - { element: c-word }\n    - { element: c-pick }\n    - { element: c-level }\n    - { row: c-board }\n    - { press: c-go }\n    - { press: c-away }\n'
+    asks = '    - { id: every, custom: lists.every, with: [], columns: [`cols`], key: [num] }\n    - { id: newest, custom: lists.newest, with: [c-word], columns: [`cols`], key: [num] }\n    - { id: listed, query: { table: things, rows: latest, where: [{ column: kind, is: c-word, unless-empty: true }], columns: [kind, count] } }\n'
+    does = '    - { id: go, trigger: { press: c-go }, custom: lists.put, as: function, with: [c-word], gives: went, fills: [{ input: c-word, column: first name }, { input: c-level, column: lo }] }\n    - { id: away, trigger: { press: c-away }, go: h, with: [{ input: h-word, reads: newest, column: kind }] }\n'
+    gives = '    - { id: every, shape: rows, reach: flow, columns: [`cols`] }\n    - { id: newest, shape: row, reach: flow, columns: [`cols`] }\n    - { id: listed, shape: rows, reach: flow }\n    - { id: went, shape: row, reach: page, columns: [first name, lo] }\n'
+    shows = '    - { element: c-list, reads: listed, columns: [{ column: kind }, { column: count, format: whole }] }\n    - { element: c-board, reads: every, tiles: { title: first name, draw: draw, figure: price } }\n    - { element: c-price, reads: newest, column: price, format: money }\n    - { element: c-kind, reads: newest, column: kind }\n    - { element: c-told, reads: newest, column: first name }\n    - { element: c-names, reads: every, column: kind }\n    - { element: c-pick, reads: every, column: first name }\n    - { element: c-level, ends: { reads: newest, from: lo, to: price } }\n    - { element: c-go, reads: newest, column: kind }\n'
+    return act_flow['flow:\n  id: cells\n  page: c\n  takes:\n`takes`  asks:\n`asks`  does:\n`does`  gives:\n`gives`  shows:\n`shows`']
+
+fn cl_code[]
+    there = Page['h', 'H', '/h', [Group['hg', 'H', '', '', no_texts[], no_texts[], no_texts[], no_texts[]]], [el_of['h-word', 'textfield', 'Word', 'hg']], false, '']
+    cols = [Column['id', 'whole', false], Column['kind', 'text', false], Column['count', 'whole', false]]
+    sources = [Source['things', ['id'], cols, true, 'samples/things.yaml']]
+    fl = cl_flow[]
+    said = concat[faults_with[cl_page[], [fl], sources, json['{}'], test_kit[], [fl]], go_faults[[fl], [cl_page[], there]]]
+    assert[len[said] eq 0, faults_said[said]]
+    return page_code[cl_page[], [fl], sources, no_samples[], json['{}'], kept_names[], test_kit[], [cl_page[], there]]
+
+test a_column_whose_name_a_dot_does_not_read_is_read_by_it_as_words[]
+    --- (`r.kind` answers what Crow says of the value and `r.columns` its
+    --- columns' names, and `r.first name` is no code at all)
+    code = cl_code[]
+    assert['        f = f[f.\`\'kind\'\` eq p_c_word]\n    return frame.select[f, [\'kind\', \'count\']]' in code, code]
+    assert['views.stat[\'c-kind\', \'Kind\', str[r.\`\'kind\'\`[0]]]' in code, code]
+    assert['views.words[\'c-told\', str[r.\`\'first name\'\`[0]]]' in code, code]
+    assert['found = push[found, str[f.\`\'kind\'\`[i]]]' in code and 'found = push[found, str[f.\`\'first name\'\`[i]]]' in code, code]
+    assert['            c_word = str[got.\`\'first name\'\`[0]]\n' in code, code]
+    assert['    return encode[str[asked.\`\'kind\'\`[0]], \'url\']' in code, code]
+    assert['    return str[asked.\`\'kind\'\`[0]]' in code, code]
+    assert['c_board_said[f, \'first name\', i]' in code, code]
+    assert[not ('.kind' in code) and not ('.first name' in code), code]
+
+test a_cell_its_source_left_empty_is_shown_as_no_row_is[]
+    --- (a cell of a database's NULL, of a join or a pivot, is a failure as
+    --- a value is: read as it stood it was the whole view's, and a press
+    --- that filled an input from one stopped)
+    code = cl_code[]
+    assert['    if len[r] eq 0 or not r.price[0].ok\n        return views.stat[\'c-price\', \'Price\', \'—\']' in code, code]
+    assert['    if len[r] eq 0 or not r.\`\'first name\'\`[0].ok\n        return views.words[\'c-told\', \'Told\']' in code, code]
+    assert['        if f.\`\'kind\'\`[i].ok\n            found = push[found, ' in code, code]
+    assert['    if len[asked] eq 0 or not asked.lo[0].ok\n        return 0\n    return table_rows.whole_or[' in code, code]
+    assert['    if len[asked] eq 0 or not asked.\`\'kind\'\`[0].ok\n        return \'Go\'' in code, code]
+    assert['    if len[asked] eq 0 or not asked.\`\'kind\'\`[0].ok\n        return \'\'\n    return encode[' in code, code]
+    assert['        if f.count[i].ok\n            c_count = push[c_count, cells.whole[f.count[i]]]\n        else\n            c_count = push[c_count, 0]' in code, code]
+    assert['        c_word = \'\'\n        if got.\`\'first name\'\`[0].ok\n            c_word = ' in code, code]
+    assert['        if got.lo[0].ok\n            c_level = [table_rows.whole_or[' in code, code]
+    --- (a tile's cells, and its key, a whole number as any other)
+    assert['fn c_board_said[f, column, i]\n    xs = f.\`column\`\n    if xs[i].ok\n        return \'\`xs[i]\`\'\n    return \'\'' in code, code]
+    assert['    k = c_board_said[f, \'num\', i]\n' in code and 'views.tile_figure[c_board_said[f, \'price\', i], \'\']' in code, code]
