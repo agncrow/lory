@@ -5,6 +5,7 @@ Each is the design package's own program (Crow, in the tools folder), run
 with the crow named. Nothing here reads a definition itself: the page and
 Build see it through the one reader.
 """
+import contextlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,6 +150,21 @@ def _tail(text, lines=12):
     return '\n'.join(kept[-lines:])
 
 
+def _end(p, most=10):
+    """A program started in a session of its own ended, and with it what it
+    started: asked to first (a player closes its browser and puts the
+    samples back), and after `most` seconds made to."""
+    for how, wait in ((signal.SIGTERM, most), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(p.pid, how)
+        except OSError:
+            pass
+        try:
+            return p.wait(wait)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 class Tools:
     def __init__(self, crow='', tools='', drawn=''):
         self.crow = crow or os.environ.get('CROW') or shutil.which('crow') or 'crow'
@@ -158,6 +175,10 @@ class Tools:
         self.busy = ''       # 'run' or 'play' while one is going: the machine's heavy work, one at a time
         self.playing = {}    # app -> what the player is doing now: {flows, surfaces, done, began}
         self.described = {}  # (design, among) -> (what its files were, the reader's answer): asked again only once a file changes
+        self.going = set()   # the programs at work now, ended with the Studio
+        self.over = False    # the Studio is ending: nothing more is started
+        self.scratch = {}    # a scratch folder (.try, .steps) -> how many are using it
+        self.nth = 0         # a number of its own for each thing written in one
 
     def _take(self, what):
         with self.lock:
@@ -169,16 +190,66 @@ class Tools:
         with self.lock:
             self.busy = ''
 
-    # ---- running a program of the design package ----
+    # ---- running a program ----
+
+    def _started(self, args, **how):
+        """A program started in a session of its own, so that it is ended
+        with all it started, and held while it runs (`_done` once it has
+        ended): the Studio's end is its end too."""
+        with self.lock:
+            if self.over:
+                raise Refused('the Studio is ending')
+            p = subprocess.Popen(args, text=True, errors='replace', start_new_session=True, **how)
+            self.going.add(p)
+        return p
+
+    def _done(self, p):
+        with self.lock:
+            self.going.discard(p)
+
+    def _ran(self, args, cwd, most, env=None):
+        """A program run to its end and its output read; one that takes more
+        than `most` seconds is ended (and subprocess.TimeoutExpired raised)."""
+        p = self._started(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        try:
+            out, err = p.communicate(timeout=most)
+        except subprocess.TimeoutExpired:
+            _end(p)
+            p.stdout.close()
+            p.stderr.close()
+            raise
+        finally:
+            self._done(p)
+        return subprocess.CompletedProcess(args, p.returncode, out, err)
 
     def _crow(self, args, cwd, most=120, env=None):
         try:
-            done = subprocess.run([self.crow] + args, cwd=cwd, capture_output=True, text=True, timeout=most, env=env)
+            return self._ran([self.crow] + args, cwd, most, env)
         except FileNotFoundError:
             raise Refused('there is no crow at %s (serve --crow PATH names one)' % self.crow)
         except subprocess.TimeoutExpired:
             raise Refused('crow %s took more than %d s' % (' '.join(args[:3]), most))
-        return done
+
+    @contextlib.contextmanager
+    def _scratch(self, app, name):
+        """A name of its own in the app's folder `name` (.try, .steps), for
+        as long as it is worked with. Two at once do not write over each
+        other's, and the last to be done takes the folder away, with what a
+        Studio that was ended left in it."""
+        folder = os.path.join(app, name)
+        with self.lock:
+            os.makedirs(folder, exist_ok=True)
+            self.scratch[folder] = self.scratch.get(folder, 0) + 1
+            self.nth += 1
+            mine = os.path.join(folder, str(self.nth))
+        try:
+            yield mine
+        finally:
+            with self.lock:
+                self.scratch[folder] -= 1
+                if not self.scratch[folder]:
+                    del self.scratch[folder]
+                    shutil.rmtree(folder, ignore_errors=True)
 
     def _tool(self, name):
         if not self.tools or not os.path.isfile(os.path.join(self.tools, name)):
@@ -284,17 +355,7 @@ class Tools:
         made = self._crow(['run', '-i', self._tool('try.co'), design, flow, question, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
             return {'refused': 'the question could not be written as a program: ' + _tail(made.stderr or made.stdout, 3)}
-        folder = os.path.join(app, '.try')
-        os.makedirs(folder, exist_ok=True)
-        name = os.path.join(folder, '%s-%s.co' % (flow, question))
-        with open(name, 'w', encoding='utf-8') as f:
-            f.write(made.stdout)
-        began = time.time()
-        try:
-            ran = self._crow(['run', '-i', os.path.relpath(name, app)], app, most=60)
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
-        took = round(time.time() - began, 2)
+        ran, took = self._tried(app, '%s-%s' % (flow, question), made.stdout)
         last = [l for l in (ran.stdout or '').splitlines() if l.startswith('{')]
         if ran.returncode != 0 or not last:
             return {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the question answered nothing', 'seconds': took}
@@ -310,6 +371,17 @@ class Tools:
             out['columns'] = {n: [r[i] if i < len(r) else '' for r in rows] for i, n in enumerate(names)}
         out['seconds'] = took
         return out
+
+    def _tried(self, app, name, text):
+        """A program written for the app, run from its folder and not kept:
+        what it came to, and the seconds it took."""
+        with self._scratch(app, '.try') as mine:
+            path = '%s-%s.co' % (mine, name)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+            began = time.time()
+            ran = self._crow(['run', '-i', os.path.relpath(path, app)], app, most=60)
+            return ran, round(time.time() - began, 2)
 
     # ---- Try for custom code: an action's Crow function called ----
 
@@ -327,17 +399,7 @@ class Tools:
         made = self._crow(['run', '-i', self._tool('call.co'), design, flow, action, data_folder(design)] + given, self.tools)
         if made.returncode != 0:
             return {'refused': 'the call could not be written as a program: ' + _tail(made.stderr or made.stdout, 3)}
-        folder = os.path.join(app, '.try')
-        os.makedirs(folder, exist_ok=True)
-        name = os.path.join(folder, 'call-%s-%s.co' % (flow, action))
-        with open(name, 'w', encoding='utf-8') as f:
-            f.write(made.stdout)
-        began = time.time()
-        try:
-            ran = self._crow(['run', '-i', os.path.relpath(name, app)], app, most=60)
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
-        took = round(time.time() - began, 2)
+        ran, took = self._tried(app, 'call-%s-%s' % (flow, action), made.stdout)
         last = [l for l in (ran.stdout or '').splitlines() if l.startswith('{')]
         if ran.returncode != 0 or not last:
             return {'refused': _tail(ran.stderr or ran.stdout, 3) or 'the function answered nothing', 'seconds': took}
@@ -347,6 +409,7 @@ class Tools:
             return {'refused': 'the answer is not JSON: ' + last[-1][:200], 'seconds': took}
         out['seconds'] = took
         return out
+
     # ---- the last runs of the app's schedules ("Its last runs") ----
 
     def runs(self, design):
@@ -385,6 +448,9 @@ class Tools:
         try:
             with urllib.request.urlopen('http://127.0.0.1:%d%s' % (port, path), timeout=3) as r:
                 return r.status < 500
+        except urllib.error.HTTPError as e:
+            # (an answer all the same: an app whose first page asks who is there, or that has none at `/`)
+            return e.code < 500
         except Exception:
             return False
 
@@ -407,17 +473,16 @@ class Tools:
         with self.lock:
             had = self.previews.pop(app, None)
         if had and had['process'].poll() is None:
-            try:
-                os.killpg(os.getpgid(had['process'].pid), signal.SIGTERM)
-                had['process'].wait(timeout=10)
-            except Exception:
-                try:
-                    os.killpg(os.getpgid(had['process'].pid), signal.SIGKILL)
-                except Exception:
-                    pass
+            _end(had['process'])
         return {'running': False}
 
     def stop_all(self):
+        """The Studio's end: the previews', and that of a play, a check or a
+        program of the design package at work."""
+        with self.lock:
+            self.over, going = True, list(self.going)
+        for p in going:
+            _end(p, 20)
         for app in list(self.previews):
             self.stop(os.path.join(app, 'design'))
 
@@ -458,11 +523,14 @@ class Tools:
         log = open(os.path.join(app, '.preview.log'), 'w', encoding='utf-8')
         began = time.time()
         try:
-            process = subprocess.Popen([self.crow, 'run', '-i', 'main.co'], cwd=app, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            process = self._started([self.crow, 'run', '-i', 'main.co'], cwd=app, stdout=log, stderr=subprocess.STDOUT, env=env)
         except FileNotFoundError:
             raise Refused('there is no crow at %s (serve --crow PATH names one)' % self.crow)
+        finally:
+            log.close()
         with self.lock:
             self.previews[app] = {'process': process, 'port': port, 'since': time.time()}
+            self.going.discard(process)
         while time.time() - began < most:
             if process.poll() is not None:
                 with self.lock:
@@ -524,12 +592,17 @@ class Tools:
                     '--tools', self.tools, '--kit', kit, '--crow', self.crow, '--app', app, '--surface', ','.join(surfaces), '--json', report]
             for f in flows:
                 args += ['--flow', f]
-            said = []
+            said, late = [], []
             try:
-                p = subprocess.Popen(args, cwd=tempfile.gettempdir(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                p = self._started(args, cwd=tempfile.gettempdir(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             except OSError as e:
                 raise Refused('the player could not be started: %s' % e)
-            killer = threading.Timer(most, lambda: p.kill())
+
+            def out_of_time():
+                late.append(True)
+                _end(p, 20)
+            killer = threading.Timer(most, out_of_time)
+            killer.daemon = True
             killer.start()
             try:
                 for line in p.stdout:
@@ -541,6 +614,9 @@ class Tools:
                 p.wait()
             finally:
                 killer.cancel()
+                self._done(p)
+            if late:
+                raise Refused('the play took more than %d s' % most)
             try:
                 with open(report, encoding='utf-8') as f:
                     got = json.load(f)
@@ -574,17 +650,14 @@ class Tools:
         if not os.path.isfile(code):
             raise Refused('Build has not written generated/%s.co yet' % module)
         names = re.findall(r'^test ([A-Za-z0-9_]+)\[', read_all(code), flags=re.M)
-        folder = os.path.join(app, '.steps')
-        shutil.rmtree(folder, ignore_errors=True)
-        os.makedirs(folder)
-        env = dict(os.environ, MYNA_DATA='.steps/myna')
-        if data_env and re.fullmatch(r'[A-Z][A-Z0-9_]*', data_env):
-            env[data_env] = '.steps/myna/scratch/data'
         began = time.time()
-        try:
+        with self._scratch(app, '.steps') as mine:
+            os.makedirs(mine)
+            myna = os.path.join(os.path.relpath(mine, app), 'myna')
+            env = dict(os.environ, MYNA_DATA=myna)
+            if data_env and re.fullmatch(r'[A-Z][A-Z0-9_]*', data_env):
+                env[data_env] = myna + '/scratch/data'
             ran = self._crow(['test', os.path.join('generated', module + '.co')], app, most=300, env=env)
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
         said = re.sub(r'\x1b\[[0-9;]*m', '', (ran.stdout or '') + (ran.stderr or ''))
         failed = {}
         for m in re.finditer(r'test ([A-Za-z0-9_]+) — (.*)', said):
@@ -646,7 +719,7 @@ class Tools:
             if self.crow:
                 args += ['--crow', self.crow]
             try:
-                done = subprocess.run(args, cwd=tempfile.gettempdir(), capture_output=True, text=True, timeout=most)
+                done = self._ran(args, tempfile.gettempdir(), most)
             except subprocess.TimeoutExpired:
                 raise Refused('the check took more than %d s' % most)
             said = (done.stdout or '') + (done.stderr or '')
@@ -665,6 +738,8 @@ class Tools:
                         kind, at, words = (list(f) + ['', '', ''])[:3]
                         faults.append({'surface': s, 'kind': kind, 'at': at, 'says': words})
             skipped = [l.strip() for l in said.splitlines() if ' is made for ' in l]
+            if rows and not checked:
+                raise Refused('the page was checked on no display' + (': ' + '; '.join(skipped) if skipped else ''))
             return {'ok': not faults and bool(rows), 'faults': faults, 'checked': [s for s in ('web', 'mobile', 'vr', 'ar') if s in checked],
                     'not_shown': [x for r in rows for x in r.get('not_shown') or []], 'skipped': skipped,
                     'says': '' if rows else _tail(said, 6), 'seconds': round(time.time() - began, 1)}
@@ -684,7 +759,7 @@ LAUNCH = 'import sys, runpy; p = sys.argv[1]; sys.path.insert(0, sys.argv[2]); s
 
 def read_all(path):
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return f.read()
     except OSError:
         return ''

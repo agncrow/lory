@@ -97,6 +97,96 @@ class Scripts(unittest.TestCase):
         return self.running()
 
 
+# a script that lasts, started by another: its pid is written down as the others' are
+LONG = 'sh -c \'echo $$ >> "%s"; while :; do sleep 0.2; done\' "$0" &\n'
+
+
+class WhatIsStarted(Scripts):
+    def long(self):
+        return LONG % self.pids
+
+    def test_a_program_out_of_time_is_ended_with_what_it_started(self):
+        tools = self.tools(self.long() + 'wait')
+        with self.assertRaisesRegex(flowtools.Refused, 'took more than 1 s'):
+            tools._crow(['run', 'x.co'], self.app, most=1)
+        self.assertEqual(len(self.started()), 2)
+        self.assertEqual(self.gone(), [])
+
+    def player(self, text):
+        """A play.py and a conform.py of `text` (Python), beside which sweep.py is found."""
+        self.put('studio/play.py', text)
+        self.put('studio/conform.py', text)
+        self.put('tests/drawn/sweep.py', '')
+        self.put('packages/kit/x', '')
+        self.addCleanup(setattr, flowtools, 'HERE', flowtools.HERE)
+        flowtools.HERE = os.path.join(self.folder, 'studio')
+
+    # a player that starts one of its own, says a flow held, and never ends unless it is asked to:
+    # then it writes that it was
+    PLAYER = '''import os, signal, subprocess, sys, time
+PIDS, ASKED = %r, %r
+def pid(n):
+    with open(PIDS, 'a') as f: f.write('%%d\\n' %% n)
+def end(*_):
+    open(ASKED, 'w').close(); child.terminate(); sys.exit(1)
+pid(os.getpid())
+child = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)', %r]); pid(child.pid)
+signal.signal(signal.SIGTERM, end)
+print('ok   one on Web: 2 steps (1.0 s)', flush=True)
+while True: time.sleep(0.1)
+'''
+
+    def endless(self):
+        self.asked = os.path.join(self.folder, 'asked')
+        self.player(self.PLAYER % (self.pids, self.asked, self.folder))
+        tools = self.tools('exit 0', drawn=os.path.join(self.folder, 'packages', 'drawn', 'web'))
+        tools.state = lambda design: {'running': True, 'port': 1}
+        return tools
+
+    def test_a_play_and_a_check_out_of_time_are_asked_to_end_and_leave_nothing(self):
+        tools = self.endless()
+        for what, words in ((lambda: tools.play(self.design, [], ['web'], most=2), 'the play took more than 2 s'),
+                            (lambda: tools.conform(self.design, 'home', [self.design], ['web'], most=2), 'the check took more than 2 s')):
+            n = len(self.started())
+            with self.assertRaisesRegex(flowtools.Refused, words):
+                what()
+            self.assertEqual(len(self.started()), n + 2)
+            self.assertEqual(self.gone(), [], words)
+            self.assertTrue(os.path.exists(self.asked), 'it was not given the time to end by itself')
+            os.remove(self.asked)
+        self.assertEqual(tools.busy, '')
+
+    def test_the_studio_ended_in_the_middle_of_a_play_ends_it(self):
+        self.endless()
+        code = '''import sys, threading; sys.path.insert(0, %r); import studio, flowtools
+flowtools.HERE = %r
+tools = flowtools.Tools(%r, %r, %r); tools.state = lambda design: {'running': True, 'port': 1}
+import atexit; atexit.register(tools.stop_all); studio.ended_with(0)
+threading.Thread(target=lambda: tools.play(%r, [], ['web']), daemon=True).start()
+while True: threading.Event().wait(1)
+''' % (studio.HERE, flowtools.HERE, os.path.join(self.folder, 'crow'), os.path.join(self.folder, 'tools'), os.path.join(self.folder, 'packages', 'drawn', 'web'), self.design)
+        p = subprocess.Popen([sys.executable, '-I', '-B', '-c', code])
+        try:
+            self.till(lambda: len(self.started()) >= 2)
+            time.sleep(0.5)
+            p.send_signal(signal.SIGTERM)
+            try:
+                p.wait(20)
+            except subprocess.TimeoutExpired:
+                self.fail('the Studio waits for the play to end')
+            self.assertEqual(self.gone(), [])
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_a_program_that_prints_what_is_no_text_is_read_all_the_same(self):
+        tools = self.tools('printf \'fault: a \\377 b\\n\'; exit 1')
+        self.assertEqual(tools.build(self.design)['faults'], ['a \ufffd b'])
+        with open(os.path.join(self.app, '.preview.log'), 'wb') as f:
+            f.write(b'stopped \xff here')
+        self.assertEqual(flowtools.read_all(os.path.join(self.app, '.preview.log')), 'stopped \ufffd here')
+
+
 class Asked(Scripts):
     # `crow run -i try.co DESIGN FLOW QUESTION DATA [x=1 …]` prints a program that is its own words; one of
     # .try/ is run by printing them, a while after it was started
@@ -106,11 +196,41 @@ try.co|call.co) shift 6; printf '{"count": 0, "given": "%s"}\\n' "$*";;
 *) sleep 0.4; cat "$3" || exit 1;;
 esac'''
 
+    def at_once(self, *asked):
+        said = [None] * len(asked)
+
+        def go(i):
+            try:
+                said[i] = asked[i]()
+            except Exception as e:
+                said[i] = e
+        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(asked))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return said
+
+    def test_questions_asked_at_once_are_answered_each_for_its_own_inputs(self):
+        tools = self.tools(self.ECHO)
+        said = self.at_once(*[lambda n=n: tools.try_question(self.design, 'f', 'q', {'x': n}) for n in range(4)] + [lambda: tools.call(self.design, 'f', 'q', {'x': 9})])
+        self.assertEqual([s.get('given', s) for s in said], ['data x=0', 'data x=1', 'data x=2', 'data x=3', 'data x=9'])
+        self.assertFalse(os.path.exists(os.path.join(self.app, '.try')))
+
     def test_a_question_is_asked_of_the_folder_the_app_keeps_its_data_in(self):
         tools = self.tools(self.ECHO)
         for said, folder in (('data: rows', 'rows'), ('data: "rows" # its tables', 'rows'), ('data: ../other', 'data'), ('data: /', 'data'), ('about: x', 'data')):
             self.put('app/design/app.yaml', APP % 1 + '  %s\n' % said)
             self.assertEqual(tools.try_question(self.design, 'f', 'q', {})['given'], folder, said)
+
+    def test_the_tests_of_two_pages_at_once_keep_their_data_apart(self):
+        self.put('app/generated/one.co', 'test a_page_holds[]\n')
+        # (each test run writes a file in the folder it was given, and wants it still there a while after)
+        tools = self.tools('mkdir -p "$MYNA_DATA" && echo "$$" > "$MYNA_DATA/mine" && sleep 0.5 && [ "$(cat "$MYNA_DATA/mine")" = "$$" ] && echo "1 block passes" || { echo "test a_page_holds — its data was gone"; echo "1 failing"; exit 1; }')
+        tools.describe = lambda design, among=None: {'pages': [{'id': 'one', 'module': 'one'}], 'app': {}}
+        said = self.at_once(*[lambda: tools.steps(self.design, 'one') for _ in range(3)])
+        self.assertEqual([[(t['name'], t['ok'], t['says']) for t in s['tests']] for s in said], [[('a_page_holds', True, '')]] * 3)
+        self.assertFalse(os.path.exists(os.path.join(self.app, '.steps')))
 
 
 class AppYaml(Scripts):
@@ -178,6 +298,41 @@ other:
             self.put('app/design/app.yaml', APP % 1 + '  data: %s\n' % said)
             play.emptied(argparse.Namespace(design=self.design, app=self.app), ['kept'])
             self.assertEqual([at for at in ('app/rows', 'app/data', 'other') if not os.path.exists(os.path.join(self.folder, at, 'kept'))], [there], said)
+
+
+class APreview(Scripts):
+    def test_an_app_that_answers_its_first_page_with_a_refusal_is_running(self):
+        class App(http.server.BaseHTTPRequestHandler):
+            status = 200
+
+            def do_GET(self):
+                self.send_response(self.status)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        s = http.server.HTTPServer(('127.0.0.1', 0), App)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.shutdown)
+        tools = self.tools('exit 0')
+        for status, up in ((200, True), (401, True), (403, True), (404, True), (500, False), (503, False)):
+            App.status = status
+            self.assertEqual(tools._answers(s.server_address[1]), up, status)
+
+
+class ACheck(Scripts):
+    def test_a_check_that_checked_nothing_does_not_say_the_page_holds(self):
+        self.put('studio/conform.py', '''import json, sys
+report = sys.argv[sys.argv.index('--json') + 1]
+print('app is made for web, not for vr')
+json.dump([{'page': 'home', 'faults': {}}], open(report, 'w'))
+''')
+        self.addCleanup(setattr, flowtools, 'HERE', flowtools.HERE)
+        flowtools.HERE = os.path.join(self.folder, 'studio')
+        tools = self.tools('exit 0')
+        tools.state = lambda design: {'running': True, 'port': 1}
+        with self.assertRaisesRegex(flowtools.Refused, 'on no display: app is made for web, not for vr'):
+            tools.conform(self.design, 'home', [self.design], ['vr'])
 
 
 if __name__ == '__main__':
