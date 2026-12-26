@@ -10599,6 +10599,32 @@ fn manifest_fault[target]
         return '`path` is not JSON, and what a reader saved in it would be lost: mend it, or remove it to begin from app.yaml again'
     return ''
 
+--- the files Build writes outside generated/, from the app's folder: its
+--- entry where it is served by itself, a schedule's program, the imports'
+fn outside_files[design, port, flows, read_pages, kept]
+    found = no_texts[]
+    if port gt 0
+        found = push[found, 'main.co']
+    for fl in built_flows[flows, read_pages]
+        if is_scheduled[fl]
+            found = push[found, schedule_file[fl, kept]]
+    return concat[found, data_sources.import_paths[design, kept]]
+
+--- the files among those that are there and are the app's own, each with
+--- the words of it: every file Build writes says so in its first line, and
+--- one that does not was written by hand and would be lost
+fn own_file_faults[target, paths]
+    found = no_texts[]
+    for path in paths
+        if exists['`target`/`path`']
+            words = read['`target`/`path`']
+            mine = true
+            if words.ok
+                mine = not starts[words, '--- GENERATED from the design by Build']
+            if mine
+                found = push[found, '`path` is the app\'s own (its first line does not say that Build wrote it), and Build would write over it: keep what it holds under another name']
+    return found
+
 --- the place of a manifest's dashboard by its name, -1 for none
 fn board_place[m, name]
     xs = listed[m, 'dashboards']
@@ -11775,6 +11801,8 @@ fn built[design, target, kit_said]
     has_manifest = (port gt 0 or hosted_by_myna[described]) and app_made.myna
     if has_manifest and manifest_fault[target] ne ''
         faults = push[faults, manifest_fault[target]]
+    --- (and a file of the app's own where Build writes one)
+    faults = concat[faults, own_file_faults[target, outside_files[design, port, flows, read_pages, kept]]]
     hands = slice[[HandPage['', '', '']], 0, 0]
     i = 0
     while i lt n_of[described, 'pages']
@@ -13023,6 +13051,24 @@ test a_manifest_that_is_not_there_or_not_json_loses_nothing[]
     assert[manifest_fault[d] eq '', 'one that Build wrote']
     manifest_kept[app, '', first] eq first
     assert[len[manifest_notes[app, '', first]] eq 0, 'and nothing is said of it']
+    gone2 = rm[d]
+
+test a_file_of_the_apps_own_is_not_written_over[]
+    --- (what Build writes outside generated/: the entry of an app served by
+    --- itself, a schedule's program)
+    sc = schedule_flows['{ schedule: { days: each, at: \'16:05\', zone: UTC } }', '    - { id: sum, custom: totals.sum_up, writes: totals }\n']
+    paths = outside_files['.crow/none_test', 3999, sc, [clock_page[]], kept_names[]]
+    paths eq ['main.co', 'scheduled/sum_up.co']
+    len[outside_files['.crow/none_test', 0, no_flows[], [clock_page[]], kept_names[]]] eq 0
+    d = '.crow/own_test'
+    gone = rm[d]
+    made = mkdir[d]
+    assert[len[own_file_faults[d, paths]] eq 0, 'nothing there to lose']
+    w = write['`d`/main.co', 'use web\nserve[3999]\n']
+    said = own_file_faults[d, paths]
+    assert[len[said] eq 1 and starts[said[0], 'main.co is the app\'s own (its first line does not say that Build wrote it)'], join[said, ' | ']]
+    w2 = write['`d`/main.co', main_code['Some app', 3999, ['/a'], ['a'], [''], slice[[HandPage['', '', '']], 0, 0]]]
+    assert[len[own_file_faults[d, paths]] eq 0, 'one that Build wrote it writes again']
     gone2 = rm[d]
 
 --- the manifest of two pages, a schedule and a setting, as app.yaml says

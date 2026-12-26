@@ -248,6 +248,14 @@ else
   echo "   refused over a myna.json with a merge left in it, which is left as it is"
 fi
 rm -f "$work/shut/myna.json"
+echo "serve[3999]  --- the app's own" > "$work/shut/main.co"
+if "$CROW" run -i generate.co tests/trial/design "$work/shut" "$KIT" > "$work/shut.txt" 2>&1 || ! grep -q "^fault: main.co is the app's own" "$work/shut.txt" \
+  || [ "$(cat "$work/shut/main.co")" != "serve[3999]  --- the app's own" ] || [ -e "$work/shut/generated" ]; then
+  echo "   NOT refused over a main.co written by hand:"; cat "$work/shut.txt" "$work/shut/main.co"; status=1
+else
+  echo "   and over a main.co written by hand"
+fi
+rm -f "$work/shut/main.co"
 echo "== a new app, standing alone and hosted by Myna (new.co), each built"
 "$CROW" run -i new.co "$work/alone" --id shop --name Shop --port 3968 --host none --devices web,phone,vr --myna "$MYNA" --magpie "$MAGPIE" --kit "$KIT" > "$work/new.txt" 2>&1 || { echo "   NOT made:"; cat "$work/new.txt"; status=1; }
 "$CROW" run -i generate.co "$work/alone/design" "$work/alone" > "$work/built.txt" 2>&1 || { echo "   NOT built:"; cat "$work/built.txt"; status=1; }

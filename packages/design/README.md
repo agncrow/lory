@@ -2022,7 +2022,9 @@ crow run -i generate.co <design folder> <app folder> [<kit folder>]
     data.yaml has imports. A definition that does not hold together
     is refused with every fault said, and nothing is written; so is a Build
     over a myna.json that is there and is no JSON (a merge left in it),
-    which would lose what readers saved in it.
+    which would lose what readers saved in it, and one over a main.co, or a
+    program under scheduled/ or imports/, whose first line does not say that
+    Build wrote it: that one is the app's own.
 
 crow run -i describe.co <design folder> [<kit folder>] [--among <design folder>...]
     the definition as one JSON answer, for the designer: the app, its pages
