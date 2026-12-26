@@ -161,32 +161,156 @@ fn _slid[key, said]
     remember['drawn.slid.shown', drawing.SlidHeld[key, said]]
     _touched[key]
 
---- the host said a send's number: a slider held waits for the answer to
---- the last send made since it moved
-fn _sent[n]
+--- the host said a send's number, and the event it sent: a slider held
+--- waits for the answer to the last send made since it moved, and a
+--- control given a value (`tree.Waiting`) for the answer to the send
+--- that carried it. (The whole page asked for again, `__resync`, is
+--- answered by the page, never by its number)
+fn _sent[n, event]
     remember['drawn.sent', Seq[n]]
+    if event eq '__resync'
+        return n
+    w = recall['drawn.waits', tree.no_waits[]]
+    if len[w.list] gt 0
+        list = slice[w.list, 0, 0]
+        for one in w.list
+            if one.event eq event
+                one.sent = n
+            list = push[list, one]
+        remember['drawn.waits', tree.Waits[list]]
     held = recall['drawn.slid', _no_slid[]]
-    if held.key lt 0
-        return held.key
-    held.sent = n
-    remember['drawn.slid', held]
-    held.key
+    if held.key gte 0
+        held.sent = n
+        remember['drawn.slid', held]
+    n
+
+--- whether a value given here and sent as `sent` (-1: the host has said
+--- no number), `idle` frames ago, is held still: until the server has
+--- answered that send, however long it takes. Where no answer can come (a
+--- host that sent nothing, a server that has numbered none) it is held so
+--- many frames
+fn _held_still[sent, idle]
+    acked = recall['drawn.acked', Seq[0]].n
+    if sent gt -1 and acked gt 0
+        return acked lt sent
+    idle lt slid_frames[]
 
 --- the slider moved last let go once the server has answered the last
 --- send made since it moved, or once it has been held so many frames with
---- no move, and drawn again at the tree's value
+--- no move where no answer can come (`_held_still`), and drawn again at
+--- the tree's value
 fn _slid_kept[_c]
     held = recall['drawn.slid', _no_slid[]]
     if held.key lt 0
         return held.key
-    answered = held.sent gt -1 and not (recall['drawn.acked', Seq[0]].n lt held.sent)
-    if not answered and held.idle lt slid_frames[]
+    if _held_still[held.sent, held.idle]
         held.idle = held.idle + 1
         remember['drawn.slid', held]
         return held.key
     remember['drawn.slid', _no_slid[]]
     remember['drawn.slid.shown', drawing.SlidHeld[-1, '']]
     _touched[held.key]
+
+--- ---- the values the reader gave ----
+
+--- a control given a value here, sent as `event`: drawn at it until the
+--- server has answered (`tree.value_of`)
+fn _waits_on[key, words, event]
+    list = slice[tree.no_waits[].list, 0, 0]
+    for one in tree.waits[]
+        if one.key ne key
+            list = push[list, one]
+    remember['drawn.waits', tree.Waits[push[list, tree.Waiting[key, words, event, -1, 0]]]]
+    key
+
+--- whether the server owes a control an answer to what it was given
+fn _waited_for[key]
+    for one in tree.waits[]
+        if one.key eq key and _held_still[one.sent, one.idle]
+            return true
+    false
+
+--- each control given a value let go once it is held no more, and drawn
+--- again at the tree's, where that is another
+fn _waits_kept[s]
+    list = tree.waits[]
+    if len[list] eq 0
+        return s
+    kept = slice[list, 0, 0]
+    over = slice[list, 0, 0]
+    for one in list
+        if _held_still[one.sent, one.idle]
+            one.idle = one.idle + 1
+            kept = push[kept, one]
+        else
+            over = push[over, one]
+    remember['drawn.waits', tree.Waits[kept]]
+    if len[over] eq 0
+        return s
+    root = tree_held[].root
+    for one in over
+        value = _value_at[root, one.key, one.words]
+        if value ne one.words
+            _touched[one.key]
+            --- (a field left with the focus as something else was sent, a
+            --- button by it pressed: both answered at once, and the value
+            --- is what that press left there, though it may be the one the
+            --- field held before it was typed in)
+            if recall['drawn.acked', Seq[0]].n gt one.sent
+                _put_in_field[s, one.key, value]
+    s
+
+--- the value the tree gives the control of that key (`otherwise` where it
+--- has none there)
+fn _value_at[root, key, otherwise]
+    found = tree.path_to[root, key]
+    if not found.found
+        return otherwise
+    tree.opt[tree.at_path[root, found.path], 'value', otherwise]
+
+--- the words typed last in the field that has the focus, its id ('' none
+--- were, since it was given it)
+struct Typed [id, words]
+
+--- the field being typed in given the program's value. It is drawn with
+--- the words typed there, which gui holds, whatever its node's value is;
+--- so what the program sets is put there: not over words typed and not
+--- yet sent, nor where it is only how the program reads what was typed
+--- (`_says`)
+fn _put_in_field[s, key, value]
+    id = gui.focused_id[]
+    if not typing[] or _key_in[id] ne key or s.pend eq id
+        return id
+    t = recall['drawn.typed', Typed['', '']]
+    if t.id eq id and _says[t.words, value]
+        return id
+    remember['drawn.typed', Typed[id, value]]
+    gui.focus[id, value]
+
+--- whether words typed say that value: the same but for the spaces about
+--- them, or the same number (`1.` for 1, a figure of it still to come)
+fn _says[words, value]
+    if trim[words] eq trim[value]
+        return true
+    a = float[trim[words]]
+    b = float[trim[value]]
+    a.ok and b.ok and a eq b
+
+--- what the program set in the field being typed in, `come` the tree told
+--- and `was` the one before it, put there as the HTML page puts it: where
+--- the server has answered what was typed (else it may be an echo of
+--- typing still on its way) and the value moved from what the last tree
+--- gave it (one that left it alone says nothing of it)
+fn _field_set[s, was, come]
+    if not typing[]
+        return s
+    key = _key_in[gui.focused_id[]]
+    if _waited_for[key]
+        return s
+    value = _value_at[come, key, '']
+    if value ne _value_at[was, key, value]
+        _put_in_field[s, key, value]
+    s
 
 --- the tree's version, held apart: read each frame, where the tree is
 --- copied whole when it is read
@@ -636,13 +760,14 @@ fn heard[s, c]
                 what = tree._shown_of[j, 'type']
                 if what eq 'tree' or what eq 'values' or what eq 'changes'
                     s.heard_n = s.heard_n + 1
-                    --- (the send this answers, where it answers one)
-                    acked = drawing.whole_of[tree._shown_of[j, 'ack'], -1]
-                    if acked gt -1
-                        remember['drawn.acked', Seq[acked]]
+                --- (the send this answers, where it answers one: a
+                --- message of its own, `ack`, where nothing changed)
+                acked = drawing.whole_of[tree._shown_of[j, 'ack'], -1]
+                if acked gt recall['drawn.acked', Seq[0]].n
+                    remember['drawn.acked', Seq[acked]]
                 --- (the host made a send: its number)
                 if what eq 'sent'
-                    numbered = _sent[drawing.whole_of[tree._shown_of[j, 'seq'], -1]]
+                    numbered = _sent[drawing.whole_of[tree._shown_of[j, 'seq'], -1], tree._shown_of[j, 'event']]
                 if what eq 'tree'
                     h = tree_held[]
                     --- (another page's first: none of the one left is in it)
@@ -697,9 +822,10 @@ fn heard[s, c]
                 --- next frame, what it drew written down and printed)
                 if what eq 'audit'
                     remember['drawn.audit', Any[true]]
-    --- (a slider moved here let go once its send is answered)
+    --- (a slider moved here, and a control given a value, let go once its
+    --- send is answered)
     kept = _slid_kept[c]
-    s
+    _waits_kept[s]
 
 --- the tree held as a message left it: what is held for the tables and the
 --- widgets gone from it forgotten, and the focus let go where its control
@@ -712,8 +838,9 @@ fn _left_as[s, h]
         gui.unfocus[]
     if not _stands[h.root, s.pend]
         s.pend = ''
+    was = tree_held[].root
     _tree_kept[h]
-    s
+    _field_set[s, was, h.root]
 
 --- whether a control's node is in the tree (an id that is no node's, the
 --- bar's or none, stands)
@@ -1649,6 +1776,12 @@ fn found[s, c, under, again]
     for ev in lory.events[c]
         if ev.on eq 'down' and not plain[under]
             s.down_panel = _panel_of_x[ev.x]
+    --- (a field left: what was typed there and is not answered is drawn by
+    --- its node now)
+    if s.focus ne gui.focused_id[]
+        remember['drawn.typed', Typed['', '']]
+        if _waited_for[_key_in[s.focus]]
+            _touched[_key_in[s.focus]]
     s.focus = gui.focused_id[]
     s.focus_k = -1
     if s.focus ne ''
@@ -1714,11 +1847,11 @@ fn found[s, c, under, again]
             s.pend = ev.id
             s.pend_words = ev.words
             s.pend_at = lory.time[c]
+            remember['drawn.typed', Typed[ev.id, ev.words]]
         if not starts[ev.id, 'bar:'] and not starts[ev.id, 'grab:'] and not starts[ev.id, 'so:'] and not starts[ev.id, 'pb:'] and not (starts[ev.id, 'f:'] and ev.act eq 'edit')
             s = _flushed[s, root]
             out = drawing.sent[root, ev]
-            for one in out.sends
-                s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
+            s = _sends[s, ev, out]
             if out.go ne ''
                 s.lines = push[s.lines, '@go `out.go`']
     s
@@ -1745,10 +1878,21 @@ fn _touched[key]
 fn _flushed[s, root]
     if s.pend eq ''
         return s
-    out = drawing.sent[root, gui.Event[s.pend, 'edit', s.pend_words, 0.0]]
+    ev = gui.Event[s.pend, 'edit', s.pend_words, 0.0]
+    s.pend = ''
+    _sends[s, ev, drawing.sent[root, ev]]
+
+--- what an event of the page's controls sends, as the lines that send it.
+--- The value it gives its control is what that is drawn at until the
+--- server answers (a slider's is held by itself, `_slid`): built again so,
+--- but for the field being typed in, which gui draws with its words
+fn _sends[s, ev, out]
     for one in out.sends
         s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
-    s.pend = ''
+        if (starts[one.event, '__field:'] or starts[one.event, '__select:']) and not starts[ev.id, 'r:']
+            _waits_on[_key_in[ev.id], one.value, one.event]
+            if ev.act ne 'edit' or gui.focused_id[] ne ev.id
+                _touched[_key_in[ev.id]]
     s
 
 --- ---- the rays and the pointer ----
@@ -2347,7 +2491,7 @@ fn _audit_nodes[d, out, up]
     if d.node eq 'control'
         t = d.tag
         words = tree.opt[d, 'label', '']
-        value = tree.opt[d, 'value', '']
+        value = tree.value_of[d, '']
         if t eq 'field'
             words = '`words` `value`'
         if t eq 'select'
@@ -2528,6 +2672,13 @@ test a_slider_moved_is_held_until_its_send_is_answered[]
     --- (the answer to the send before it, an older value: still held)
     frame[_screen[t + 16, _told[_slider_tree_said[5, '"ack": 6, ']]]]
     recall['drawn.slid', _no_slid[]].key eq key
+    drawing.slider_shown[key, 5.0] eq 6.0
+    --- (however many frames its own answer takes, from a server that
+    --- answers: still held)
+    i = 0
+    while i lt 2 * slid_frames[]
+        frame[_screen[t + 17, '']]
+        i = i + 1
     drawing.slider_shown[key, 5.0] eq 6.0
     --- (the answer to its own send, the server's own value: let go)
     frame[_screen[t + 32, _told[_slider_tree_said[4, '"ack": 7, ']]]]
@@ -2772,6 +2923,8 @@ fn _begun_anew[]
     remember['drawn.acked', Seq[0]]
     remember['drawn.sent', Seq[0]]
     remember['drawn.slid', _no_slid[]]
+    remember['drawn.waits', tree.no_waits[]]
+    remember['drawn.typed', Typed['', '']]
     remember['drawn.left', Any[false]]
     gui.unfocus[]
 
@@ -2842,3 +2995,105 @@ test back_sends_what_was_typed_first[]
             went = i
         i = i + 1
     assert[sent gte 0 and went gt sent, join[said, '\n']]
+
+--- what a control of the page's panel is built with: its words and its
+--- number
+fn _built_as[id]
+    _built_under[recall['drawn.view/0', _no_view[]].node, id, '']
+
+fn _built_under[n, id, out]
+    if n.id eq id
+        return '`n.words`|`n.num`'
+    for k in n.kids
+        out = _built_under[k, id, out]
+    out
+
+--- the sends of a press on a control, made over the frames after `t`
+fn _pressed_sends[t, id]
+    b = recall['drawn.did', _no_did[]].boxes[id]
+    frame[_screen[t, _told['{"type": "press", "x": `b[0] + b[2] / 2.0`, "y": `b[1] + b[3] / 2.0`}']]]
+    out = _sent_lines[]
+    for k in [16, 32, 48]
+        frame[_screen[t + k, '']]
+        out = push_all[out, _sent_lines[]]
+    out
+
+--- the host's word that it made a send
+fn _sent_as[n, event]
+    _told['{"type": "sent", "seq": `n`, "event": "`event`"}']
+
+--- a control is drawn at what the reader gave it until the server answers:
+--- a field left shows the words typed there, whatever is told meanwhile,
+--- and a box ticked, pressed again before the answer, is unticked. Once
+--- answered it is drawn at the server's word, whatever that is
+test a_control_shows_what_it_was_given_until_the_server_answers[]
+    _begun_anew[]
+    frame[_screen[0, _told[_fields_tree[[['one', ''], ['two', '']], '']]]]
+    frame[_screen[16, '']]
+    one = _field_id[0]
+    t = _pressed_at[32, one]
+    frame[_screen[t, _text_typed['hello']]]
+    t = _pressed_at[t + 16, _field_id[1]]
+    gui.focused_id[] eq _field_id[1]
+    _built_as[one] eq 'hello|0'
+    frame[_screen[t, _sent_as[1, '__field:one']]]
+    frame[_screen[t + 16, _told[_fields_tree[[['one', ''], ['two', 'b']], '']]]]
+    frame[_screen[t + 32, '']]
+    _built_as[one] eq 'hello|0'
+    frame[_screen[t + 48, _told[_fields_tree[[['one', 'HELLO'], ['two', 'b']], '"ack": 1, ']]]]
+    frame[_screen[t + 64, '']]
+    _built_as[one] eq 'HELLO|0'
+    --- (a box ticked)
+    tick = '{"type": "tree", "head": {"title": "Tick", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "control", "kind": "checkbox", "label": "Live", "bind": "live", "value": false}]}}'
+    frame[_screen[t + 80, _told[tick]]]
+    frame[_screen[t + 96, '']]
+    live = 't:`tree_held[].root.kids[0].key`'
+    _pressed_sends[t + 112, live] eq ['@send {"event": "__field:live", "value": "true"}']
+    _built_as[live] eq 'Live|1'
+    _pressed_sends[t + 176, live] eq ['@send {"event": "__field:live", "value": "false"}']
+    _built_as[live] eq 'Live|0'
+    _pressed_sends[t + 240, live] eq ['@send {"event": "__field:live", "value": "true"}']
+    frame[_screen[t + 304, _sent_as[4, '__field:live']]]
+    --- (answered by its number alone, nothing changed: the server's word)
+    frame[_screen[t + 320, _told['{"type": "ack", "ack": 4}']]]
+    frame[_screen[t + 336, '']]
+    _built_as[live] eq 'Live|0'
+
+--- what the program sets in the field being typed in is shown there, as
+--- on the HTML page, and typing goes on from it: an Add that clears the
+--- field it reads, pressed once the words were sent or with them. What the
+--- program holds of a number still being typed (`1.` as 1) is not put over it
+test what_the_program_sets_is_shown_in_the_field_typed_in[]
+    _begun_anew[]
+    frame[_screen[0, _told[_fields_tree[[['item', '']], '']]]]
+    frame[_screen[16, '']]
+    item = _field_id[0]
+    add = 'p:`tree_held[].root.kids[1].key`'
+    t = _pressed_at[32, item]
+    frame[_screen[t, _text_typed['milk']]]
+    frame[_screen[t + 400, '']]
+    _sent_lines[] eq ['@send {"event": "__field:item", "value": "milk"}']
+    frame[_screen[t + 416, _sent_as[1, '__field:item']]]
+    frame[_screen[t + 432, _told[_fields_tree[[['item', 'milk']], '"ack": 1, ']]]]
+    _pressed_sends[t + 448, add] eq ['@send {"event": "add", "value": "[]"}']
+    frame[_screen[t + 512, _sent_as[2, 'add']]]
+    frame[_screen[t + 528, _told[_fields_tree[[['item', '']], '"ack": 2, ']]]]
+    gui.focused_id[] eq item
+    frame[_screen[t + 544, '']]
+    frame[_screen[t + 560, _text_typed['tea']]]
+    --- (Add pressed before the words have rested: sent with them, and
+    --- answered with them, the field as it stood before both)
+    _pressed_sends[t + 576, add] eq ['@send {"event": "__field:item", "value": "tea"}', '@send {"event": "add", "value": "[]"}']
+    frame[_screen[t + 640, _told['{"type": "sent", "seq": 3, "event": "__field:item"}']]]
+    frame[_screen[t + 656, _told['{"type": "sent", "seq": 4, "event": "add"}']]]
+    frame[_screen[t + 672, _told['{"type": "ack", "ack": 4}']]]
+    frame[_screen[t + 688, '']]
+    frame[_screen[t + 704, _text_typed['1.']]]
+    frame[_screen[t + 1104, '']]
+    _sent_lines[] eq ['@send {"event": "__field:item", "value": "1."}']
+    frame[_screen[t + 1120, _sent_as[5, '__field:item']]]
+    frame[_screen[t + 1136, _told[_fields_tree[[['item', '1']], '"ack": 5, ']]]]
+    frame[_screen[t + 1152, '']]
+    frame[_screen[t + 1168, _text_typed['5']]]
+    frame[_screen[t + 1568, '']]
+    _sent_lines[] eq ['@send {"event": "__field:item", "value": "1.5"}']

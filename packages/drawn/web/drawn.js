@@ -237,6 +237,10 @@ function connect() {
     delay = 100;
     state.textContent = path;
     give({ type: 'host', path });
+    // (what was sent on the socket before this one is answered by the page
+    // this one sends first, or was lost with it: nothing waits for it)
+    sent_at.clear();
+    if (seq) give({ type: 'ack', ack: seq });
   };
   sock.onclose = () => {
     if (sock !== ws || closing) return;
@@ -312,7 +316,11 @@ function connect() {
     if (msg.type === 'tree') { heard_lately.length = 0; window.drawn_tree_text = e.data; }
     if (told) keep(heard_lately, e.data, 40);
     if (told) { told_n += 1; laying.push({ kind: msg.type, n: told_n, worst: 0 }); }
-    if (told || msg.type === 'head') give(msg);
+    // (sends taken together are answered by the last one's number: those
+    // before it are answered too)
+    if (msg.ack) for (const n of [...sent_at.keys()]) if (n <= msg.ack) sent_at.delete(n);
+    // (an answer to a send that changed nothing says its number alone)
+    if (told || msg.type === 'head' || msg.type === 'ack') give(msg);
   };
 }
 
@@ -328,9 +336,10 @@ function send(text) {
   keep(window.drawn_sent, JSON.stringify(m), 100);
   sent_at.set(m.seq, performance.now());
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
-  // (the program is told the send's number: a slider it moved is drawn at
-  // its own value until the server's answer carries that number, `ack`)
-  give({ type: 'sent', seq: m.seq });
+  // (the program is told the send's number and its event: a slider moved,
+  // a field typed in or a box ticked is drawn as the reader left it until
+  // the server's answer carries that number, `ack`)
+  give({ type: 'sent', seq: m.seq, event: m.event });
 }
 
 // another page of the app: its socket opened instead, the address kept
