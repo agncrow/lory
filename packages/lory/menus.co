@@ -19,6 +19,7 @@
 --- again each frame. Builders take the frame's canvas first: they measure
 --- words with it and read its time.
 
+use bits
 use memory
 use lory
 use gui
@@ -92,8 +93,10 @@ fn submenu[id, words, kids, off = false]
 --- (`modal`); whether its opening is still to be told; whether its rows'
 --- arrows go round; the menubar it belongs to, which of its menus is open
 --- and how many it has and whether its arrows go round; each menubar's
---- place; and a touch held on a context menu's area (where and since when)
-struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, count, bar_loop, places, long_area, long_at, long_x, long_y]
+--- place; a touch held on a context menu's area (where and since when);
+--- and the entry highlighted at each level (its role, its group and its
+--- id), which the highlight goes with as the program changes the entries
+struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, count, bar_loop, places, long_area, long_at, long_x, long_y, marks]
 
 fn _no_words[]
     slice[[''], 0, 0]
@@ -109,7 +112,7 @@ fn _no_told[]
     slice[nothing, 0, 0]
 
 fn _fresh[]
-    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, 0, true, map['' = 0], '', -1.0, 0.0, 0.0]
+    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, 0, true, map['' = 0], '', -1.0, 0.0, 0.0, _no_words[]]
 
 fn _held[]
     recall['lory.menus', _fresh[]]
@@ -425,6 +428,63 @@ fn _shut_past[h, k]
         h.pending = ''
     h
 
+--- the open menu's entries as the program hands them this frame. Where
+--- they have changed, each level's highlight goes with its entry (and is
+--- let go where that is gone or set aside now), and a submenu whose entry
+--- is gone or set aside closes, the keys back at the level it opened from
+fn _given[h, entries]
+    h.entries = entries
+    k = 0
+    while k lte len[h.path]
+        es = _entries_at[h, k]
+        mark = ''
+        if k lt len[h.marks]
+            mark = h.marks[k]
+        h = _hot_set[h, k, _followed[es, _hot_at[h, k], mark]]
+        if k lt len[h.path]
+            r = _index_of[es, h.path[k]]
+            shuts = r lt 0
+            if not shuts
+                shuts = es[r].off
+            if shuts
+                h = _shut_past[h, k]
+        k = k + 1
+    h
+
+--- the row where the entry marked `mark`, highlighted at row `r`, is now
+--- (-1: at none the keys reach)
+fn _followed[es, r, mark]
+    if r lt 0
+        return r
+    if r lt len[es]
+        if _reachable[es[r]] and (mark eq '' or _mark_of[es[r]] eq mark)
+            return r
+    j = 0
+    while j lt len[es]
+        if _reachable[es[j]] and _mark_of[es[j]] eq mark
+            return j
+        j = j + 1
+    -1
+
+--- an entry known among the others whatever its row
+fn _mark_of[e]
+    join[[e.role, e.name, e.id], char[31]]
+
+--- the state with the entry highlighted at each level marked
+fn _marked_levels[h]
+    marks = _no_words[]
+    k = 0
+    while k lt len[h.hot]
+        es = _entries_at[h, k]
+        r = h.hot[k]
+        mark = ''
+        if r gte 0 and r lt len[es]
+            mark = _mark_of[es[r]]
+        marks = push[marks, mark]
+        k = k + 1
+    h.marks = marks
+    h
+
 --- the submenu of row `r` at level `k` opened: the keys open it on its
 --- first row and reach it; the pointer opens it on none, and the keys
 --- stay on its row
@@ -632,6 +692,7 @@ fn _rows[d]
         t = _keyed[t, evs, clock]
     if not t.done and k eq 0
         t = _waited[t, clock]
+    t.h = _marked_levels[t.h]
     remember['lory.menus', t.h]
     d.c = _drawn_rows[d, t.h, k, entries]
     for e in t.told
@@ -1122,7 +1183,7 @@ fn dropdown[c, id, words, entries, side = 'bottom', align = 'center', gap = 5.0,
     h = _held[]
     open = h.open eq id
     if open
-        h.entries = entries
+        h = _given[h, entries]
         h.named = id
         h.modal = modal
         h.loop = loop
@@ -1201,7 +1262,7 @@ fn context[c, id, kids, entries, loop = false]
     h = _held[]
     open = h.open eq id
     if open
-        h.entries = entries
+        h = _given[h, entries]
         h.named = id
         h.modal = true
         h.loop = loop
@@ -1324,7 +1385,7 @@ fn menubar[c, id, pulls, loop = true, gap = 4.0]
     _keep_slots[id, slots]
     if open and h.at lt len[pulls]
         m = pulls[h.at]
-        h.entries = m.kids
+        h = _given[h, m.kids]
         h.named = m.id
         h.modal = false
         h.loop = false
@@ -2714,6 +2775,52 @@ fn _told_words[shown]
 fn _file_entries[]
     share = [item['mail', 'Mail'], item['copy', 'Copy link'], submenu['more', 'More', [item['print', 'Print']]]]
     [item['new', 'New file', shortcut = 'Ctrl+N'], item['open', 'Open'], separator[], check['wrap', 'Wrap lines', true], submenu['share', 'Share', share], item['quit', 'Quit', off = true], separator[], label['Zoom'], option['zoom', 'small', 'Small', false], option['zoom', 'large', 'Large', true]]
+
+--- a page of a menu whose entries the program gives
+fn _changing_page[t, given, entries]
+    c = _frame_at[t, given]
+    gui.show[c, gui.column[[dropdown[c, 'list', 'List', entries], gui.button['after', 'After']]]]
+
+--- the highlight stands on its entry, not on its row, as a program
+--- changes the entries of an open menu: one put in above it does not make
+--- Enter choose another; its own set aside or taken away, nothing is
+--- highlighted and nothing chosen by Enter, and the arrows and End go on
+--- from there; an open submenu taken away, the keys are back at the level
+--- it opened from
+test the_highlight_goes_with_its_entry_as_the_entries_change[]
+    _begun[]
+    five = [item['a', 'Ant'], item['b', 'Bee'], item['c', 'Cat'], item['d', 'Dog'], submenu['e', 'Eel', [item['e1', 'Egg'], item['e2', 'Elver']]]]
+    b = _changing_page[0.0, '[]', five].boxes['list']
+    _changing_page[16.0, _press[b[0] + 10.0, b[1] + 10.0], five]
+    _changing_page[32.0, '[]', five]
+    _changing_page[48.0, _typed_key['ArrowDown'], five]
+    _changing_page[64.0, _typed_key['ArrowDown'], five]
+    _held[].hot eq [1]
+    more = concat[[item['z', 'Zebra']], five]
+    _told_words[_changing_page[80.0, _typed_key['Enter'], more]] eq 'list/choose/b/0 list/dismiss/chosen/0'
+    --- (set aside while it is highlighted, and taken away)
+    fewer = [item['a', 'Ant'], item['b', 'Bee', off = true], item['c', 'Cat']]
+    _changing_page[96.0, _press[b[0] + 10.0, b[1] + 10.0], five]
+    _changing_page[112.0, '[]', five]
+    _changing_page[128.0, _typed_key['ArrowDown'], five]
+    _changing_page[144.0, _typed_key['ArrowDown'], five]
+    len[_changing_page[160.0, _typed_key['Enter'], fewer].events] eq 0
+    _held[].hot eq [-1]
+    _changing_page[176.0, _typed_key['ArrowUp'], fewer]
+    _held[].hot eq [2]
+    _changing_page[192.0, '[]', [item['a', 'Ant'], item['d', 'Dog']]]
+    _changing_page[208.0, _typed_key['End'], [item['a', 'Ant'], item['d', 'Dog']]]
+    _told_words[_changing_page[224.0, _typed_key['Enter'], [item['a', 'Ant'], item['d', 'Dog']]]] eq 'list/choose/d/0 list/dismiss/chosen/0'
+    --- (an open submenu's entry taken away)
+    _changing_page[240.0, _press[b[0] + 10.0, b[1] + 10.0], five]
+    _changing_page[256.0, '[]', five]
+    _changing_page[272.0, _typed_key['End'], five]
+    _changing_page[288.0, _typed_key['ArrowRight'], five]
+    _changing_page[304.0, '[]', five]
+    _held[].level eq 1
+    _changing_page[320.0, '[]', fewer]
+    _changing_page[336.0, _typed_key['Home'], fewer]
+    _told_words[_changing_page[352.0, _typed_key['Enter'], fewer]] eq 'list/choose/a/0 list/dismiss/chosen/0'
 
 --- a page of a file menu's button and a button after it
 fn _file_page[t, given]
