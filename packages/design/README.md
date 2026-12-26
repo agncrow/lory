@@ -276,9 +276,13 @@ into the app as `crow_modules/design` by Build) is the only way a page
 Build writes changes a table: `written[dir, decl, mode, cols, vals,
 picked, nexts]` holds the row to its declaration (every column one the
 table has, each value of its kind, the key's columns there, a new row's
-key not there yet, a changed or removed row there and its key unchanged,
+key not there yet as the table would keep it (`02` is the row 2) and not
+empty, a changed or removed row there and its key unchanged,
 no column the table says is `needed` left empty) and refuses with words the
 page shows as its notice ("Add: a row of things needs its name"). The
+writes of a table take turns, each from reading its rows to writing its
+own, so readers who press at once are never given one number. A row
+changed keeps what the table holds beside the declared columns. The
 declaration is built once in the page, one function a table that every
 action of it hands over:
 
@@ -2144,7 +2148,8 @@ page, the manifest keeping what a reader saved and a page removed taking
 its own, and a part
 shown while something holds, words, two tables of one pick, a link to a
 page by hand with the values it hands, a question asked afresh, an answer
-of its own columns and the reader's role, held and built), `rows.co`'s and `shared.co`'s, Build over
+of its own columns and the reader's role, held and built), `rows.co`'s (and forty rows written at once through a
+program that serves) and `shared.co`'s, Build over
 `tests/trial/design` against `tests/trial/expected/sim_trial.co`, `seed.co`
 over a copy of the kit sample (a table's folder emptied and its four rows
 written; a table of the app's own refused with 3), and a broken definition

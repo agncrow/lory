@@ -10,15 +10,20 @@
 ---   - the key's columns are all there (given, or numbered `next`);
 ---   - a column the table says is `needed` is not left empty (text and
 ---     dates: no words; a number or a yes-no is never empty);
----   - a new row (`write`) has a key no row has yet; a row changed or
----     removed is one the table has, and a change leaves its key alone.
+---   - a new row (`write`) has a key no row has yet, and none that is
+---     empty; a row changed or removed is one the table has, and a change
+---     leaves its key alone.
+---
+--- One write of a table is done at a time, from the reading of its rows to
+--- the writing of the new one, so two readers at once are never given one
+--- number, and neither's change is lost.
 ---
 --- It answers how many rows it wrote (1), or an error whose words the page
 --- shows as they are. A removed row is written again with `_removed` true
 --- (Magpie keeps every batch, and has no removal by key); `live` is how a
 --- page reads the table, without them. Generated code changes a table no
 --- other way.
-use frame, magpie, math
+use frame, magpie, math, memory
 
 --- a table as data.yaml declares it: its id (for the words a refusal
 --- says), its columns and their kinds in order, its key's columns, and
@@ -40,12 +45,16 @@ fn live[f]
 --- the latest of each key, removed rows and all; none where the table has
 --- no rows yet
 fn latest_of[dir]
-    if not exists[dir]
-        return frame.new[]
-    f = magpie.latest[dir]
+    f = latest_read[dir]
     if not f.ok
         return frame.new[]
     return f
+
+--- the same, and why where the table cannot be read
+fn latest_read[dir]
+    if not exists[dir]
+        return frame.new[]
+    return magpie.latest[dir]
 
 --- a column's values, the column a variable names
 fn column_of[f, c]
@@ -70,6 +79,9 @@ fn kind_fault[tname, column, kind, v]
         n = int[v]
         if not n.ok
             return '`column` of `tname` is a whole number, not "`v`"'
+        --- (a column holds 64 bits, and a number past them stops the program)
+        if n gt 9223372036854775807 or n lt -9223372036854775808
+            return '`column` of `tname` holds whole numbers up to 9223372036854775807, not "`v`"'
     if kind eq 'number' or kind eq 'money'
         n = float[v]
         if not n.ok
@@ -86,6 +98,22 @@ fn empty_of[kind]
     if kind eq 'yes-no'
         return 'false'
     return ''
+
+--- a value as its column keeps it, as text: the whole number 02 is kept
+--- as 2, the number 2.50 as 2.5, words as they are
+fn as_kept[kind, v]
+    if kind eq 'whole'
+        return '`whole_or[v, 0]`'
+    if kind eq 'number' or kind eq 'money'
+        return '`number_or[v, 0.0]`'
+    return v
+
+--- whether text is a number a reader means: `nan` and `inf` read as
+--- numbers, and so does one too great to be held (1e400), and a sum over
+--- any of them is no number
+fn is_finite[v]
+    x = number_or[v, 0.0]
+    return x - x eq 0.0
 
 --- a frame of one row: each declared column of its kind, from text
 fn one_row[names, kinds, vals, removed]
@@ -122,6 +150,31 @@ fn place_of[f, key, picked]
         i = i + 1
     return -1
 
+--- whether a table has a row of a key: `key_cols` its columns, `named`
+--- their values as the table keeps them
+fn has_key[f, key_cols, named]
+    if len[f] eq 0 or len[key_cols] eq 0
+        return false
+    --- (the places of the rows whose first key column is this one's, then
+    --- those of them whose next is)
+    places = []
+    ks = column_of[f, key_cols[0]]
+    i = 0
+    while i lt len[f]
+        if '`ks[i]`' eq named[0]
+            places = push[places, i]
+        i = i + 1
+    j = 1
+    while j lt len[key_cols]
+        ks = column_of[f, key_cols[j]]
+        still = slice[places, 0, 0]
+        for at in places
+            if '`ks[at]`' eq named[j]
+                still = push[still, at]
+        places = still
+        j = j + 1
+    return len[places] gt 0
+
 --- the next number of a column numbered `next`: one past the greatest
 --- (removed rows counted, so a number is never given twice)
 fn next_of[f, c]
@@ -146,6 +199,13 @@ fn place_in[names, c]
         i = i + 1
     return -1
 
+--- the writes of a table done since the program started: the record its
+--- writes take turns by
+struct Turns [done]
+
+--- what a write is asked, as `written` is handed it
+struct Asked [dir, decl, mode, cols, vals, picked, nexts]
+
 --- A row written to the table at `dir`, held to its declaration first.
 ---   decl            the table's declaration (`declared[...]`)
 ---   mode            'write' (a new row), 'change' or 'remove'
@@ -154,6 +214,23 @@ fn place_in[names, c]
 ---   nexts           the columns a new row is numbered in (one past the
 ---                   greatest)
 fn written[dir, decl, mode, cols, vals, picked, nexts]
+    turn = revise['!design.rows `dir`', Turns[0], in_turn, Asked[dir, decl, mode, cols, vals, picked, nexts]]
+    if not turn.ok
+        return turn
+    return 1
+
+--- the same, in the table's turn: handed the writes done before it, it
+--- answers them with this one, or why nothing was written. (The turn's name
+--- begins with `!`, which sorts before every name Magpie takes as it writes:
+--- a turn may only take names after its own.)
+fn in_turn[turns, asked]
+    dir = asked.dir
+    decl = asked.decl
+    mode = asked.mode
+    cols = asked.cols
+    vals = asked.vals
+    picked = asked.picked
+    nexts = asked.nexts
     tname = decl.tname
     names = decl.names
     kinds = decl.kinds
@@ -170,6 +247,8 @@ fn written[dir, decl, mode, cols, vals, picked, nexts]
         why = kind_fault[tname, cols[i], kinds[at], vals[i]]
         if why ne ''
             return error[why]
+        if (kinds[at] eq 'number' or kinds[at] eq 'money') and not is_finite[vals[i]]
+            return error['`cols[i]` of `tname` is a number, not "`vals[i]`"']
         i = i + 1
     for c in nexts
         at = place_in[names, c]
@@ -177,8 +256,14 @@ fn written[dir, decl, mode, cols, vals, picked, nexts]
             return error['`tname` has no column `c`']
         if kinds[at] ne 'whole'
             return error['`c` of `tname` is numbered, and is not a whole number']
-    f = latest_of[dir]
+    f = latest_read[dir]
+    if not f.ok
+        return error['`tname` could not be read: `f.reason`']
+    for k in key_cols
+        if len[f] gt 0 and k not in f.columns
+            return error['the rows of `tname` have no `k`, which data.yaml says is in its key']
     row = no_vals[names]
+    also = frame.new[]
     if mode eq 'write'
         for k in key_cols
             if k not in cols and k not in nexts
@@ -188,16 +273,27 @@ fn written[dir, decl, mode, cols, vals, picked, nexts]
             row = put_at[row, i, empty_of[kinds[i]]]
             i = i + 1
         for c in nexts
-            row = put_at[row, place_in[names, c], '`next_of[f, c]`']
+            n = next_of[f, c]
+            why = kind_fault[tname, c, 'whole', '`n`']
+            if why ne ''
+                return error[why]
+            row = put_at[row, place_in[names, c], '`n`']
         i = 0
         while i lt len[cols]
             row = put_at[row, place_in[names, cols[i]], vals[i]]
             i = i + 1
-        if len[key_cols] eq 1
-            k = key_cols[0]
-            there = place_of[live[f], k, row[place_in[names, k]]]
-            if there gte 0
-                return error['`tname` has a row of `k` `row[place_in[names, k]]` already']
+        --- (its key as the table keeps it: a row 02 is the row 2)
+        named = no_vals[slice[names, 0, 0]]
+        for k in key_cols
+            at = place_in[names, k]
+            named = push[named, as_kept[kinds[at], row[at]]]
+        --- (a row is picked by the words of its key, and no words pick none)
+        if len[key_cols] eq 1 and trim[named[0]] eq ''
+            return error['a row of `tname` needs its `key_cols[0]`']
+        if has_key[live[f], key_cols, named]
+            by = join[key_cols, ', ']
+            held = join[named, ', ']
+            return error['`tname` has a row of `by` `held` already']
     else
         if len[key_cols] ne 1
             return error['`tname`: a row is named by a key of one column, and its key has `len[key_cols]`']
@@ -212,12 +308,17 @@ fn written[dir, decl, mode, cols, vals, picked, nexts]
             return error['the key `k` of a row of `tname` is not changed']
         i = 0
         while i lt len[names]
+            row = put_at[row, i, empty_of[kinds[i]]]
             if names[i] in g.columns
+                --- (a cell missing, as one is in a row written before the
+                --- table had the column, is an empty one)
                 xs = column_of[g, names[i]]
-                row = put_at[row, i, '`xs[there]`']
-            else
-                row = put_at[row, i, empty_of[kinds[i]]]
+                x = xs[there]
+                if x.ok
+                    row = put_at[row, i, '`x`']
             i = i + 1
+        --- (the columns the table holds beside the declared go with the row)
+        also = head[tail[g, len[g] - there], 1]
         i = 0
         while i lt len[cols]
             row = put_at[row, place_in[names, cols[i]], vals[i]]
@@ -227,10 +328,13 @@ fn written[dir, decl, mode, cols, vals, picked, nexts]
         if lack ne ''
             return error['a row of `tname` needs its `lack`']
     one = one_row[names, kinds, row, mode eq 'remove']
+    for c in also.columns
+        if place_in[names, c] lt 0 and c ne '_removed' and c ne '_pos'
+            one.`c` = also.`c`
     w = magpie.batch[dir, one, by = key_cols]
     if not w.ok
         return error['`tname` could not be written: `w.reason`']
-    return 1
+    return Turns[turns.done + 1]
 
 --- Rows written to the table at `dir`, held to its declaration first as
 --- `written` holds one: what a schedule's custom code gives (Build's
@@ -628,6 +732,48 @@ test a_new_row_is_numbered_next_and_held_to_its_declaration[]
     assert[not twice.ok and 'already' in twice.reason, 'a key already there is refused']
     assert[len[live[latest_of[d]]] eq 3, 'nothing refused was written']
 
+test a_new_rows_key_is_held_as_the_table_keeps_it[]
+    d = seeded[test_dir['keys']]
+    --- (02, +2 and 2 are one whole number, and one row)
+    for v in ['02', '+2', '2']
+        again = written[d, test_decl[], 'write', ['id', 'name', 'count'], [v, 'Cup', '1'], '', none[]]
+        assert[not again.ok and again.reason eq 'things has a row of id 2 already', 'a key written another way is the same key']
+    f = live[latest_of[d]]
+    at = place_of[f, 'id', '2']
+    assert[len[f] eq 2 and '`f.name[at]`' eq 'Rope', 'and its row is left as it was']
+    --- (a whole number past 64 bits is one no column holds, given or numbered)
+    far = written[d, test_decl[], 'write', ['id', 'name', 'count'], ['9223372036854775808', 'Cup', '1'], '', none[]]
+    assert[not far.ok and 'id of things holds whole numbers up to 9223372036854775807' in far.reason, 'a key too great to keep is refused']
+    low = written[d, test_decl[], 'change', ['count'], ['-9223372036854775809'], '1', none[]]
+    assert[not low.ok, 'and a count too far below nothing']
+    last = written[d, test_decl[], 'write', ['id', 'name', 'count'], ['9223372036854775807', 'Cup', '1'], '', none[]]
+    assert[last.ok, 'the last one there is, written']
+    past = written[d, test_decl[], 'write', ['name', 'count'], ['Pan', '1'], '', ['id']]
+    assert[not past.ok, 'and none is numbered past it']
+    --- (a key of words)
+    codes = declared['codes', ['code', 'name'], ['text', 'text'], ['code'], none[]]
+    c = test_dir['codes']
+    for v in ['', '  ']
+        blank = written[c, codes, 'write', ['code', 'name'], [v, 'Cup'], '', none[]]
+        assert[not blank.ok and blank.reason eq 'a row of codes needs its code', 'a key of no words, which no pick would find']
+    assert[written[c, codes, 'write', ['code', 'name'], ['02', 'Cup'], '', none[]].ok, 'words are kept as they are']
+    assert[written[c, codes, 'write', ['code', 'name'], ['2', 'Pan'], '', none[]].ok, 'so 2 is another code than 02']
+
+test a_key_of_two_columns_is_not_written_twice[]
+    d = test_dir['two']
+    prices = declared['prices', ['shop', 'day', 'price'], ['text', 'whole', 'money'], ['shop', 'day'], none[]]
+    cols = ['shop', 'day', 'price']
+    assert[written[d, prices, 'write', cols, ['Corner', '1', '2.5'], '', none[]].ok, 'the first of a shop and a day']
+    assert[written[d, prices, 'write', cols, ['Corner', '2', '3'], '', none[]].ok, 'another day']
+    assert[written[d, prices, 'write', cols, ['Market', '1', '3'], '', none[]].ok, 'another shop']
+    twice = written[d, prices, 'write', cols, ['Corner', '01', '9'], '', none[]]
+    assert[not twice.ok and twice.reason eq 'prices has a row of shop, day Corner, 1 already', 'the same shop and day']
+    f = live[latest_of[d]]
+    assert[len[f] eq 3 and max[f.price] lt 9.0, 'and the row there is left as it was']
+    for v in ['nan', 'inf', '1e400']
+        no_number = written[d, prices, 'write', cols, ['Corner', '3', v], '', none[]]
+        assert[not no_number.ok and 'price of prices is a number, not' in no_number.reason, 'a price that is no number']
+
 test a_row_picked_is_changed_or_removed_and_only_one_there[]
     d = seeded[test_dir['change']]
     n = written[d, test_decl[], 'change', ['count'], ['9'], '2', none[]]
@@ -649,6 +795,48 @@ test a_row_picked_is_changed_or_removed_and_only_one_there[]
     assert[not again.ok and 'was it removed?' in again.reason, 'a row removed is not there to remove']
     back = written[d, test_decl[], 'write', ['name', 'count'], ['Cup', '1'], '', ['id']]
     assert[back.ok and place_of[live[latest_of[d]], 'id', '3'] gte 0, 'a removed number is not given again']
+
+test a_row_is_changed_whatever_its_table_holds[]
+    --- (a column the declaration does not name goes with the row)
+    d = test_dir['undeclared']
+    w = magpie.batch[d, frame.new[id = [1, 2], name = ['Lantern', 'Rope'], count = [3, 5], note = ['by the door', 'in the shed'], weight = [2.5, 1.0]], by = ['id']]
+    n = written[d, test_decl[], 'change', ['count'], ['4'], '1', none[]]
+    f = latest_of[d]
+    at = place_of[f, 'id', '1']
+    assert[n.ok and '`f.count[at]` `f.note[at]` `f.weight[at]`' eq '4 by the door 2.5', 'the count changed, the rest kept']
+    more = magpie.batch[d, frame.new[id = [3], name = ['Cup'], count = [1]], by = ['id']]
+    m = written[d, test_decl[], 'change', ['count'], ['2'], '3', none[]]
+    f = latest_of[d]
+    at = place_of[f, 'id', '3']
+    note = f.note[at]
+    assert[m.ok and '`f.count[at]`' eq '2' and not note.ok, 'and one it has no cell of is left so']
+    --- (a row written before its table had a column has no cell of it)
+    g = test_dir['grown']
+    w1 = magpie.batch[g, frame.new[id = [1, 2], name = ['Lantern', 'Rope']], by = ['id']]
+    w2 = magpie.batch[g, frame.new[id = [3], name = ['Cup'], count = [5]], by = ['id']]
+    c = written[g, test_decl[], 'change', ['name'], ['Lamp'], '1', none[]]
+    r = written[g, test_decl[], 'remove', none[], none[], '2', none[]]
+    assert[c.ok and r.ok, 'changed, and removed']
+    f2 = live[latest_of[g]]
+    at2 = place_of[f2, 'id', '1']
+    assert[len[f2] eq 2 and '`f2.name[at2]` `f2.count[at2]`' eq 'Lamp 0', 'its missing cell is an empty one']
+
+test a_table_that_cannot_be_read_is_said_so[]
+    d = test_dir['unreadable']
+    made = mkdir[d]
+    w = write['`d`/manifest', 'no manifest of a log']
+    c = written[d, test_decl[], 'change', ['count'], ['9'], '2', none[]]
+    assert[not c.ok and 'things could not be read: ' in c.reason, 'not told as a row that was removed']
+    n = written[d, test_decl[], 'write', ['name', 'count'], ['Cup', '1'], '', ['id']]
+    assert[not n.ok and 'things could not be read: ' in n.reason, 'and nothing is numbered from no rows']
+    --- (rows written before data.yaml named another key)
+    e = seeded[test_dir['rekeyed']]
+    coded = declared['things', ['code', 'name'], ['text', 'text'], ['code'], none[]]
+    for mode in ['write', 'change']
+        o = written[e, coded, mode, ['name'], ['Cup'], 'a', ['code']]
+        assert[not o.ok, 'refused, and the program goes on']
+    k = written[e, coded, 'write', ['code', 'name'], ['a', 'Cup'], '', none[]]
+    assert[not k.ok and k.reason eq 'the rows of things have no code, which data.yaml says is in its key', 'and told why']
 
 test a_needed_column_is_never_left_empty[]
     d = seeded[test_dir['needed']]

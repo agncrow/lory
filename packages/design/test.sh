@@ -4,7 +4,8 @@
 #   2. the library's own tests (the checker's refusals, a page with no flow
 #      and one written by hand, a button's look, main.co, the manifest,
 #      flows that act, outputs taken, custom code), design.rows', the one
-#      checked path of a write, and design.shared's, an output kept;
+#      checked path of a write (and forty rows written at once through a
+#      program that serves), and design.shared's, an output kept;
 #      design.sources' (sources and imports read, checked and written as
 #      programs) and design.imports' (what those programs run on);
 #   3. Build over tests/trial/design writes exactly tests/trial/expected/sim_trial.co
@@ -47,6 +48,74 @@ echo "== the library"
 
 echo "== the one checked path of a write"
 (cd "$work/copy/design" && "$CROW" test rows.co) || status=1
+
+echo "== forty readers who each write a row at once"
+# (each asks for a row numbered `next`: every one is written, none over
+# another. A test block runs in order, so a program serves the write)
+mkdir -p "$work/race/crow_modules"
+ln -sfn "$work/copy/design" "$work/race/crow_modules/design"
+ln -sfn "$MAGPIE" "$work/race/crow_modules/magpie"
+printf "name = 'race'\n" > "$work/race/crowfile"
+cat > "$work/race/main.co" <<'RACE'
+use web
+use design.rows as table_rows
+
+fn none[]
+    return slice[[''], 0, 0]
+
+fn add_one[req]
+    things = table_rows.declared['things', ['id', 'name'], ['whole', 'text'], ['id'], none[]]
+    n = table_rows.written['data/things', things, 'write', ['name'], ['one'], '', ['id']]
+    if not n.ok
+        return text['refused: `n.reason`']
+    return text['ok']
+
+fn how_many[req]
+    f = table_rows.live[table_rows.latest_of['data/things']]
+    return text['`len[f]`']
+
+route['/add', 'POST', add_one]
+route['/rows', how_many]
+serve[PORT]
+RACE
+python3 -I - "$CROW" "$work/race" <<'AT_ONCE' || status=1
+import concurrent.futures, os, signal, socket, subprocess, sys, time, urllib.request
+crow, home = sys.argv[1:3]
+with socket.socket() as s:
+    s.bind(('127.0.0.1', 0))
+    port = s.getsockname()[1]
+with open(home + '/main.co', encoding='utf-8') as f:
+    words = f.read().replace('serve[PORT]', 'serve[%d]' % port)
+with open(home + '/main.co', 'w', encoding='utf-8') as f:
+    f.write(words)
+
+def asked(path, body=None):
+    with urllib.request.urlopen('http://127.0.0.1:%d%s' % (port, path), body, 120) as r:
+        return r.read().decode()
+
+with open(home + '/said.txt', 'w') as said:
+    run = subprocess.Popen([crow, 'run', '-i', 'main.co'], cwd=home, stdout=said, stderr=said, start_new_session=True)
+    try:
+        began = time.time()
+        while True:
+            try:
+                asked('/rows')
+                break
+            except OSError:
+                if run.poll() is not None or time.time() - began > 300:
+                    sys.exit('   NOT served: ' + open(home + '/said.txt').read())
+                time.sleep(0.2)
+        with concurrent.futures.ThreadPoolExecutor(20) as many:
+            told = list(many.map(lambda i: asked('/add', b''), range(40)))
+        rows = asked('/rows')
+    finally:
+        if run.poll() is None:
+            os.killpg(run.pid, signal.SIGTERM)
+if told.count('ok') == 40 and rows == '40':
+    print('   each written, forty rows')
+else:
+    sys.exit('   NOT every one written: %d told so, %s rows, %s' % (told.count('ok'), rows, sorted(set(told))[:3]))
+AT_ONCE
 
 echo "== an output kept for a flow of another page"
 (cd "$work/copy/design" && "$CROW" test shared.co) || status=1
