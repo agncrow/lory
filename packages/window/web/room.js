@@ -141,13 +141,20 @@ function fail(words) {
   said.textContent = words;
 }
 
+// an address of this site's as the browser reads it, or '' for any other:
+// `//name/x`, `/\name/x` and one with a tab in it are another site's
+function ours(at) {
+  if (!at || !at.startsWith('/')) return '';
+  try { return new URL(at, location.href).origin === location.origin ? at : ''; } catch (e) { return ''; }
+}
+
 // the page asked for: the address given, or the page the reader came from
 function asked() {
-  const at = params.get('at');
-  if (at && at.startsWith('/')) return at;
+  const at = ours(params.get('at'));
+  if (at) return at;
   try {
     const from = new URL(document.referrer);
-    if (from.origin === location.origin && !from.pathname.startsWith('/room') && !from.pathname.startsWith('/studio')) return from.pathname + from.search;
+    if (from.origin === location.origin && !/^\/(room|studio)(\/|$)/.test(from.pathname)) return from.pathname + from.search;
   } catch (e) { /* no referrer */ }
   return '/';
 }
@@ -921,6 +928,8 @@ function press(el) {
   if (el.tagName === 'A' && el.target === '_blank') return;
   el = control_of(el).tagName === 'SELECT' || typed_in(control_of(el)) ? control_of(el) : el;
   if (el.disabled) return;
+  pressed_at = performance.now();
+  if (passing && said.textContent === passing) said.style.display = 'none';
   if (el.tagName === 'SELECT' || typed_in(el)) return ask(el);
   if (el.focus) el.focus();
   el.click();
@@ -1171,19 +1180,32 @@ window.lory_targets = () => {
 
 // ---- the page, opened and watched ----
 
+let here = '';              // the address of the page the room shows
+let pressed_at = 0;         // when the reader last pressed something of it
+let returned = 0;           // when the room last went back to it from another site's
+let passing = '';           // what the reader is told until they press something again
+
 function opened() {
-  try {
-    doc = frame.contentDocument;
-  } catch (e) {
-    return fail('the room shows pages of this site only');
+  // (the browser keeps another site's page from this one: it has no document here)
+  doc = frame.contentDocument;
+  if (!doc) {
+    // (the page that the reader went from is opened again, where a press of
+    // theirs brought them: one that goes elsewhere by itself would for ever)
+    passing = 'the room shows pages of this site only';
+    fail(passing);
+    if (here && pressed_at > returned) {
+      returned = performance.now();
+      frame.src = here;
+    }
+    return;
   }
-  if (!doc || !doc.body) return;
+  if (!doc.body) return;
   over = '';
   down = null;
   sliding = null;
   asking = null;
   widgeted = [];
-  const here = doc.location.pathname + doc.location.search;
+  here = doc.location.pathname + doc.location.search;
   document.getElementById('back').href = here;
   history.replaceState(null, '', location.pathname + '?at=' + encodeURIComponent(here));
   touched = [];
@@ -1594,9 +1616,10 @@ setInterval(() => {
 
 frame.addEventListener('load', opened);
 
-// (`build`: another build of the program to try, by its address on this site)
-const tried = params.get('build');
-const MODULE = tried && tried.startsWith('/') && !tried.startsWith('//') ? tried : '/room-build/room.wasm';
+// (`build`: another build of the program to try, by its address on this
+// site: another site's would press and type on the reader's page as the
+// reader does)
+const MODULE = ours(params.get('build')) || '/room-build/room.wasm';
 
 Crow.start({ canvas, module: MODULE, said: heard }).then(async (page) => {
   room = page;
