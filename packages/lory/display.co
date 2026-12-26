@@ -382,6 +382,21 @@ fn _headline_wide[words, when]
 
 --- words drawn with their line centred on `mid`, from `x` (in drawing
 --- pixels, `size` too)
+--- the words cut, an ellipsis after them, to fit `room` CSS pixels
+fn _cut_to[words, size, room]
+    if words_wide[words, size] lte room
+        return words
+    chars = split[words, '']
+    wide = words_wide['…', size]
+    k = 0
+    while k lt len[chars]
+        wide = wide + words_wide[chars[k], size]
+        if wide gt room
+            break
+        k = k + 1
+    kept = join[slice[chars, 0, k], '']
+    '`kept`…'
+
 fn _line[c, x, mid, words, size, color]
     tall = lory.line_height[c, size]
     lory.text[c, x, mid - tall / 2.0, words, size, color]
@@ -948,6 +963,20 @@ fn card[kids, id = '', title = '', subtitle = '', words = '', loading = false, d
         n = gui.disabled[n]
     n
 
+--- ---- the page ----
+
+--- the page's size in CSS pixels, as the last chip, gallery or lightbox
+--- drawn met it (0 by 0 until one is): those keep within it
+struct Sheet [wide, tall]
+
+fn _sheet_met[d]
+    wide = lory.width[d.c] / d.s
+    tall = lory.height[d.c] / d.s
+    met = recall['lory.display.sheet', Sheet[0.0, 0.0]]
+    if met.wide ne wide or met.tall ne tall
+        remember['lory.display.sheet', Sheet[wide, tall]]
+    wide
+
 --- ---- chips, labels and tags ----
 
 --- a chip's height, words' size and inner room by its size's name
@@ -982,14 +1011,25 @@ fn chip_wide[words, size = 'default', closable = false, ticked = false, lead = '
 --- (or Delete or Backspace while it has the focus) tells
 --- `close`, and a press elsewhere on it (or Enter or space) tells
 --- `press`, its words in the event. `variant`: `tonal`, `outlined`,
---- `flat`; `size` as `chip_sizes` names them.
+--- `flat`; `size` as `chip_sizes` names them. Words longer than the page
+--- has room for are cut, an ellipsis after them, the × in its place.
 fn chip[id, words, tone = 'accent', closable = false, chosen = false, filter = false, lead = '', size = 'default', variant = 'tonal']
     ticked = filter and chosen
-    w = chip_wide[words, size, closable, ticked, lead]
+    w = _chip_kept[chip_wide[words, size, closable, ticked, lead], 0.0]
     m = chip_sizes[size]
     flags = join[[_flag[closable, 'c'], _flag[chosen, 's'], _flag[ticked, 'f']], '']
     fields = _packed[[words, tone, flags, lead, size, variant, words, 'own']]
     gui.drawn[id, 0.0, w, m[0], _chip_painter, words = fields]
+
+--- a chip's width kept within its line (0: none given) and within the
+--- page, 24 CSS pixels in from each side, as gui lays a page
+fn _chip_kept[w, line]
+    met = recall['lory.display.sheet', Sheet[0.0, 0.0]].wide
+    if met gt 0.0
+        w = min[w, max[64.0, met - 48.0]]
+    if line gt 0.0
+        w = min[w, max[64.0, line]]
+    w
 
 --- what a chip group's selection is once `picked` is pressed: one
 --- chosen at most, or many (`multiple`); the chosen one
@@ -1018,17 +1058,21 @@ fn chips_chosen[chosen, picked, multiple = false, mandatory = false, most = 0]
 --- pressing one (or Enter or space on it) tells `choose` with the
 --- selection it makes in `words`, a choice a line (`chips_chosen` makes
 --- it), the chip's index in `num`. `column`: the chips wrap onto lines
---- `wide` CSS pixels long rather than run on along one.
+--- `wide` CSS pixels long rather than run on along one, one longer than
+--- a line cut to it.
 fn chip_group[id, choices, chosen, multiple = false, mandatory = false, filter = false, column = false, wide = 0.0, tone = 'accent', most = 0]
     rows = nothing[]
     line = nothing[]
     used = 0.0
+    most_wide = 0.0
+    if column
+        most_wide = wide
     i = 0
     while i lt len[choices]
         picked = choices[i]
         on = picked in chosen
         ticked = filter and on
-        w = chip_wide[picked, 'default', false, ticked, '']
+        w = _chip_kept[chip_wide[picked, 'default', false, ticked, ''], most_wide]
         after = join[chips_chosen[chosen, picked, multiple, mandatory, most], '\n']
         flags = join[[_flag[on, 's'], _flag[ticked, 'f']], '']
         one = gui.drawn['`id`:`i`', 0.0, w, 32.0, _chip_painter, words = _packed[[picked, tone, flags, '', 'default', 'tonal', after, 'group']]]
@@ -1058,6 +1102,7 @@ fn _chip_painter[d]
     s = d.s
     c = d.c
     _learned[c]
+    _sheet_met[d]
     live = d.id ne ''
     r = d.h / 2.0
     ground = d.look.panel
@@ -1088,9 +1133,11 @@ fn _chip_painter[d]
     if lead ne ''
         c = _icon_drawn[c, lead, x, mid - (m[1] + 2.0) * s / 2.0, (m[1] + 2.0) * s, ink]
         x = x + (m[1] + 10.0) * s
-    c = _line[c, x, mid, words, m[1] * s, ink]
+    room = d.w / s - (x - d.x) / s - m[2]
     if closable
+        room = room - 20.0
         c = _icon_drawn[c, 'close', d.x + d.w - (m[2] + 15.0) * s, mid - 8.0 * s, 16.0 * s, ink]
+    c = _line[c, x, mid, _cut_to[words, m[1], room + 0.5], m[1] * s, ink]
     d.c = c
     if not live
         return d
@@ -2490,18 +2537,6 @@ fn _gallery_painter[d]
         return _told[d, d.id, 'choose', urls[pick], 0.0 + pick]
     d
 
---- the page's size in CSS pixels, as the last gallery or lightbox drawn
---- met it (0 by 0 until one is): a lightbox keeps within it
-struct Sheet [wide, tall]
-
-fn _sheet_met[d]
-    wide = lory.width[d.c] / d.s
-    tall = lory.height[d.c] / d.s
-    met = recall['lory.display.sheet', Sheet[0.0, 0.0]]
-    if met.wide ne wide or met.tall ne tall
-        remember['lory.display.sheet', Sheet[wide, tall]]
-    wide
-
 --- a lightbox: picture `at` of `urls` large over the dimmed page (a modal
 --- layer of that id: Escape or a press on the dimming tells `dismiss`),
 --- its caption under it; the arrows (or a press on either side) tell
@@ -3330,6 +3365,24 @@ test a_lightbox_steps_by_its_arrows_and_is_dismissed_by_escape[]
     _event_of[side, 'big', 'choose'].num eq 0.0
     _has_event[_shown[_frame_t[0, _key['Escape'], '[]', '[]'], tree], 'big', 'dismiss']
     lightbox['big', urls, 5].tag eq 'space'
+
+--- a chip of more words than a phone has room for is cut to it, its × in
+--- reach, and tells all its words; one in a group to the group's line
+test a_chip_longer_than_its_page_is_cut_and_keeps_its_close_button[]
+    _fresh[]
+    long = _some_words[8]
+    b = map['' = [0.0]]
+    for i in [0, 1]
+        b = gui.show[_on_a_phone[0], gui.column[[chip['tag', long, closable = true], chip_group['picks', [long, 'short'], [''], column = true, wide = 300.0]]]].boxes
+    b['tag'] eq [24.0, 24.0, 327.0, 32.0]
+    b['picks:0'][2] eq 300.0
+    b['picks:1'][2] eq chip_wide['short']
+    c = _on_a_phone[0]
+    c.events = _frame_t[0, _press[24.0 + 327.0 - 20.0, 40.0], '[]', '[]'].events
+    _event_of[gui.show[c, gui.column[[chip['tag', long, closable = true]]]], 'tag', 'close'].words eq long
+    _cut_to['Lory for all of us', 20.0, 110.0] eq 'Lory for …'
+    _cut_to['Lory', 20.0, 44.0] eq 'Lory'
+    _cut_to['Lory', 20.0, 0.0] eq '…'
 
 --- on a phone a lightbox is as large as its page lets it be, from the
 --- first frame where a gallery on the page opened it, and its arrows are
