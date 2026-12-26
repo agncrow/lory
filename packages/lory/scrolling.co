@@ -914,9 +914,9 @@ struct Undo [at, slides_at, move, busy, order, top, hash, history, history_at, t
 --- is narrower or lower than its responsive bounds, the wrapper's CSS
 --- transition as it is written, what a refusal puts back, the time
 --- it was last brought to, its box on the page when last shown (CSS
---- pixels; none before it is shown), what scrolled inside it then, and the
---- finger drawn along it
-struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested, finger]
+--- pixels; none before it is shown), what scrolled inside it then, the
+--- finger drawn along it, and what scrolled round it
+struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested, finger, around]
 
 fn _no_told[]
     slice[[Told['', 0.0, -1, -1, -1, -1, '', '', 0.0]], 0, 0]
@@ -949,7 +949,7 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
             order = push[order, i]
         i = i + 1
     history = push[push[_texts[], ''], address]
-    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[], _no_finger[]]
+    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[], _no_finger[], _no_windows[]]
     if len[order] gt 0
         p.at = order[0]
     if len[sections] eq 0
@@ -1569,6 +1569,23 @@ fn _inner_at_edge[p, delta]
         return p.inner[i] gte most
     p.inner[i] lte 0.0
 
+--- whether the sections still go down (`delta` over 0) or up: inside the
+--- section shown, to another, round where they loop, or as they move
+fn _goes_on[p, delta]
+    if p.at lt 0
+        return false
+    if page_free[p]
+        if delta gt 0.0
+            return p.y lt pages_tall[p] - p.view_h
+        return p.y gt 0.0
+    if p.now lt p.busy or not _inner_at_edge[p, delta]
+        return true
+    first = _first_shown[p]
+    last = _last_shown[p]
+    if delta gt 0.0
+        return p.at ne last or (first ne last and (p.o.continuous or p.o.loop_bottom))
+    p.at ne first or (first ne last and (p.o.continuous or p.o.loop_top))
+
 --- a key pressed at `t` (its name as the page has it: 'ArrowDown', ' ',
 --- 'PageUp' …; `shift` held): the arrows up and down, Page Up and Page
 --- Down and Space move a section (Shift and Space back), Home and End to
@@ -2037,7 +2054,7 @@ fn paged[c, p]
     f.fresh = false
     p.finger = f
     for e in lory.events[c]
-        p.finger = _finger_after[c, p.finger, p.box, p.nested, e]
+        p.finger = _finger_after[c, p.finger, p.box, p.around, p.nested, e]
         if e.on eq 'move' and e.device eq 'touch' and e.id eq p.finger.id
             p = _pages_drawn_along[p, e.x / s, e.y / s, t]
         if e.on eq 'key' and _key_is_theirs[c, p, e.key]
@@ -2045,7 +2062,7 @@ fn paged[c, p]
         if e.on eq 'wheel' and (page_free[p] or abs[e.dy] gt abs[e.dx])
             x = e.x / s
             y = e.y / s
-            if _reaches[c, p.box, x, y] and not _turned_inside[p.nested, x, y, e.dy]
+            if _reaches[c, p.box, p.around, x, y] and not _turned_inside[p.nested, x, y, e.dy]
                 p = page_wheel[p, e.dy, t]
     p
 
@@ -2134,10 +2151,14 @@ fn _layers_over[c, box]
     over
 
 --- whether the pointer at (x, y), CSS pixels, reaches what stands in
---- `box`: it is in it, and no layer stands between
-fn _reaches[c, box, x, y]
+--- `box`: it is in it, where it shows in the windows `around` it, and no
+--- layer stands between
+fn _reaches[c, box, around, x, y]
     if not _over_box[box, x, y]
         return false
+    for w in around
+        if not _over_box[w, x, y]
+            return false
     s = lory.px[c]
     for l in _layers_over[c, box]
         if l.modal or (x * s gte l.x and x * s lt l.x + l.w and y * s gte l.y and y * s lt l.y + l.h)
@@ -2175,6 +2196,30 @@ fn _scrollers_in[shown, id]
                 out = push[out, boxes[key]]
     out
 
+--- and the same of what scrolls round it
+fn _scrollers_round[shown, id]
+    out = _no_windows[]
+    boxes = shown.boxes
+    foot = '|`id`'
+    for key in keys[boxes]
+        if starts[key, 'in:'] and ends[key, foot]
+            one = replace[split[key, '|'][0], 'in:', '']
+            w = boxes[key]
+            top_id = '`one`:top'
+            end_id = '`one`:end'
+            if top_id in boxes and end_id in boxes
+                w[4] = w[1] - boxes[top_id][1]
+                w[5] = boxes[end_id][1] - boxes[top_id][1] - w[3]
+            out = push[out, w]
+    out
+
+--- a window whose content its program moves, saying how far it is and how
+--- far it can go: what it stands in waits for it to come to its end
+fn _own_scroll[n, at, most]
+    n.nums['own_at'] = at
+    n.nums['own_most'] = most
+    n
+
 --- whether one of them stands under the point and still goes the way the
 --- wheel is turned (by `dy`)
 fn _turned_inside[windows, x, y, dy]
@@ -2193,9 +2238,10 @@ struct Finger [id, x, y, going, keeps, sides, on_side, fresh]
 fn _no_finger[]
     Finger['', 0.0, 0.0, false, _texts[], _texts[], false, false]
 
---- the finger after an event of the frame's: set down in `box`, where
---- nothing lies over it and nothing inside it (`windows`) scrolls; lifted
-fn _finger_after[c, f, box, windows, e]
+--- the finger after an event of the frame's: set down in `box`, where it
+--- shows (`around`), nothing lies over it and nothing inside it (`windows`)
+--- scrolls; lifted
+fn _finger_after[c, f, box, around, windows, e]
     if e.device ne 'touch'
         return f
     if e.on eq 'up' and e.id eq f.id
@@ -2204,7 +2250,7 @@ fn _finger_after[c, f, box, windows, e]
         return f
     x = e.x / lory.px[c]
     y = e.y / lory.px[c]
-    if not _reaches[c, box, x, y]
+    if not _reaches[c, box, around, x, y]
         return f
     for w in windows
         if w[5] gt 0.5 and _over_box[w, x, y]
@@ -2346,7 +2392,14 @@ fn pages_view[p, faces, id = 'pages', fading = false]
         if f.to ne f.from
             come = gui.faded[_section_drawn[p, faces, f.to, firsts[f.to], id], f.share]
             column = gui.overlay[column, gui.sized[gui.column[[come], gap = 0.0], p.view_w], anchor = 'top_left']
-    body = gui.scroll[id, p.view_h, [gui.overlay[_ground[p.view_w, p.view_h, ''], column, anchor = 'top_left']]]
+    --- (a step up or down is there while they go on that way)
+    up = 0.0
+    if _goes_on[p, -1.0]
+        up = 1.0
+    down = up
+    if _goes_on[p, 1.0]
+        down = up + 1.0
+    body = _own_scroll[gui.scroll[id, p.view_h, [gui.overlay[_ground[p.view_w, p.view_h, ''], column, anchor = 'top_left']]], up, down]
     i = p.at
     if page_slide[p] gte 0 and p.move.what ne 'section'
         if page_arrow_shown[p, 'prev']
@@ -2505,6 +2558,7 @@ fn pages_heard[p, shown, id = 'pages']
     if id in shown.boxes
         p.box = shown.boxes[id]
     p.nested = _scrollers_in[shown, id]
+    p.around = _scrollers_round[shown, id]
     p.finger = _finger_known[p.finger, id, shown.boxes]
     for e in shown.events
         if e.id eq '`id`:dots' and e.act eq 'dot'
@@ -2525,12 +2579,12 @@ fn pages_heard[p, shown, id = 'pages']
 --- whether the pointer is over it, when it last left or last
 --- scrolled, the frame's time, its box on the page, the smooth scroll
 --- it runs where asked (`glide`: a smooth scroll; none: false), whether its
---- thumb is held, what scrolled inside it as last shown, and the finger
---- drawn along it
-struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding, held, nested, finger]
+--- thumb is held, what scrolled inside it as last shown, the finger drawn
+--- along it, and what scrolled round it
+struct Area [top, content, tall, bar, delay, over, left_t, scrolled_t, now, box, smooth, gliding, held, nested, finger, around]
 
 fn area_of[bar = 'hover', delay = 600.0, glide = false]
-    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0], false, _no_windows[], _no_finger[]]
+    Area[0.0, 0.0, 0.0, bar, delay, false, -1000000.0, -1000000.0, 0.0, _nums[], glide, smooth[0.0], false, _no_windows[], _no_finger[], _no_windows[]]
 
 --- how far it can scroll
 fn area_most[a]
@@ -2644,7 +2698,7 @@ fn _area_taken[c, a, shifted]
     a.finger = f
     for e in lory.events[c]
         if area_most[a] gt 0.0 or not shifted
-            a.finger = _finger_after[c, a.finger, a.box, a.nested, e]
+            a.finger = _finger_after[c, a.finger, a.box, a.around, a.nested, e]
         if e.on eq 'move' and e.device eq 'touch' and e.id eq a.finger.id
             a = _area_drawn_along[a, e.x / s, e.y / s, not shifted, t]
         if e.on eq 'move' or e.on eq 'down' or e.on eq 'up'
@@ -2654,7 +2708,7 @@ fn _area_taken[c, a, shifted]
         if e.on eq 'wheel' and (shifted or not e.shift)
             x = e.x / s
             y = e.y / s
-            if _reaches[c, a.box, x, y] and not _turned_inside[a.nested, x, y, e.dy]
+            if _reaches[c, a.box, a.around, x, y] and not _turned_inside[a.nested, x, y, e.dy]
                 a = area_wheel[a, e.dy, t]
     if a.over and not over
         a.left_t = t
@@ -2674,6 +2728,12 @@ fn _area_drawn_along[a, x, y, across, t]
         return a
     if across
         gone = max[gone, aside]
+    by = f.y - y
+    at_end = (by gt 0.0 and a.top gte area_most[a]) or (by lt 0.0 and a.top lte 0.0)
+    if not f.going and gone gte 8.0 and at_end and _turned_inside[a.around, x, y, by]
+        --- (what it stands in goes on by this finger)
+        a.finger = _no_finger[]
+        return a
     if not _finger_scrolls[f, gone]
         return a
     was = a.top
@@ -2698,7 +2758,7 @@ fn area_view[a, id, tall, kids]
         laid = gui.sized[laid, a.box[2]]
     inner = gui.moved[laid, 0.0, 0.0 - a.top]
     --- (laid over room its own height, so that gui's scroll only clips it)
-    body = gui.scroll[id, tall, [gui.overlay[_ground[0.0, tall, ''], inner, anchor = 'top_left']]]
+    body = _own_scroll[gui.scroll[id, tall, [gui.overlay[_ground[0.0, tall, ''], inner, anchor = 'top_left']]], a.top, area_most[a]]
     if area_most[a] lte 0.0 or a.tall lte 0.0
         return _finger_noted[a.finger, id, body]
     --- (a bar that is hidden is laid too, of no height, where no pointer
@@ -2775,6 +2835,7 @@ fn _area_told[a, shown, id]
     if top_id in shown.boxes and end_id in shown.boxes
         a.content = shown.boxes[end_id][1] - shown.boxes[top_id][1]
     a.nested = _scrollers_in[shown, id]
+    a.around = _scrollers_round[shown, id]
     a.finger = _finger_known[a.finger, id, shown.boxes]
     for e in shown.events
         if e.id eq '`id`:bar' and e.act eq 'change'
@@ -3059,7 +3120,7 @@ fn grid_scrolled[c, g]
     box = rows.area.box
     g.rows = _virtual_taken[c, rows, false]
     for e in lory.events[c]
-        if e.on eq 'wheel' and len[box] eq 4 and _reaches[c, box, e.x / s, e.y / s]
+        if e.on eq 'wheel' and len[box] eq 4 and _reaches[c, box, rows.area.around, e.x / s, e.y / s]
             by = e.dx
             if by eq 0.0 and e.shift
                 by = e.dy
@@ -3282,7 +3343,7 @@ fn pull_heard[c, p, box, top]
     s = lory.px[c]
     for e in lory.events[c]
         who = '`e.device` `e.id`'
-        if e.on eq 'down' and e.button eq 0 and not p.touching and _reaches[c, box, e.x / s, e.y / s]
+        if e.on eq 'down' and e.button eq 0 and not p.touching and _reaches[c, box, _no_windows[], e.x / s, e.y / s]
             p = pull_down[p, e.y / s]
             p.pointer = who
         if e.on eq 'move' and who eq p.pointer
@@ -4550,3 +4611,75 @@ test a_finger_scrolls_a_tall_section_and_a_free_page_as_far_as_it_goes[]
     p = _framed[pages[_three[], 900.0, 700.0, page_options[auto = false], t = 0.0], _frame_of[0.0, []]]
     p = _fingered[p, 16.0, [[300.0, 600.0], [300.0, 500.0], [300.0, 480.0], [300.0, 480.0]]]
     page_offset[p] eq 120.0
+
+--- ---- what scrolls in what scrolls ----
+
+--- a list 150 high under room of 150 in a column 200 high, which stands
+--- under a bar 100 high: the list, and how far the column is scrolled
+struct Within [a, gone]
+
+fn _within_framed[id, a, t, given]
+    c = _frame_of[t, given]
+    a = area_scrolled[c, a]
+    column = gui.scroll['page_of_`id`', 200.0, [gui.space[150.0], area_view[a, id, 150.0, _rows[40]], gui.item['', [gui.space[900.0]]]]]
+    shown = gui.show_at[c, gui.column[[gui.space[100.0], column], gap = 0.0], 0.0, 0.0, 900.0, gui.dark[]]
+    ended = lory.end[shown.canvas]
+    a.now = a.now + 0.0 * ended
+    Within[area_heard[a, shown, id], shown.boxes['in:page_of_`id`|`id`'][4]]
+
+test a_list_scrolled_out_of_sight_is_not_scrolled_through_what_stands_there[]
+    one = _within_framed['hidden', area_of[], 0.0, []]
+    one = _within_framed['hidden', one.a, 16.0, [_wheel_of[100.0, 105.0, 220.0]]]
+    one = _within_framed['hidden', one.a, 32.0, []]
+    one.gone eq 220.0 and one.a.box[1] lt 60.0 and one.a.top eq 0.0
+    --- (the list stands under the bar over the column now)
+    one = _within_framed['hidden', one.a, 48.0, [_wheel_of[100.0, 80.0, 100.0]]]
+    one.a.top eq 0.0
+    one = _within_framed['hidden', one.a, 64.0, [_touch['down', 1, 100.0, 80.0]]]
+    one = _within_framed['hidden', one.a, 80.0, [_touch['move', 1, 100.0, 40.0]]]
+    one.a.top eq 0.0
+    one = _within_framed['hidden', one.a, 96.0, [_touch['up', 1, 100.0, 40.0], _wheel_of[100.0, 110.0, 100.0]]]
+    one.a.top eq 100.0
+
+--- (drawn on past its end, a list leaves the finger to the column round
+--- it, and does not come back with it)
+test a_finger_at_a_lists_end_is_the_columns_round_it[]
+    one = _within_framed['ended', area_of[], 0.0, []]
+    one = _within_framed['ended', one.a, 16.0, [_wheel_of[100.0, 105.0, 100.0]]]
+    one = _within_framed['ended', one.a, 32.0, []]
+    one = _within_framed['ended', one.a, 48.0, [_touch['down', 1, 100.0, 200.0]]]
+    one = _within_framed['ended', one.a, 64.0, [_touch['move', 1, 100.0, 230.0]]]
+    one = _within_framed['ended', one.a, 80.0, [_touch['move', 1, 100.0, 180.0]]]
+    one.a.top eq 0.0
+    one = _within_framed['ended', one.a, 96.0, [_touch['up', 1, 100.0, 180.0]]]
+    one = _within_framed['ended', one.a, 112.0, [_touch['down', 2, 100.0, 200.0]]]
+    one = _within_framed['ended', one.a, 128.0, [_touch['move', 2, 100.0, 170.0]]]
+    one.a.top eq 30.0
+
+--- what gui is told of the window of that id
+fn _own_of[n, id]
+    if n.id eq id and 'own_most' in n.nums
+        return [n.nums['own_at'], n.nums['own_most']]
+    out = _nums[]
+    for k in n.kids
+        if len[out] eq 0
+            out = _own_of[k, id]
+    out
+
+test what_scrolls_says_how_far_it_is_and_can_go[]
+    a = _area_framed[area_of[], _frame_of[0.0, []]]
+    _own_of[area_view[a, 'list', 200.0, _rows[40]], 'list'] eq [0.0, area_most[a]]
+    a = area_to[a, 50.0, 0.0]
+    _own_of[area_view[a, 'list', 200.0, _rows[40]], 'list'] eq [50.0, area_most[a]]
+    p = pages[_three[], 900.0, 700.0, page_options[], t = 0.0]
+    _own_of[pages_view[p, _faces[]], 'pages'] eq [0.0, 1.0]
+    p = page_down[p, 0.0]
+    _own_of[pages_view[p, _faces[]], 'pages'] eq [1.0, 2.0]
+    p = pages_at[page_down[pages_at[p, 2000.0], 2000.0], 2100.0]
+    --- (on its way to the last, and there)
+    _own_of[pages_view[p, _faces[]], 'pages'] eq [1.0, 2.0]
+    _own_of[pages_view[pages_at[p, 9000.0], _faces[]], 'pages'] eq [1.0, 1.0]
+    p = pages[_three[], 900.0, 700.0, page_options[loop_top = true], t = 0.0]
+    _own_of[pages_view[p, _faces[]], 'pages'] eq [1.0, 2.0]
+    p = pages[[section[name = 'one', content = 1000.0]], 900.0, 700.0, page_options[], t = 0.0]
+    _own_of[pages_view[p, [gui.text['one']]], 'pages'] eq [0.0, 1.0]
