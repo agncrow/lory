@@ -30,6 +30,9 @@ struct Scrolled [scroll, up, bottom, reached, shown, room, lifted, collapsed, fl
 --- whose first crumb shown anew is still to take the focus
 struct Crumbs [opened, moving]
 
+--- how wide the page is that the last pagination drawn stood on
+struct Seen [wide]
+
 --- ---- what navigation's drawn controls share ----
 
 fn _none[]
@@ -390,7 +393,7 @@ fn _no_crumbs[]
     Crumbs[map['' = false], map['' = false]]
 
 --- the crumbs a trail of `count` shows: all of them while there
---- are no more than `most` (0: no most), or it is `expanded`, or the
+--- are no more than `most` (0: never), or it is `expanded`, or the
 --- first `before` and the last `after` would show them all; otherwise
 --- those, an ellipsis (-1) between them
 fn crumbs_shown[count, most = 8, before = 1, after = 1, expanded = false]
@@ -695,7 +698,8 @@ fn arrows_off[length, page, disabled = false]
 
 --- pagination: its arrows and the pages shown (`visible` of
 --- them, or with `visible` 0 as many as fit its width, `wide` or the width
---- it stood at the frame before), the `page` shown filled; each is a stop
+--- it stood at the frame before; in a row, which gives it no width, 7, or
+--- as many as fit the page), the `page` shown filled; each is a stop
 --- of Tab, and pressing one (or Enter or space on it) tells `page` with
 --- the page it goes to, as Left and Right do on any of them (the focus
 --- goes to the page shown once the button it is on is set aside, or not
@@ -707,13 +711,21 @@ fn arrows_off[length, page, disabled = false]
 fn pagination[id, length, page, visible = 0, wide = 0.0, first_last = false, disabled = false, size = 40.0]
     items = pages_shown[length, page, visible]
     if visible lte 0
+        items = pages_shown[length, page, 7]
         across = wide
         if across lte 0.0
+            --- (as wide as its buttons took: a row's, not the room it had)
             across = display.ground_box[id][2]
+            if abs[across - display.ground_box['`id` pages'][2]] lte 0.5
+                across = 0.0
         if across gt 0.0
             items = pages_fitted[length, page, across, first_last]
         else
-            items = pages_shown[length, page, 7]
+            seen = recall['lory.navigation.page', Seen[0.0]].wide
+            if seen gt 0.0
+                fit = pages_fitted[length, page, seen - 48.0, first_last]
+                if len[fit] lt len[items]
+                    items = fit
     off = arrows_off[length, page, disabled]
     if not disabled
         _focus_kept[id, items, page, off]
@@ -729,7 +741,7 @@ fn pagination[id, length, page, visible = 0, wide = 0.0, first_last = false, dis
     kids = push[kids, _page_part['`id`:next', 'chevron_right', _among_pages[page + 1, length], id, length, page, off[1], size]]
     if first_last
         kids = push[kids, _page_part['`id`:last', 'last', length, id, length, page, off[1], size]]
-    row = gui.row[kids, gap = 4.0, align = 'center']
+    row = display.grounded['`id` pages', gui.row[kids, gap = 4.0, align = 'center'], 'none', 'none']
     display.grounded[id, gui.column[[row], gap = 0.0, align = 'center'], 'none', 'none']
 
 --- the page, or the nearest to it there is (the first, where there are
@@ -778,6 +790,8 @@ fn _page_painter[d]
     c = d.c
     display.learned[c]
     s = d.s
+    if recall['lory.navigation.page', Seen[0.0]].wide ne lory.width[c] / s
+        remember['lory.navigation.page', Seen[lory.width[c] / s]]
     r = 6.0 * s
     ink = d.look.ink
     if chosen
@@ -1270,7 +1284,7 @@ fn _shown[c, tree]
     gui.show_at[c, tree, 24.0, 24.0, 852.0, gui.dark[]]
 
 fn _fresh[]
-    for name in ['lory.navigation.crumbs', 'lory.display.letters', 'lory.display.lettered', 'lory.display.grounds', 'lory.gui']
+    for name in ['lory.navigation.crumbs', 'lory.navigation.page', 'lory.display.letters', 'lory.display.lettered', 'lory.display.grounds', 'lory.gui']
         forget[name]
     true
 
@@ -1672,6 +1686,36 @@ test a_pagination_out_of_its_pages_goes_to_one_there_is[]
     b = _paged['[]', 10, 15, 7].boxes['pages:p8']
     _paged[_press[b[0] + 5.0, b[1] + 5.0], 10, 15, 7]
     _event_of[_paged['[{"type": "key", "key": "ArrowLeft", "code": "ArrowLeft"}]', 10, 15, 7], 'pages', 'page'].num eq 10.0
+
+--- a pagination in a row, as wide as its buttons are, goes on showing
+--- the pages it showed at first, frame after frame; on a phone, as many as
+--- fit it; in a column, as many as fit that
+test a_pagination_in_a_row_keeps_its_pages[]
+    _fresh[]
+    for one in [[900.0, 7], [375.0, 1]]
+        n = 0
+        while n lt 6
+            c = _page_wide['[]', one[0]]
+            shown = gui.show[c, gui.column[[gui.row[[gui.text['Rows'], pagination['pages', 30, 10]], justify = 'between'], gui.row[[pagination['more', 30, 10]]]]]]
+            held = shown.boxes
+            'pages:p10' in held and 'more:p10' in held
+            --- (the first frame does not know the page's width yet)
+            if n gt 0
+                len[_page_ids[held, 'pages', 30]] eq one[1]
+                len[_page_ids[held, 'more', 30]] eq one[1]
+                held['pages:next'][0] + 40.0 lte one[0]
+            n = n + 1
+
+fn _page_wide[given, wide]
+    lory.begin[json['{"t": 0, "width": `wide`, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `wide`, "height": 700, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+
+--- the pages of `length` whose buttons were laid
+fn _page_ids[boxes, id, length]
+    laid = slice[[0], 0, 0]
+    for k in _run[1, length]
+        if '`id`:p`k`' in boxes
+            laid = push[laid, k]
+    laid
 
 --- pages in windows: each button tells the page it moves to, for the
 --- program to take or refuse
