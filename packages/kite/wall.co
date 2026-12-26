@@ -31,7 +31,8 @@
 --- (`?day=…&span=…&from=…&to=…`); the answers are read as `candles.day_of`
 --- and `candles.batch_of` read them. An asking that failed says why on its
 --- charts and is asked again, five seconds on, then ten, and so on to once
---- a minute.
+--- a minute. The bars of a few askings are held past the charts that show
+--- them, and let go when others are asked for.
 use math
 use memory
 use lory
@@ -852,11 +853,14 @@ fn answered[w, c]
                     else
                         w.days[bkey] = 'ok'
                         forget['kite.wall.again.`bkey`']
+                        brought = _no_texts[]
                         for i in range[len[b.names]]
                             name = b.names[i]
                             one = b.days[i]
                             remember['kite.wall.day.`bkey`|`name`', one]
                             w.days['`bkey`|`name`'] = one.state
+                            brought = push[brought, '`bkey`|`name`']
+                        remember['kite.wall.brought.`bkey`', Keys[brought]]
     w
 
 --- whether the bars of a key are to be asked for: not asked yet, or an
@@ -869,15 +873,22 @@ fn _wanting[c, w, key]
         return false
     lory.time[c] gte recall['kite.wall.again.`key`', Again[0.0, 0.0]].at
 
+--- when a chart last asked after an asking's bars (the frame's
+--- milliseconds)
+struct Wanted [at]
+
 --- the bars each chart of the grids needs asked of its app, once (and
 --- again, where the asking failed): what this frame asks for is left for
 --- `noted`
 fn asked[c, w, grids]
     asked_now = _no_texts[]
+    this_time = Wanted[lory.time[c]]
+    after = ''
     for k in grids
         for cell in k.cells
             if cell.form eq 'candles' and k.bars ne '' and cell.day ne '' and cell.symbol ne ''
                 key = _day_key[cell]
+                remember['kite.wall.wanted.`key`', this_time]
                 if _wanting[c, w, key] and not (key in asked_now)
                     asked_now = push[asked_now, key]
                     day = encode[cell.day, 'url']
@@ -885,17 +896,73 @@ fn asked[c, w, grids]
                     c = lory.request[c, 'day:`key`', 'GET', '`k.bars`?day=`day`&symbol=`symbol`', '']
             if cell.form eq 'mini' and k.candles ne '' and cell.day ne ''
                 bkey = _batch_key[cell]
+                if bkey ne after
+                    remember['kite.wall.wanted.`bkey`', this_time]
+                    after = bkey
                 if _wanting[c, w, bkey] and not (bkey in asked_now)
                     asked_now = push[asked_now, bkey]
                     day = encode[cell.day, 'url']
                     c = lory.request[c, 'batch:`bkey`', 'GET', '`k.candles`?day=`day`&span=`round[cell.base]`&from=`round[cell.from]`&to=`round[cell.to]`', '']
     remember['kite.wall.asked', Keys[asked_now]]
+    remember['kite.wall.asked_at', this_time]
     c
 
---- what a frame asked for held as asked
+--- what a frame asked for held as asked, and the bars of older askings
+--- let go
 fn noted[w]
-    for key in recall['kite.wall.asked', Keys[_no_texts[]]].list
+    asked_now = recall['kite.wall.asked', Keys[_no_texts[]]].list
+    if len[asked_now] eq 0
+        return w
+    w = _fewer[w, recall['kite.wall.asked_at', Wanted[0.0]].at]
+    held = recall['kite.wall.held', Keys[_no_texts[]]].list
+    for key in asked_now
         w.days[key] = 'asked'
+        if not (key in held)
+            held = push[held, key]
+    remember['kite.wall.held', Keys[held]]
+    w
+
+--- all but sixteen askings let go — a symbol's day, or a window of every
+--- symbol's candles — those no chart has asked after for longest first, and
+--- none a chart asked after in the last ten seconds. A page that takes its
+--- reader through a day asks for another window at each step, a few
+--- megabytes each, and held them all until it was closed. A chart that
+--- comes back to one let go asks for it again
+fn _fewer[w, t]
+    held = _no_texts[]
+    for key in recall['kite.wall.held', Keys[_no_texts[]]].list
+        if key in w.days
+            held = push[held, key]
+    over = len[held] - 16
+    while over gt 0
+        oldest = ''
+        at = t - 10000.0
+        for key in held
+            seen = recall['kite.wall.wanted.`key`', Wanted[0.0]].at
+            if key in w.days and seen lt at
+                at = seen
+                oldest = key
+        if oldest eq ''
+            return w
+        w = _let_go[w, oldest]
+        over = over - 1
+    left = _no_texts[]
+    for key in held
+        if key in w.days
+            left = push[left, key]
+    remember['kite.wall.held', Keys[left]]
+    w
+
+--- an asking let go, and the bars it brought: its own, or those of each
+--- symbol of its window
+fn _let_go[w, key]
+    brought = push[recall['kite.wall.brought.`key`', Keys[_no_texts[]]].list, key]
+    for name in brought
+        forget['kite.wall.day.`name`']
+        w.days = del[w.days, name]
+    forget['kite.wall.brought.`key`']
+    forget['kite.wall.wanted.`key`']
+    forget['kite.wall.again.`key`']
     w
 
 --- how the asking for a chart's bars stands: `ok`, `asked`, `none`, or why
@@ -2085,3 +2152,39 @@ test a_scales_marks_are_told_apart[]
             said = push[said, words]
     '3.045' in said
     twice eq 0
+
+--- a page that moves its window on with each scan holds the candles of a
+--- few windows, not of every one it has shown; the bars of a chart that
+--- stands beside them are kept, however old their asking
+test the_bars_of_older_askings_are_let_go[]
+    m = _mini_grid[]
+    g = _candle_grid[14461]
+    w = _fetched[_room_at[1000, ''], fresh[], [g, m]].w
+    w = answered[w, _room_at[1100, _bars_answer[]]]
+    for i in range[24]
+        grid = _mini_grid[]
+        aa = grid.cells[0]
+        aa.to = 15000.0 + i
+        grid.cells = [aa]
+        t = 2000 + i * 6000
+        got = _fetched[_room_at[t, ''], w, [g, grid]]
+        body = '{"t0": 0, "symbols": ["AA", "BB"], "counts": [1, 1], "s": [14400, 14400], "o": [1, 5], "h": [2, 6], "l": [1, 5], "c": [2, 6], "v": [10, 30], "pv": [15, 165]}'
+        w = answered[got.w, _room_at[t + 100, _answer_of['batch:m|2026-11-06|60|14400|`15000 + i`', 200, body]]]
+    windows = 0
+    for i in range[24]
+        if 'm|2026-11-06|60|14400|`15000 + i`' in w.days
+            windows = windows + 1
+    windows gt 3
+    windows lte 16
+    w.days['2026-11-06|AA'] eq 'ok'
+    recall['kite.wall.day.2026-11-06|AA', candles.no_day['gone', '']].state eq 'ok'
+    w.days['m|2026-11-06|60|14400|15023|BB'] eq 'ok'
+    not ('m|2026-11-06|60|14400|15000' in w.days)
+    not ('m|2026-11-06|60|14400|15000|BB' in w.days)
+    recall['kite.wall.day.m|2026-11-06|60|14400|15000|BB', candles.no_day['gone', '']].state eq 'gone'
+    --- (gone back to: asked for again)
+    back = _mini_grid[]
+    aa = back.cells[0]
+    aa.to = 15000.0
+    back.cells = [aa]
+    len[_asked_urls[_fetched[_room_at[200000, ''], w, [g, back]].c]] eq 1
