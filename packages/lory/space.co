@@ -1563,7 +1563,7 @@ fn _meshed[c, name, s, room]
         return c
     h = _held[]
     c = _ensure[c, h]
-    asks = c.asks
+    asks = _off_the_page[c.asks, was]
     h.made = true
     vao = h.next
     buf = h.next + 1
@@ -1586,6 +1586,45 @@ fn _meshed[c, name, s, room]
     h.meshes[name] = Mesh[name, [part], true, 0, b[0], b[1], 0, '', [buf]]
     remember['lory.space', h]
     _keep_mesh[h, name]
+    c
+
+--- the asks that take off the page what a mesh made here holds on it: its
+--- vertex array and the buffers made for it (a form's colours and indices
+--- have theirs only where they were given, and copies' colours too)
+fn _off_the_page[asks, m]
+    if m.name eq '' or m.url ne ''
+        return asks
+    b = m.buffers
+    made_ones = slice[b, 0, 1]
+    if len[b] gte 5
+        if b[3] eq 1
+            made_ones = push[made_ones, b[1]]
+        if b[4] eq 1
+            made_ones = push[made_ones, b[2]]
+    if len[b] gte 7
+        made_ones = push[made_ones, b[5]]
+        if m.parts[0].shaded
+            made_ones = push[made_ones, b[6]]
+    asks = push[asks, ['deleteVertexArray', '#`m.parts[0].vao`']]
+    for id in made_ones
+        asks = push[asks, ['deleteBuffer', '#`id`']]
+    asks
+
+--- a mesh let go: what it holds on the page taken off it and its name
+--- free again (nothing, where no mesh is held under it). A program whose
+--- shapes come and go under new names keeps every one until its page is
+--- closed, unless it lets go of those it no longer draws; one drawn this
+--- frame is let go in the next. A glTF model stays: what it asked for may
+--- still be on its way
+fn let_go[c, name]
+    m = _mesh_of[name]
+    if m.name eq '' or m.url ne ''
+        return c
+    c.asks = _off_the_page[c.asks, m]
+    h = _held[]
+    h.meshes = del[h.meshes, name]
+    remember['lory.space', h]
+    forget['lory.space.mesh.`name`']
     c
 
 --- ---- forms: triangles by index, lines and points ----
@@ -1763,7 +1802,7 @@ fn mesh_form[c, name, f]
         return c
     h = _held[]
     c = _ensure[c, h]
-    asks = c.asks
+    asks = _off_the_page[c.asks, was]
     h.made = true
     vao = h.next
     buf = h.next + 1
@@ -4078,6 +4117,54 @@ test an_orbit_from_its_target_itself_is_level_and_can_be_drawn_back[]
     eye_of[o] eq [1.0, 2.0, 3.0]
     above = orbit_from[c, 'above', [1.0, 2.0, 3.0], [1.0, 7.0, 3.0]]
     abs[above.pitch - pi / 2.0] lt 0.000000001
+
+--- of these calls to the page, the ones that name this
+fn _naming[calls, name]
+    out = slice[[''], 0, 0]
+    for call in calls
+        if name in call
+            words = join[call, ' ']
+            out = push[out, words]
+    out
+
+test a_mesh_let_go_leaves_nothing_of_it_on_the_page[]
+    c = lory.begin[_frame_saying['']]
+    c = mesh[c, 'let.box', box[1.0, 1.0, 1.0]]
+    c = mesh_form[c, 'let.form', by_index[triangles[box[1.0, 1.0, 1.0]], [0, 1, 2]]]
+    held_so_far = len[_held[].meshes]
+    a = _mesh_of['let.box']
+    b = _mesh_of['let.form']
+    c = let_go[let_go[c, 'let.box'], 'let.form']
+    not made['let.box'] and not made['let.form']
+    len[_held[].meshes] eq held_so_far - 2
+    _naming[c.asks, 'deleteVertexArray'] eq ['deleteVertexArray #`a.parts[0].vao`', 'deleteVertexArray #`b.parts[0].vao`']
+    --- (the form had indices and no colours: no buffer was made for them)
+    _naming[c.asks, 'deleteBuffer'] eq ['deleteBuffer #`a.buffers[0]`', 'deleteBuffer #`b.buffers[0]`', 'deleteBuffer #`b.buffers[2]`']
+    --- (its name is free: a mesh made under it is a new one)
+    c = mesh[c, 'let.box', box[2.0, 2.0, 2.0]]
+    made['let.box']
+    _mesh_of['let.box'].parts[0].vao ne a.parts[0].vao
+    asks_were = len[c.asks]
+    len[let_go[c, 'no such mesh'].asks] eq asks_were
+
+test a_name_held_in_another_form_leaves_what_it_held[]
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    c = lory.begin[_frame_saying['']]
+    f = triangles[box[1.0, 1.0, 1.0]]
+    c = mesh_copies[c, 'again', f, one, [1.0, 0.0, 0.0]]
+    len[_naming[c.asks, 'deleteBuffer']] eq 0
+    --- (copies made again: the vertices', the matrices' and the colours')
+    c = mesh_copies[c, 'again', f, one, []]
+    len[_naming[c.asks, 'deleteBuffer']] eq 3
+    c = mesh[c, 'again', box[1.0, 1.0, 1.0]]
+    len[_naming[c.asks, 'deleteBuffer']] eq 5
+    c = mesh_form[c, 'again', f]
+    len[_naming[c.asks, 'deleteBuffer']] eq 6
+    len[_naming[c.asks, 'deleteVertexArray']] eq 3
+    len[_naming[c.asks, 'createVertexArray']] eq 4
+    --- (and one held again in its own form keeps it)
+    c = mesh_form[c, 'again', f]
+    len[_naming[c.asks, 'createVertexArray']] eq 4
 
 test no_copies_draw_nothing[]
     c = lory.begin[_frame_saying['']]
