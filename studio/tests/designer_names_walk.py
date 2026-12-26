@@ -17,7 +17,8 @@ kind of thing, leaves nothing behind that names or says the old one.
    an id that is no id, or is another thing's, is not taken and is said.
 4. OUTPUTS: a question's id changed in the flow view is followed by the flows
    that take its output from there and those of its page that ask it again,
-   and by no other flow that has an output of that name.
+   and by no other flow that has an output of that name. An output is not
+   given the id of another one of its flow, and that is said.
 5. FLOWS: a flow given another name is followed by the flow that starts after
    it and by the journey. Each time, the reader finds nothing wrong after
    Save, and nothing of the design says the old id.
@@ -28,7 +29,8 @@ kind of thing, leaves nothing behind that names or says the old one.
 7. TAKEN OUT: an input goes with its element and with the choices a flow shows
    in it; a flow goes with the dialogs and the drawers it opens, and with what
    the tests enter in them.
-8. IN THE PAGE: a name that makes no id, or one in use, is said where it was
+8. IN THE PAGE: a flow's form of an element is read again once Details has
+   changed it. A name that makes no id, or one in use, is said where it was
    asked for, and what is typed there outlives a drawing. A tab is not taken
    off with what is on it. What the browser checker finds of a page is kept
    for that page. A flow opened from the Data page is that app's. A key's
@@ -99,6 +101,12 @@ class Namer(Saver):
         """An element's id typed in its details."""
         self.element(page, was)
         self.type('props.id', now)
+        self.settle()
+
+    def rename_label(self, page, id_, now):
+        """An element's label typed in its details."""
+        self.element(page, id_)
+        self.type('props.label', now)
         self.settle()
 
     first = ()
@@ -204,6 +212,12 @@ def outputs(me, ck):
     me.type('q.id', 'looked-at')
     ck.that(*me.saved('the output things made heavy and then looked-at'))
     ck.that(me.on_disk('flows/weigh-things.yaml') == weigh, 'another flow\'s output heavy keeps its name')
+    me.flow('price-things')
+    me.press('card.out:prices')
+    me.type('out.id', 'priced')
+    said = me.js('[...document.querySelectorAll(".fv-panel .fv-fault")].map((e) => e.textContent).join("")')
+    ck.that('gives priced already' in said and [g['id'] for g in me.model('price-things')['gives']] == ['prices', 'priced'], 'an output is not given another one\'s id, and why is said (%s)' % said)
+    me.type('out.id', 'prices')
 
 
 def flows(me, ck):
@@ -296,6 +310,22 @@ def taken_out(me, ck):
     me.press('flow.remove.yes')
     ck.that('things-recount-dialog' not in says('pages/things.yaml'), 'a flow taken out goes with the dialog it opens')
     ck.that('things-recount-dialog-1' not in says('samples/inputs.yaml') and 'things-list' in says('samples/inputs.yaml'), 'and with what the tests enter in it, and no more')
+
+
+def form_read_again(me, ck):
+    label = 'design.model.apps[0].pages.find((p) => p.id === "things").body.elements.find((e) => e.id === "things-name").label'
+    me.page_mode()  # (its list holds every app's flows, the first app's first)
+    me.flow('add-thing')
+    me.press('card.in:things-name')
+    if me.js('LoryFlow.state.open') != APP + '::add-thing':
+        raise Failed('the flow add-thing of %s is not open' % APP)
+    me.rename_label('things', 'things-name', 'What it is called')
+    me.press('mode.flow')
+    if not me.js('!!document.querySelector(\'[data-k="in.label"]\')'):
+        me.press('card.in:things-name')
+    me.type('in.test', 'Lamp two')
+    me.settle()
+    ck.that(me.js(label) == 'What it is called', 'a label changed in Details is not put back by the form its flow held of it (%s)' % me.js(label))
 
 
 def asked_names(me, ck):
@@ -431,7 +461,7 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('taken out', taken_out), ('names asked for', asked_names),
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('taken out', taken_out), ('a form held', form_read_again), ('names asked for', asked_names),
                            ('tabs', tabs), ('checked', checked_page), ('the Data page', data_page)]:
             try:
                 part(me, ck)

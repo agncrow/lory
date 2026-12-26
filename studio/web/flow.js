@@ -2587,8 +2587,14 @@
     }
     box.append(top);
     const body = el('div', { class: 'fv-pbody' });
-    // (the form of the card in hand is kept while it is in hand: a new section half typed stays)
-    const held = (make) => { if (!F.edit || F.edit.id !== F.open + '::' + c.id) F.edit = { id: F.open + '::' + c.id, d: make() }; return F.edit.d; };
+    // (the form of the card in hand is kept while it is in hand: a new section half typed stays. It is
+    // read again where the card was changed elsewhere since, as in Details: its old words, kept,
+    // would be written back over the new ones at the next change made here)
+    const held = (make) => {
+      const id = F.open + '::' + c.id;
+      if (!F.edit || F.edit.id !== id || F.edit.from !== said_by(make)) F.edit = { id, d: make(), make, from: said_by(make) };
+      return F.edit.d;
+    };
     if (in_layer) body.append(asked_view(app, fl, in_layer));
     else if (c.kind === 'input' && (fl.o.takes || []).some((t) => t.address === c.ref)) body.append(address_view(fl, app, c.ref));
     else if (c.kind === 'input') body.append(input_form(fl, app, held(() => input_draft(fl, app, c.ref)), c.ref));
@@ -2597,7 +2603,7 @@
     else if (c.kind === 'question' && !own_q) body.append(asked_elsewhere(app, fl, c.ref));
     else if (c.kind === 'question') body.append(asked_form(fl, app, held(() => question_draft(fl, c.ref)), c.ref));
     else if (c.kind === 'combine') body.append(combine_form(fl, app, held(() => (is_over((fl.o.asks || []).find((a) => a.id === c.ref)) ? over_draft(fl, c.ref) : combine_draft(fl, c.ref))), c.ref));
-    else if (c.kind === 'output') body.append(output_form(fl, app, c.ref));
+    else if (c.kind === 'output') body.append(output_form(fl, app, held(() => output_draft(fl, c.ref)), c.ref));
     else if (c.kind === 'taken') body.append(taken_view(fl, app, c.ref));
     else if (c.kind === 'page') body.append(el('p', { class: 'fv-hint', text: 'A page of the app: an action of this flow goes to it, by a link that hands it the inputs its form names.' }));
     else if (row_only) body.append(row_view(app, fl, c.ref));
@@ -2780,7 +2786,14 @@
   }
 
   // a change to an existing card is made as it is typed; a new one waits for Add
-  const live = (fl, app, kind, d, was) => () => { if (was !== null) { const fault = commit(fl, app, kind, d, was); d.fault = fault || ''; } };
+  const live = (fl, app, kind, d, was) => () => {
+    if (was === null) return;
+    d.fault = commit(fl, app, kind, d, was) || '';
+    // (what the card says now is this form's own doing)
+    if (F.edit && F.edit.d === d) F.edit.from = said_by(F.edit.make);
+  };
+  // (a card as its form would be filled in from it: the same words while nothing of it changed)
+  const said_by = (make) => { try { return JSON.stringify(make()); } catch (e) { return ''; } };
 
   // (the page's elements of a kind that this flow does not take yet: a second flow can take them too)
   function on_page_not_taken(fl, app, press) {
@@ -3876,12 +3889,15 @@
     F.busy = ''; draw();
   }
 
-  function output_form(fl, app, id) {
+  function output_draft(fl, id) {
+    const g = (fl.o.gives || []).find((x) => x.id === id) || {};
+    return { id, shape: g.shape || 'rows', reach: g.reach || 'flow', columns: (g.columns || []).join(', ') };
+  }
+  function output_form(fl, app, d, id) {
     const g = (fl.o.gives || []).find((x) => x.id === id) || {};
     const ask = (fl.o.asks || []).find((a) => a.id === id), act = (fl.o.does || []).find((x) => x.gives === id);
     const box = el('div', { class: 'fv-cols' }), left = el('div', { class: 'fv-col' });
-    const d = { id, shape: g.shape || 'rows', reach: g.reach || 'flow', columns: (g.columns || []).join(', ') };
-    const go = () => { const f = commit(fl, app, 'output', d, id); d.fault = f || ''; };
+    const go = live(fl, app, 'output', d, id);
     left.append(fld('Name', text('out.id', d.id, (v) => { d.id = v; go(); soft(); })));
     left.append(fld('Shape', pick('out.shape', SHAPES, d.shape, (v) => { d.shape = v; go(); later(); })));
     left.append(fld('Reach', pick('out.reach', REACHES, d.reach, (v) => { d.reach = v; go(); soft(); })));
@@ -3892,7 +3908,7 @@
     const right = el('div', { class: 'fv-col fv-whose' });
     right.append(el('p', { k: 'out.whose', text: 'Whose: this flow\'s, ' + human(fl.o.id) + '. ' + (takers.length ? 'Taken by ' + and_words(takers.map((x) => human(x.o.id) + ' (' + page_words(app, x.o.page, fl.o.page) + ')')) + ': it is not removed while ' + (takers.length === 1 ? 'it takes' : 'they take') + ' it.' : 'No other flow takes it' + (d.reach === 'flow' ? ': its reach is its flow.' : ' yet.')) }));
     if (takers.length) right.append(el('div', { class: 'fv-padd' }, ...takers.map((x) => button('Open ' + human(x.o.id), () => open_flow(app, x.o.id), { k: 'out.open.' + x.o.id }))));
-    box.append(left, right);
+    box.append(left, right, fault_line(d));
     return box;
   }
 
@@ -4982,6 +4998,7 @@
       if (!ok_id(d.id)) return 'it needs a name';
       const g = (o.gives || []).find((x) => x.id === was);
       if (!g) return '';
+      if (d.id !== was && (o.gives || []).some((x) => x.id === d.id)) return 'the flow gives ' + d.id + ' already';
       const cols = d.columns.split(',').map((c) => c.trim()).filter(Boolean);
       const before = JSON.stringify(g);
       g.shape = d.shape; g.reach = d.reach;
