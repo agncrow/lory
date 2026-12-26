@@ -248,16 +248,27 @@ flow:
 ```
 
 ```yaml
-    - { id: add, trigger: { press: things-add }, write: things,
-        columns: [{ column: id, next: true }, { column: name, is: things-name },
-                  { column: count, is: things-count }, { column: day, value: '2026-11-19' }],
-        clears: [things-name, things-count] }
-    - { id: change, trigger: { press: things-change }, change: things, row: things-list,
-        columns: [{ column: count, is: things-new-count }], again: [all-things] }
+    - id: add
+      trigger: { press: things-add }
+      write: things
+      columns:
+        - { column: id, next: true }
+        - { column: name, is: things-name }
+        - { column: count, is: things-count }
+        - { column: day, value: '2026-11-19' }
+      clears: [things-name, things-count]
+    - id: change
+      trigger: { press: things-change }
+      change: things
+      row: things-list
+      columns: [{ column: count, is: things-new-count }]
+      again: [all-things]
     - { id: clear, trigger: { press: things-clear }, set: things-name, value: '' }
     - { id: more, trigger: { press: things-more }, again: [all-things] }
-    - { id: away, trigger: { press: things-looks }, go: looks,
-        with: [{ input: looks-name, is: things-name }] }
+    - id: away
+      trigger: { press: things-looks }
+      go: looks
+      with: [{ input: looks-name, is: things-name }]
 ```
 
 **The row picked.** A flow takes `{ row: TABLE-ELEMENT }`, a table whose
@@ -435,8 +446,12 @@ flow:
     - { flow: add-thing, output: all-things }   # add-thing gives all-things, reach: app
     - { press: counts-count }
   does:
-    - { id: count, trigger: { press: counts-count }, custom: counting.counted,
-        as: function, with: [all-things], gives: tally }
+    - id: count
+      trigger: { press: counts-count }
+      custom: counting.counted
+      as: function
+      with: [all-things]
+      gives: tally
   shows:
     - { element: counts-things, reads: all-things, ... }
 ```
@@ -659,11 +674,19 @@ An action written as custom code says how (`as:`):
 
 ```yaml
     # a Crow function: custom/counting.co, fn counted[all_things]
-    - { id: count, trigger: { press: counts-count }, custom: counting.counted,
-        as: function, with: [all-things], gives: tally }
+    - id: count
+      trigger: { press: counts-count }
+      custom: counting.counted
+      as: function
+      with: [all-things]
+      gives: tally
     # a notebook: notebooks/heavy.co, run with the flow's inputs, its answer kept
-    - { id: weigh, trigger: { press: counts-weigh }, custom: heavy,
-        as: notebook, with: [counts-least], keeps: heavy-things }
+    - id: weigh
+      trigger: { press: counts-weigh }
+      custom: heavy
+      as: notebook
+      with: [counts-least]
+      keeps: heavy-things
 ```
 
 and data.yaml says the table the notebook fills, with its key:
@@ -735,8 +758,12 @@ its rows are picked by:
 ```yaml
   asks:
     - { id: kinds, custom: lists.kinds, with: [], columns: [option] }
-    - { id: rows, custom: lists.rows, with: [q-kind, q-on, q-list],
-        columns: [name, count], key: [name], again: [{ press: q-again }] }
+    - id: rows
+      custom: lists.rows
+      with: [q-kind, q-on, q-list]
+      columns: [name, count]
+      key: [name]
+      again: [{ press: q-again }]
 ```
 
 Build writes it as a derive, asked again as any question is:
@@ -824,9 +851,20 @@ costs a render a few numbers:
 ```yaml
   - element: q-chart
     reads: focus                      # one row: day, symbol, lo, hi, secs, playing
-    chart: { kind: candles, bars: /app/bars, day: day, symbol: symbol,
-             from: lo, to: hi, head: secs, playing: playing,
-             every: 30, recent: 600, in-view: 60, look: scanner, marks: over }
+    chart:
+      kind: candles
+      bars: /app/bars
+      day: day
+      symbol: symbol
+      from: lo
+      to: hi
+      head: secs
+      playing: playing
+      every: 30
+      recent: 600
+      in-view: 60
+      look: scanner
+      marks: over
 ```
 
 `day`, `symbol`, `from`, `to` (the window, seconds of the day) and `head`
@@ -862,9 +900,16 @@ shows:
   - element: board-tiles
     reads: tiles                   # a row a tile, its key the tile's
     empty: No tiles yet
-    tiles: { title: title, draw: draw, caption: caption, problem: problem,
-             figure: figure, said: said, bars: tile-bars, cells: tile-cells,
-             drawn: { bars: board-bars, number: board-number, table: board-table } }
+    tiles:
+      title: title
+      draw: draw
+      caption: caption
+      problem: problem
+      figure: figure
+      said: said
+      bars: tile-bars
+      cells: tile-cells
+      drawn: { bars: board-bars, number: board-number, table: board-table }
 ```
 
 `title` and `draw` (the kind: `kind` is every value's own name in Crow)
@@ -1004,8 +1049,12 @@ its own columns has no key (its rows are shown, not picked)").
 refuses what the role may not do, on the server, whatever the page sends:
 
 ```yaml
-    - { id: stop, trigger: { press: job-scheduler-stop }, custom: jobs.stop,
-        as: function, with: [reader-role], again: [scheduler-state] }
+    - id: stop
+      trigger: { press: job-scheduler-stop }
+      custom: jobs.stop
+      as: function
+      with: [reader-role]
+      again: [scheduler-state]
 ```
 
 ## Parts shown while something holds, words, links
@@ -2133,7 +2182,8 @@ its first page is served at / too.
 ```
 design.co      the library: the reader, the checker, Build, describe, try,
                the manifest; with its tests
-yaml.co        a reader of the YAML subset the definition uses, with its tests
+yaml.co        a reader of the YAML subset the definition uses (what stands
+               in braces or brackets ends on its line), with its tests
 rows.co        design.rows, the one checked path of a page's writes (and an
                import's), a table's declared columns where it has no rows, with its tests
 sources.co     design.sources: the sources and imports of data.yaml read,
