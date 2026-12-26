@@ -156,7 +156,8 @@ fn number_of[words]
         return 0.0
     0.0 + v
 
---- whether words are a number as a number field takes one
+--- whether words are a number as a number field takes one (one too large
+--- for a number to hold, `1e400`, is none)
 fn _numeric[t]
     body = t
     if starts[body, '-']
@@ -170,7 +171,10 @@ fn _numeric[t]
         return false
     if starts[body, '.'] eq false and not (slice[body, 0, 1] in '0123456789')
         return false
-    not ends[body, '.'] and not ends[lower[body], 'e'] and occurs[body, '.'] lte 1
+    if ends[body, '.'] or ends[lower[body], 'e'] or occurs[body, '.'] gt 1
+        return false
+    v = float[t]
+    v.ok and v - v eq 0.0
 
 --- a number written in the fewest digits that read back as it
 fn written[v]
@@ -178,16 +182,18 @@ fn written[v]
         return '`int[v]`'
     '`v`'
 
---- the field id a player's controls go by: its name, and a count after it
---- where an earlier player has that name too
-fn tag_of[s, i]
-    name = s.players[i].name
-    before = for j in range[i]
-        if s.players[j].name eq name
-            j
-    if len[before] eq 0
-        return name
-    '`name`~`len[before] + 1`'
+--- the field ids the players' controls go by, one a player: its name, and
+--- a count after it where an earlier player goes by that already
+fn tags_of[players]
+    out = slice[[''], 0, 0]
+    for p in players
+        tag = p.name
+        n = 1
+        while tag in out
+            n = n + 1
+            tag = '`p.name`~`n`'
+        out = push[out, tag]
+    out
 
 fn _scored[s, i, words, at]
     s.players[i].words = words
@@ -201,7 +207,7 @@ fn _removed[s, i, at]
     _resorted[s, at, false]
 
 fn _added[s, at]
-    if s.name eq ''
+    if trim[s.name] eq ''
         return s
     score = number_of[s.score]
     s.players = push[s.players, Player[s.next_key, s.name, score, written[score]]]
@@ -222,8 +228,9 @@ fn after[s, shown, at]
             s = _added[s, at]
         i = 0
         gone = -1
+        tags = tags_of[s.players]
         while i lt len[s.players]
-            tag = tag_of[s, i]
+            tag = tags[i]
             if e.id eq 'scoreboard.`tag`.score' and e.act eq 'edit'
                 s = _scored[s, i, e.words, at]
             if e.id eq 'scoreboard.`tag`.remove' and e.act eq 'press'
@@ -246,8 +253,9 @@ fn tree[s, at, dark]
         p = _player_of[s, key]
         row = gui.row[[gui.sized[gui.text[p.name], 120.0], gui.text[written[p.score]]]]
         gui.moved[row, 0.0, offset_of[s, key, at]]
+    tags = tags_of[s.players]
     admin = for i in range[len[s.players]]
-        tag = tag_of[s, i]
+        tag = tags[i]
         p = s.players[i]
         gui.row[[gui.sized[gui.text[p.name], 90.0], gui.sized[gui.field['scoreboard.`tag`.score', p.words, kind = 'number'], 90.0], gui.button['scoreboard.`tag`.remove', 'x']], gap = 6.0]
     adding = gui.row[[gui.sized[gui.field['scoreboard.name', s.name, hint = 'New player'], 140.0], gui.sized[gui.field['scoreboard.score', s.score, kind = 'number'], 90.0], gui.button['scoreboard.add', 'Add']], gap = 6.0]
@@ -292,6 +300,29 @@ test an_empty_score_is_none_and_no_name_no_player[]
     number_of['2.5'] eq 2.5
     number_of['-'] eq 0.0
     len[_added[fresh[0.0], 0.0].players] eq 4
+    s = fresh[0.0]
+    s.name = '  '
+    len[_added[s, 0.0].players] eq 4
+
+test each_player_has_controls_of_its_own_whatever_its_name[]
+    s = fresh[0.0]
+    for name in ['Mark', 'Mark~2', 'Mark']
+        s.name = name
+        s = _added[s, 0.0]
+    tags = tags_of[s.players]
+    for i in range[len[tags]]
+        same = for tag in tags
+            if tag eq tags[i]
+                tag
+        len[same] eq 1
+
+test a_score_too_large_for_a_number_is_none[]
+    written[number_of['99999999999999999999']] eq '100000000000000000000'
+    s = _scored[fresh[0.0], 0, '1e400', 0.0]
+    s.players[0].score eq 0.0
+    s.players[0].words eq ''
+    s = _scored[s, 0, '1e300', 0.0]
+    s.board[0] eq 1
 
 test its_rows_are_drawn[]
     shown = gui.show[lory.begin[_page[0.0]], tree[fresh[0.0], 0.0, false]]
