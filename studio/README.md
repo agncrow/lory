@@ -11,8 +11,9 @@ Crow's own loader run unchanged, and find a headset where a browser has
 none. What only the real one can say (how fast it draws, what the wearer
 did) is taken from it over its cable and brought back.
 
-It is not an editor, and nothing here is part of a program that uses Lory:
-the Studio is a page, three scripts and one Python file.
+Nothing here is part of a program that uses Lory: the Studio is two pages
+(this one, and the Design page below) with their scripts, and the Python
+beside them that serves them and drives a browser, a headset and `crow`.
 
 ## Three ways in
 
@@ -37,7 +38,9 @@ Nothing is installed or downloaded: the browser is this machine's Chrome
 
 ## The page
 
-`Open` loads a page of the same site into the frame. `Enter VR` has the
+`Open` loads a page of the same site into the frame, and of no other (the
+Studio could not hold it, and an address that is a script would be run
+here). `Enter VR` has the
 page's program enter its headset as it would a Quest's: the view becomes an
 eye's picture of the headset's frame (a Quest 3's, 3360 by 1760, two eyes
 64 mm apart), and from then on:
@@ -54,7 +57,9 @@ eye's picture of the headset's frame (a Quest 3's, 3360 by 1760, two eyes
 | R, Space, Esc | the head and hands put back; the frames stopped or let run; the measure put away |
 
 Add `&enter` to the address to go straight in. The eye shown is the left,
-the right, or both side by side.
+the right, or both side by side. A page that goes to another by itself is
+followed: the one that comes is held in its place, out of the headset.
+What is held (a key, a trigger) is let go of as the window loses the focus.
 
 What is told beside the picture:
 
@@ -440,17 +445,35 @@ measures over it and none of its controls (the Design page frames it so).
 `?flow=APP.FLOW` opens the page on a flow; `?theme=light` draws the page light.
 The helper's asks for it (header `X-Lory-Studio: 1`):
 
-    GET  /spec/all?at=N                  every .yaml of design N in one answer: {folder, files: {name: text}}
-    POST /spec/remove {at, name}         one .yaml of a design taken away (a flow removed or renamed)
+    GET  /spec/list                      the designs open: {folders: [{folder, files}]}
+    GET  /spec/all?at=N                  every .yaml of design N in one answer: {folder, files: {name: text}, kit}
+                                         (a hidden file is none of its files; `kit`, the kit's manifests, is /spec/kit?at=N alone)
+    GET  /spec/read?at=N&name=NAME       one of them, its text
+    POST /spec/write {at, name, text}    one written whole, in one step
+    POST /spec/remove {at, name}         one .yaml of a design taken away (a flow removed or renamed): {removed, kept}, `kept` its
+                                         name in the design's .removed/, where nothing kept is ever written over
+    GET  /spec/queries?at=N              the app's queries/*.sql: {folder, files}; POST /spec/query {at, name, text} writes one
     GET  /flow/describe?at=N             the definition, with each flow's cards and links
-    GET  /flow/code?at=N&file=NAME       custom/NAME.co, read only: {path, exists, text}
+    GET  /flow/code?at=N&file=NAME       custom/NAME.co, read only: {path, exists, text} (`&as=notebook`: notebooks/NAME.co)
     POST /flow/build {at}                Build: {ok, wrote, faults, says, seconds}
-    POST /flow/try {at, flow, question, inputs}   one question asked: {count, ms, columns} or {refused}
+    POST /flow/try {at, flow, question, inputs}   one question asked over the app's data folder, a table that samples fill given its
+                                         sample rows first where it has none: {count, ms, columns} or {refused}, which says where
+                                         the samples could not be written
+    POST /flow/call {at, flow, action, inputs}    an action's custom code called the same way
+    GET  /flow/runs?at=N                 the runs a schedule kept for the app
     POST /flow/run {at}                  Build, then the app in a preview: {running, url, …}
     GET  /flow/state?at=N, POST /flow/stop {at}
     POST /flow/steps {at, page}          the page's tests: {tests: [{name, ok, says}]}
     POST /flow/play {at, flows?, surfaces?}   play.py against the running preview: {ok, results: [{flow, surface, ok, failure, steps}], seconds}
-                                         (refused while another play or a run is going; /flow/state says what it has done so far)
+                                         (refused while another play or a run is going; /flow/state says what it has done so far;
+                                         a flow left on a display is no failure, its result marked `off` or `not_played`)
+    POST /flow/conform {at, page, surfaces?}  conform.py over one page of the preview: {ok, faults: [{surface, kind, at, says}], checked}
+                                         (refused where it looked at nothing)
+    GET  /project/offered, POST /project/new {name, …}, POST /project/open {folder}
+
+What is refused answers 409 with why. A program it runs (`crow`, the
+player, the checker, the preview) is ended with all it started when it is
+past its time and when the Studio ends.
 
 `tests/designer_walk.py --scratch FOLDER --trial DESIGNER-TRIAL --crow CROW`
 proves it: in a copy of the trial with its flows and page taken out, it makes
@@ -519,7 +542,10 @@ Studio's made-up headset, the same one `conform.py` and `sweep.py` use.
         [--wait 20] (seconds a `shows` or `changes` is waited for)
 
 It prints one line for each flow on each display (`ok`, or `FAIL` with the step and
-why), then a table of flows by displays. It exits 1 if anything failed. `--json`
+why), then a table of flows by displays. It exits 1 if anything failed, and if nothing
+at all was played. What goes wrong in a step, whatever it is, is that step's failure: the
+rest is played, and the rows are put back. A flow with no steps has nothing to do or to see:
+its line reads `NOT … not played`, which is no failure. `--json`
 keeps each step: what was done and how, what the page sent the app, the
 words read before and after, and the seconds taken. `--shots` keeps a picture
 of each display at the end of each flow. It uses only the standard library and the Studio's own `studio.py`,
@@ -612,14 +638,20 @@ own …`, its cell in the table `not`, and it is no failure.
 | verb | Web and Phone | VR and AR |
 |---|---|---|
 | `enter`, `pick` | The control in the element with that id is scrolled to and pressed for real (a CDP mouse click on Web, a touch tap on Phone). A date, time, select or range is then set the way a browser's own picker leaves it: the value, then `input` and `change`, which is what Crow's loader listens for. A text or number field is emptied and typed into (`Input.insertText`). The control must then hold the value. | The element's control is found by its label (its name in the drawn page) when that name is its own and only one control has it. Otherwise the target under the node of that id is used, and the report says so. For a date: the field is pressed, its calendar is opened by its icon, the month is turned with the calendar's arrows, and the day is pressed where it is drawn. For a time (Lory's time picker, which raises no keyboard): the field is pressed, then its arrows, a step of the picker's minutes each, until it reads the time, then Tab. For a text field: it is pressed, the drawn keyboard comes up, `drawn_type`, then Tab. A select is opened and its choice pressed by its words. |
-| `press` | A real click or tap at the centre of the button in that element (its first, or, where `samples/inputs.yaml` gives the element words, the button reading them: one of a row of choices). A link (the frame's `nav-<page>`) is waited for until its page is open, and sends nothing; on Phone, where the frame's links are behind its Menu, Menu is tapped open first. It fails if something else covers that point, or if the button is shut (disabled): "its button is shut: the page does not let it be pressed (it opens once a row of Things is picked)". After a press whose action empties inputs (`clears:`), each input the flow entered must no longer hold its value (waited for up to `--wait` seconds). | `drawn_press` by its label (or its target, as above; given words, the target under its node that reads them; a link waits for its page drawn); a button drawn shut fails the same way, and the emptied inputs are read from the audit. |
-| `shows` | The element is there, takes room, and shows words. This is waited for up to `--wait` seconds. | The node of that id is in the drawn page's audit and has words (a table's cells count). |
-| `changes` | What the element shows now differs from what it showed just before the last `enter`, `pick` or `press`. This is waited for up to `--wait` seconds. | The same, read from the audit: the node's words and its table cells. |
+| `press` | A real click or tap at the centre of the button in that element (its first, or, where `samples/inputs.yaml` gives the element words, the button reading them: one of a row of choices). A link (the frame's `nav-<page>`) is waited for until its page is open, and sends nothing; on Phone, where the frame's links are behind its Menu, Menu is tapped open first. It fails if something else covers that point, or if the button is shut (disabled): "its button is shut: the page does not let it be pressed (it opens once a row of Things is picked)". After a press whose action empties inputs (`clears:`), each input the flow entered must no longer hold its value (waited for up to `--wait` seconds), but where it held that value before the flow entered it. | `drawn_press` by its label (or its target, as above; given words, the target under its node that reads them; a link waits for its page drawn); a button drawn shut fails the same way, and the emptied inputs are read from the audit. |
+| `shows` | The element is there, takes room, and shows words, and they are not that its question could not be asked. This is waited for up to `--wait` seconds. | The node of that id is in the drawn page's audit and has such words (a table's cells count). |
+| `changes` | What the element shows now differs from what it showed just before the last `enter`, `pick`, `press` or `waits`. This is waited for up to `--wait` seconds. An element that is gone, hidden or whose question failed is not seen to change; one that is still there and whose words have gone (a note taken away) is. | The same, read from the audit: the node's words and its table cells. |
+| `waits` | So many seconds are let go by. | The same, the headset's frames going on. |
+| `stays` | The element shows what it showed before the last `waits` (or `enter`, `pick` or `press`), and it does show something. | The same, read from the audit. |
 
 The two acting verbs are also held to one more test: the page must have sent the app
-something over its socket. An `enter` or a `pick` must send the sample value.
-A binding that did not hear the control fails the step there, and does not
-wait for a `changes` to fail later. Before the first step, the elements read by
+something over its socket. An `enter` or a `pick` must leave the page at the sample
+value: the last it sends for that control is that value (a slider sends what it passes on
+its way). A binding that did not hear the control fails the step there, and does not
+wait for a `changes` to fail later. A choice that is on already tells the app nothing
+when it is pressed, so it is left as it is; in the headset, where the drawn page does not
+say which is on, the app's own word is taken, and a switch that stood as wanted, and is off
+it once pressed, is pressed back. Before the first step, the elements read by
 `shows` and `changes` are read until two reads a second apart agree, so a page still
 filling in is not counted as a change.
 
@@ -630,19 +662,17 @@ shows the words before and after, so you can see what really changed.
 
 ### What it cannot do yet
 
-- `pick` from a select, typing into a text field in the headset, the
-  headset's time picker, and checkboxes have not been tried: no flow of the trial
-  has them. The time picker in the headset falls back to the keyboard path, which
-  its picker may not take.
+- A code editor is not typed into: no design's flow does, and what it holds is
+  no control's value.
 - A date in the headset is chosen only in the form `yyyy-MM-dd`, from a
   one-month calendar.
 - The calendar's arrows are pressed at the corners of the calendar's head.
   That is where Lory's `pickers.co` takes them today. It is not a named target.
 - `shows` asks only for words. It does not check that they are the right words,
   and it does not check that a table has rows.
-- Element `on:` (displays the design leaves an element off) is not read:
-  `describe.co` gives it (each element of `pages`), and play.py does not use
-  it yet. Every step is played on every display asked.
+- An element's own `on:` (displays the design leaves it off) does not say where a flow is
+  played: a flow with a step on such an element says its own `on:`, else that step fails on
+  the others.
 - It does not tell a fault of the app from a fault of the design or of the
   player. The failure line says what was done and what was seen. That call is yours.
 - Only the made-up headset is used, not the real Quest over the cable.
@@ -692,16 +722,25 @@ a page some site is serving (`--at` names another).
 In `js`, `sim` is the headset, `crow` the page's program, `page` its
 window. A hand is the right one unless the step says `"hand": "left"`.
 
+A step holds only where it did something: a press, a stick or a cost in a
+page that is not in its headset, a hand or a head given no place to go, a
+page that names nothing to size, a recording with no frames each fail with
+what they lacked. After a `check`, a `shot`, a `cost`, a `count` or a
+`targets` that failed the walk goes on, to say what else is wrong; any
+other step that fails ends it, and so does one in which the page's program
+stopped, with what the program said. A walk with no steps is refused, and
+so is a page that cannot be opened.
+
 **Pictures.** The first time a walk is taken its pictures are kept beside
 it (`scene.shots/standing.png`). After that each is held to the one kept:
 more than half a percent of its dots differing fails the step, and the new
 picture and a picture of where they differ are written to `scene.out/`.
-`--update` keeps the new ones instead. Kept pictures are a machine's own —
+`--update` keeps the new ones instead, those of steps that held. Kept pictures are a machine's own —
 another graphics card rounds an edge another way — so a walk first taken
 elsewhere is taken there with `--update`.
 
-`./test.sh` takes `walks/scene.json` after it builds the examples, where
-there is a Chrome.
+`./test.sh` takes `walks/scene.json` and `walks/controls_ar.json` after it
+builds the examples, where there is a Chrome.
 
 ## Recordings
 
@@ -709,7 +748,9 @@ What a headset did, frame by frame: where the head and each controller
 were, what was pressed, what each frame cost. `Keep what I do` keeps one of
 the made-up headset; `Save` and `Load` are a JSON file; `Play` has the
 headset do it again, frame for frame, and a walk's `replay` step does the
-same from a shell.
+same from a shell. What a recording holds pressed is let go of as it ends
+or is stopped. What is being kept when its page is left is kept as far as
+it went.
 
 A recording taken from a real headset is played the same way — with its
 own eyes (each eye's projection and place, as that headset gave them), so
@@ -731,6 +772,7 @@ Studio installs nothing; where there is no `adb` it says so):
     python3 studio/studio.py device shot FILE      # a picture of its display, both eyes
     python3 studio/studio.py device eval JS        # JavaScript run in its page
     python3 studio/studio.py device awake | rest   # its display kept lit off the face, and given back
+    python3 studio/studio.py device serve          # the helper alone, for a Studio's page some site serves
 
 `record`, `take`, `cost` and `profile` need the page in VR, which needs the
 headset worn: a Quest enters no session on a desk. `awake` answers for the
@@ -744,16 +786,19 @@ one a second), and `Follow`, which moves the made-up headset as the real
 one moves, a dozen times a second, so someone at the desk sees where the
 wearer looks and points.
 
-The helper listens on this machine alone, answers pages of this machine
+The helper listens on this machine alone and answers pages of this machine
 alone (its own name asked for, a local page asking, a header no other
-site's page may send), and only what is listed above.
+site's page may send): these asks of the headset, and those listed under
+*The Design page*, which work on the designs it was started with, a project
+made or opened there, and the apps these build, and on nothing else.
 
 ## Where the time goes
 
     python3 studio/studio.py profile walk.json
 
 takes the walk, then profiles six hundred frames where it ended (so the
-walk ends in the headset) and says where the time went: by kind — memory
+walk ends in the headset; one that ends before its last step is not
+profiled) and says where the time went: by kind — memory
 taken and given back, JSON written and read, Crow's runtime, the loader,
 the program's own functions, the packages it uses — and by function, each
 named as its source names it (`room::kite·wall·drawn`,
@@ -791,15 +836,41 @@ with `record`, `cost` and `profile` to say what happened there.
 ## Files
 
     studio/studio.py          the shell side: serve, walk, profile, device
+    studio/flowtools.py       the helper's /flow/ asks: describe, build, try, run, steps, code, conform; new projects;
+                              and what any of these files reads of an app.yaml by itself
+    studio/conform.py         a running app held to its design on four displays (a definition in the new form read
+                              through describe.co, `--tools` and `--crow`; one of the older form through spec.js)
+    studio/play.py            a design's flows played step by step on four displays
     studio/web/index.html     the Studio's page (studio.css, studio.js)
     studio/web/headset.js     the made-up headset, and the recorder for a real one
     studio/web/walk.js        the walks, run by the page and by studio.py alike
     studio/web/design.html    the Design page (page.css, page.js)
     studio/web/spec.js        a design's YAML read, written and checked
     studio/web/flow.js        the flow view of a definition in the new form (flow.css)
-    studio/flowtools.py       the helper's /flow/ asks: describe, build, try, run, steps, code, conform; new projects
+    studio/web/data.js        the Data page
+    studio/web/icons.js       Crow's icon set, for the look picker
+    studio/walks/scene.json   the scene example walked (scene.shots/: its pictures)
+    studio/walks/controls_ar.json   the controls example walked in a headset that shows the room (controls_ar.shots/)
+
+Its tests. These six run with no `crow` and no design but their own, a
+Chrome where it is said (with none, what needs it is skipped):
+
+    studio/tests/server_test.py    who may ask the helper, a design's files read, written and removed, new projects
+    studio/tests/socket_test.py    a browser's debugging socket, a browser and a headset's cable, each stood in for
+    studio/tests/tools_test.py     the programs the helper runs, stood in for: their time, their end, two asked at once
+    studio/tests/headset_test.py   the Studio's page, its headset, recordings and walks (a Chrome)
+    studio/tests/conform_test.py   what conform.py lets by and what it does not, small pages held to a design (a Chrome)
+    studio/tests/play_test.py      what play.py says held and what it says did not, a small page played (a Chrome)
+
+These drive the Design page in a Chrome, with a `crow`, over a copy of a design:
+
     studio/tests/designer_walk.py   the trial's flows made again by the page's controls
-    studio/tests/designer_acts_walk.py   the kit sample's flows that act made again the same way
+    studio/tests/designer_acts_walk.py   the kit sample's flows that act made again the same way (acts_shelf/: a page written by hand to hold one to)
+    studio/tests/designer_data_walk.py   the kit sample's stock, a table copied in each morning, made again in the Data page
+    studio/tests/designer_timer_walk.py   the kit sample's Clock page, a timer and a schedule, made again
+    studio/tests/designer_grants_walk.py   who may view and who may run, set again in Who may view
+    studio/tests/designer_palette_walk.py   components picked from the kit's manifests, and their looks
+    studio/tests/designer_looks_check.py   two buttons' looks picked, held to the page Build writes and to the running app
     studio/tests/designer_project_walk.py   two projects made (in Myna, standalone), a flow built, one run and checked, one opened
     studio/tests/designer_run_walk.py   a page shown running on four displays, checked, a fault pressed
     studio/tests/designer_typing_walk.py   words typed into a field kept, focused and committed once when the page is drawn again
@@ -808,10 +879,6 @@ with `record`, `cost` and `profile` to say what happened there.
     studio/tests/designer_rebuild_walk.py   four of Myna's flows made again by the controls alone, built and tested
     studio/tests/designer_tables_walk.py   the Data page's Build, a table's Remove and Rename
     studio/tests/designer_myna_walk.py   Myna's lets-go, readers, a page and its reach changed by hand line for line, Save with a key it does not know
-    studio/conform.py         a running app held to its design on four displays (a definition in the new form read
-                              through describe.co, `--tools` and `--crow`; one of the older form through spec.js)
-    studio/play.py            a design's flows played step by step on four displays
-    studio/walks/scene.json   the scene example walked (scene.shots/: its pictures)
 
 ### Groups
 

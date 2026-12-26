@@ -1,9 +1,11 @@
 """The Design page's work on a definition in the new form: described, built,
-one question tried, the app run in a preview, a page's tests played.
+one question tried, the app run in a preview, a page's tests and its flows
+played, a page held to its design.
 
 Each is the design package's own program (Crow, in the tools folder), run
-with the crow named. Nothing here reads a definition itself: the page and
-Build see it through the one reader.
+with the crow named, or play.py or conform.py beside this file. Nothing here
+reads a definition itself, but for a few words of its app.yaml (below): the
+page and Build see it through the one reader.
 """
 import contextlib
 import json

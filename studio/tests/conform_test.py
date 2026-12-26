@@ -3,9 +3,9 @@ small pages of this file's own, served from it, on the web and on a phone.
 
     python3 -I studio/tests/conform_test.py
 
-A headless Chrome opens them (LORY_CHROME names another). The design is of
-the older form, which the Studio's own reader reads in the browser: no Crow
-program is run.
+A headless Chrome opens them (LORY_CHROME names another; without one the
+tests are skipped). The design is of the older form, which the Studio's own
+reader reads in the browser: no Crow program is run.
 """
 import http.server
 import json
@@ -22,6 +22,7 @@ STUDIO = os.path.dirname(HERE)
 sys.path.insert(0, STUDIO)
 sys.path.insert(0, os.path.join(os.path.dirname(STUDIO), 'tests', 'drawn'))
 import conform  # noqa: E402
+import studio  # noqa: E402
 
 APP = '''application:
   id: app
@@ -80,6 +81,7 @@ def home(**changed):
     return framed('<section id="h-open"><h3>Open a folder</h3>%s</section>' % ''.join(parts.values()))
 
 
+@unittest.skipUnless(os.path.exists(studio.CHROME), 'no Chrome at %s (LORY_CHROME names another)' % studio.CHROME)
 class Pages(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -4,7 +4,8 @@ and puts samples back); the page and the browser are real.
 
     python3 -I studio/tests/play_test.py
 
-A headless Chrome opens the page (LORY_CHROME names another).
+A headless Chrome opens the page (LORY_CHROME names another; without one,
+only the headset's side is tried, with a stand-in for it).
 """
 import contextlib
 import http.server
@@ -24,6 +25,7 @@ STUDIO = os.path.dirname(HERE)
 sys.path.insert(0, STUDIO)
 sys.path.insert(0, os.path.join(os.path.dirname(STUDIO), 'tests', 'drawn'))
 import play  # noqa: E402
+import studio  # noqa: E402
 
 # the page: each part tells the app what is done to it over a socket, as Crow's pages do
 PAGE = '''<!doctype html><title>x</title>
@@ -68,6 +70,7 @@ def model(flows, devices=(), **more):
                  'pages': [{'id': 'home', 'label': 'Home', 'route': '/', 'elements': [{'id': i, 'label': i[2:].capitalize(), 'type': t} for i, t in ELEMENTS.items()]}]}, **more)
 
 
+@unittest.skipUnless(os.path.exists(studio.CHROME), 'no Chrome at %s (LORY_CHROME names another)' % studio.CHROME)
 class Runs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

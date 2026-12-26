@@ -20,6 +20,7 @@
     python3 studio.py device profile       where its frames' time goes, watched a few seconds (worn, in VR)
     python3 studio.py device eval JS       JavaScript run in its page
     python3 studio.py device awake|rest    its display kept lit off the face, and given back
+    python3 studio.py device serve         the helper alone, for a Studio's page that some site serves
 
 Nothing is installed or downloaded: the browser is this Mac's Chrome
 (LORY_CHROME names another), the cable tool is `adb` where one is installed,
