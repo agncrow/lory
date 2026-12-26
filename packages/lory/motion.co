@@ -1075,13 +1075,15 @@ fn control[c, id, k, act, num]
     clock = _clock_acted[clock, k, act, num, at]
     remember[_clock_name[id], clock]
 
---- the clock after an act at frame time `at`
+--- the clock after an act at frame time `at` (its time runs on while the
+--- animation rests at its end, or, run at a speed below 0, at its start:
+--- an act finds it at that end, however long ago it came there)
 fn _clock_acted[clock, k, act, num, at]
-    now_at = _clock_time[clock, at]
+    total = _total[k]
+    now_at = _clamp[_clock_time[clock, at], -k.delay, total]
     clock.held = now_at
     clock.since = at
     backward = k.reversed ne clock.turned
-    total = _total[k]
     if act eq 'pause'
         clock.paused = true
     if act eq 'resume'
@@ -1108,18 +1110,25 @@ fn _clock_acted[clock, k, act, num, at]
         clock.paused = false
     clock
 
---- the clock run the other way from where it stands (an
---- alternating clock of an even count of plays keeps its
---- direction, the time seen from the end)
+--- the clock run the other way from where it stands: as far into its play
+--- as that one had to go, as many plays from the end as it was from the
+--- start (an endless one stays in the play it is in; an alternating clock
+--- of an even count of plays keeps its direction, the time seen from the
+--- end). In the pause after a play it stands at that play's end
 fn _alternated[clock, k]
     count = _count[k]
-    if count eq inf
-        clock.turned = not clock.turned
-        return clock
-    keeps = k.alternate and int[count] % 2 eq 0
+    period = k.duration + k.loop_delay
+    plays = 0.0
+    if period gt 0.0
+        plays = min[float[floor[max[0.0, clock.held] / period]], count - 1.0]
+    left = k.duration - _clamp[clock.held - plays * period, 0.0, k.duration]
+    keeps = false
+    if count lt inf
+        keeps = k.alternate and int[count] % 2 eq 0
+        plays = count - 1.0 - plays
     if not keeps
         clock.turned = not clock.turned
-    clock.held = k.duration * count - clock.held
+    clock.held = plays * period + left
     clock
 
 --- the value that eases to `target` over `duration` ms with the easing
@@ -2106,6 +2115,55 @@ test a_clock_waits_out_its_delay_and_the_pauses_between_plays[]
     playhead[k, 450.0].iteration eq 0
     playhead[k, 600.0].time eq 100.0
     playhead[k, 600.0].iteration eq 1
+
+--- however long ago an animation ended, it sets out the other way at once
+test a_clock_turned_long_after_its_end_sets_out_at_once[]
+    k = tween_of[0.0, 100.0, 1000.0, 'linear']
+    id = 'test turned late'
+    run[_frame_at[0.0], id, k] eq 0.0
+    run[_frame_at[61000.0], id, k] eq 100.0
+    control[_frame_at[61000.0], id, k, 'reverse', 0.0]
+    _near[run[_frame_at[61500.0], id, k], 50.0]
+    run[_frame_at[62000.0], id, k] eq 0.0
+    control[_frame_at[70000.0], id, k, 'play', 0.0]
+    _near[run[_frame_at[70500.0], id, k], 50.0]
+    control[_frame_at[90000.0], id, k, 'alternate', 0.0]
+    _near[run[_frame_at[90250.0], id, k], 75.0]
+    control[_frame_at[91000.0], id, k, 'seek', 5000.0]
+    control[_frame_at[91000.0], id, k, 'play', 0.0]
+    _near[run[_frame_at[91100.0], id, k], 10.0]
+    --- (at a speed below 0 it rests at its start, and sets out from there)
+    control[_frame_at[91100.0], id, k, 'speed', -1.0]
+    run[_frame_at[95000.0], id, k] eq 0.0
+    control[_frame_at[95000.0], id, k, 'speed', 1.0]
+    _near[run[_frame_at[95300.0], id, k], 30.0]
+
+--- turned back, an animation goes on from the value it shows: between
+--- plays with pauses, and where it plays for ever
+test a_clock_of_many_plays_turns_back_where_it_is[]
+    k = tween_of[0.0, 100.0, 1000.0, 'linear']
+    k.loops = 1
+    k.loop_delay = 500.0
+    id = 'test turned between'
+    run[_frame_at[0.0], id, k] eq 0.0
+    _near[run[_frame_at[700.0], id, k], 70.0]
+    control[_frame_at[700.0], id, k, 'reverse', 0.0]
+    _near[run[_frame_at[700.0], id, k], 70.0]
+    _near[run[_frame_at[1000.0], id, k], 40.0]
+    run[_frame_at[1400.0], id, k] eq 0.0
+    run_state[_frame_at[1400.0], id, k].done
+    for alternates in [false, true]
+        k = tween_of[0.0, 100.0, 1000.0, 'linear']
+        k.loops = -1
+        k.alternate = alternates
+        id = 'test endless `alternates`'
+        run[_frame_at[0.0], id, k] eq 0.0
+        _near[run[_frame_at[2300.0], id, k], 30.0]
+        control[_frame_at[2300.0], id, k, 'alternate', 0.0]
+        _near[run[_frame_at[2300.0], id, k], 30.0]
+        _near[run[_frame_at[2400.0], id, k], 20.0]
+        control[_frame_at[2400.0], id, k, 'alternate', 0.0]
+        _near[run[_frame_at[2500.0], id, k], 30.0]
 
 test keyframes_ease_each_stretch_and_hold_at_their_ends[]
     k = keyframes[[0.0, 100.0, 40.0], 1000.0]
