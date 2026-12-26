@@ -8,6 +8,8 @@ and a lost connection or a late answer is made on purpose:
 
 - a send is numbered, and the program told its number and its event; the
   server's answers are handed on, one that says only that number too;
+- a socket lost is said to the program, nothing is sent meanwhile, and the
+  one made anew says what was sent is answered, and carries the page's query;
 - a title that comes by itself is the tab's;
 
     python3 -I tests/drawn/host.py      (from the repository's root)
@@ -137,8 +139,12 @@ def checked(got, base):
         (got.get('numbers'), [{'type': 'sent', 'seq': 1, 'event': '__field:one'}, {'type': 'sent', 'seq': 2, 'event': 'add'}], 'and the program told its number and its event'),
         (got.get('answered'), [{'type': 'ack', 'ack': 2}], 'an answer that says only its number is handed on'),
         (got.get('title_alone'), 'A, done · drawn', "a title that comes by itself is the tab's"),
+        (got.get('lost'), 1, 'a socket lost is said to the program'),
+        (got.get('while_lost'), [], 'and nothing is sent, nor numbered, without one'),
+        (got.get('again'), '/_ws/a tab=2', "the socket made anew carries the page's query as it is now"),
         (got.get('token'), 'S1', 'and its session'),
         (got.get('anew'), ['ack'], 'what was sent on the one before is answered by it'),
+        (got.get('back'), ['host /a', 'ack 2'], 'and it is told of nothing else'),
     ]
     return [f'{said}: wanted {want!r}, got {was!r}' for was, want, said in wanted if was != want]
 
@@ -210,7 +216,7 @@ def main():
         for f in failures:
             print('✗', f)
         if not failures:
-            print("✓ the drawn page's host: sends and answers, titles")
+            print("✓ the drawn page's host: sends and answers, a socket lost and made anew, titles")
         return 1 if failures else 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)

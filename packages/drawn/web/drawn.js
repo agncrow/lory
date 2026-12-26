@@ -74,7 +74,6 @@ const query_of = () => {
 let room = null;            // the program
 let ws = null;
 let seq = 0;
-let first = true;
 let delay = 100;
 let closing = false;        // the socket closed by us (another page), not lost
 let panels = null;          // where the program says each panel hangs
@@ -205,9 +204,10 @@ function url_of() {
   const q = ['drawn=1', 'changes=1'];
   const t = token();
   if (t) q.push('t=' + encodeURIComponent(t));
-  const query = first ? query_of() : '';
+  // (the address's query, which a session made anew starts from: the
+  // server started again, the tab's session let go)
+  const query = query_of();
   if (query) q.push('q=' + encodeURIComponent(query));
-  first = false;
   return location.origin.replace(/^http/, 'ws') + '/_ws' + path + '?' + q.join('&');
 }
 
@@ -245,6 +245,9 @@ function connect() {
   sock.onclose = () => {
     if (sock !== ws || closing) return;
     state.textContent = 'offline: trying again';
+    // (said to the program, whose bar says it to a reader in a headset, and
+    // which sends nothing until there is a socket again: `host`)
+    give({ type: 'offline' });
     setTimeout(() => { if (sock === ws) connect(); }, Math.min(delay, 5000));
     delay *= 2;
   };
@@ -333,10 +336,11 @@ function send(text) {
   let m;
   try { m = JSON.parse(text); } catch (e) { return; }
   if (window.drawn_dry) { keep(window.drawn_sent, JSON.stringify(Object.assign({ dry: true }, m)), 100); return; }
+  if (!ws || ws.readyState !== 1) return;
   m.seq = ++seq;
   keep(window.drawn_sent, JSON.stringify(m), 100);
   sent_at.set(m.seq, performance.now());
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
+  ws.send(JSON.stringify(m));
   // (the program is told the send's number and its event: a slider moved,
   // a field typed in or a box ticked is drawn as the reader left it until
   // the server's answer carries that number, `ack`)
@@ -349,7 +353,6 @@ function go(to, push) {
   const [p, q] = to.split('?');
   if (push) history.pushState(null, '', '/_drawn' + p + (q ? '?' + q : '') + (params.has('stats') ? (q ? '&' : '?') + 'stats' : ''));
   path = p;
-  first = true;
   document.getElementById('html').href = to;
   closing = true;
   if (ws) ws.close();

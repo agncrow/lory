@@ -24,8 +24,10 @@
 ---                           and changes taken (what it measures by)
 ---
 --- and gives, besides the server's messages, `{"type": "host", "path":
---- "/execution"}`: the page it opened, and `{"type": "press", "x": …,
---- "y": …}`: a press it aims (`drawn_press`), made as a trigger makes one.
+--- "/execution"}`: the page it opened (its socket open, for the first time
+--- or anew), `{"type": "offline"}`: that socket lost, and `{"type":
+--- "press", "x": …, "y": …}`: a press it aims (`drawn_press`), made as a
+--- trigger makes one.
 ---
 --- The room is panels, sized and stood as the headset guidelines ask
 --- (vr.co): the page's own (`main`), its first column beside it where the
@@ -835,6 +837,10 @@ fn heard[s, c]
                         s.scrolls = [0.0, s.scrolls[1], 0.0, 0.0, 0.0, 0.0, 0.0]
                         remember['drawn.left', Any[true]]
                     s.path = path
+                    s = _on_line[s, true]
+                --- (the host lost the page's socket, and is making another)
+                if what eq 'offline'
+                    s = _on_line[s, false]
                 if what eq 'url'
                     path = tree._shown_of[j, 'path']
                     if path ne ''
@@ -874,6 +880,18 @@ fn _left_as[s, h]
     was = tree_held[].root
     _tree_kept[h]
     _field_set[s, was, h.root]
+
+--- whether the page has its socket: nothing is sent without one, and the
+--- bar says so
+fn on_line[]
+    recall['drawn.on_line', Any[true]].yes
+
+fn _on_line[s, yes]
+    if on_line[] ne yes
+        remember['drawn.on_line', Any[yes]]
+        --- (the bar built again, though the tree is the same)
+        s.built = -1
+    s
 
 --- the page's title as last told ('' none, the bar then says its path):
 --- the bar built again where it is another, though the tree is the same
@@ -1035,6 +1053,8 @@ fn built[s]
     if title eq ''
         title = s.path
     notices = no_texts[]
+    if not on_line[]
+        notices = push[notices, 'Offline: trying again']
     for key in drawing.notice_paths[root]
         notices = push[notices, drawing.words_in[tree.at_path[root, drawing.path_of[key]]]]
     was = recall['drawn.panel_sigs', PanelSigs['', '', '', '']]
@@ -1829,7 +1849,7 @@ fn found[s, c, under, again]
         s.focus_k = recall['drawn.focus_at', FocusAt[-1]].k
     --- (the tree is read only where there is something to send: held, it
     --- is copied whole)
-    if s.pend ne ''
+    if s.pend ne '' and on_line[]
         root = tree_held[].root
         if s.focus ne s.pend or (not _in_form[root, s.pend] and lory.time[c] - s.pend_at gte 300.0)
             s = _flushed[s, root]
@@ -1915,9 +1935,10 @@ fn _touched[key]
         _tree_kept[tree.touch[h, found.path]]
     key
 
---- a field's words typed and not yet sent, sent
+--- a field's words typed and not yet sent, sent (kept until there is a
+--- socket to send them on)
 fn _flushed[s, root]
-    if s.pend eq ''
+    if s.pend eq '' or not on_line[]
         return s
     ev = gui.Event[s.pend, 'edit', s.pend_words, 0.0]
     s.pend = ''
@@ -1928,6 +1949,8 @@ fn _flushed[s, root]
 --- server answers (a slider's is held by itself, `_slid`): built again so,
 --- but for the field being typed in, which gui draws with its words
 fn _sends[s, ev, out]
+    if not on_line[]
+        return s
     for one in out.sends
         s.lines = push[s.lines, '@send `drawing.send_json_then[one, out.runs]`']
         --- (a widget's field sends what its module's handler names)
@@ -2972,6 +2995,7 @@ fn _begun_anew[]
     remember['drawn.waits', tree.no_waits[]]
     remember['drawn.typed', Typed['', '']]
     remember['drawn.left', Any[false]]
+    remember['drawn.on_line', Any[true]]
     gui.unfocus[]
 
 fn _text_typed[words]
@@ -3204,3 +3228,31 @@ test the_bar_says_the_title_as_it_is_told[]
     frame[_screen[112, _told['{"type": "tree", "head": {"title": "", "meta": []}, "tree": {"node": "text", "text": "a"}}']]]
     frame[_screen[128, '']]
     '/runs' in _bar_words[] and not ('One field' in _bar_words[])
+
+--- a page whose socket is lost says so on its bar and sends nothing: a
+--- press does nothing, as the HTML page's do then, and what is typed is
+--- kept and sent once there is a socket again
+test a_page_offline_says_so_and_keeps_what_is_typed[]
+    _begun_anew[]
+    frame[_screen[0, _told['{"type": "host", "path": "/a"}']]]
+    frame[_screen[16, _told[_fields_tree[[['one', '']], '']]]]
+    frame[_screen[32, '']]
+    one = _field_id[0]
+    add = 'p:`tree_held[].root.kids[1].key`'
+    t = _pressed_at[48, one]
+    frame[_screen[t, _told['{"type": "offline"}']]]
+    frame[_screen[t + 16, '']]
+    'Offline: trying again' in _bar_words[]
+    frame[_screen[t + 32, _text_typed['hello']]]
+    frame[_screen[t + 600, '']]
+    len[_sent_lines[]] eq 0
+    len[_pressed_sends[t + 616, add]] eq 0
+    --- (the page told whole again, as a socket made anew tells it)
+    frame[_screen[t + 700, _told['{"type": "host", "path": "/a"}']]]
+    frame[_screen[t + 716, _told[_fields_tree[[['one', '']], '']]]]
+    out = _sent_lines[]
+    frame[_screen[t + 732, '']]
+    push_all[out, _sent_lines[]] eq ['@send {"event": "__field:one", "value": "hello"}']
+    frame[_screen[t + 748, '']]
+    not ('Offline: trying again' in _bar_words[])
+    _pressed_sends[t + 764, add] eq ['@send {"event": "add", "value": "[]"}']
