@@ -250,8 +250,11 @@ fn grid_read[words, n, x, y, w, bars, every, lead]
 struct View [back, keep]
 
 --- what a chart of candles was last drawn with: a candle's width on the
---- wall, the seconds it holds, how many it showed, and how far back its
---- day reaches from its head (what a drag and a wheel are measured by)
+--- wall, the seconds from one candle to the next (more than a candle
+--- holds, on a stock that does not trade in every one: a drag by a
+--- candle's width moves the chart by about a candle), how many it showed,
+--- and how far back its day reaches from its head (what a drag and a
+--- wheel are measured by)
 struct Slot [wide, span, shown, room]
 
 fn view_of[id]
@@ -281,6 +284,17 @@ fn viewed[id, dx, turn]
 --- the chart's view as the page gave it: following its head
 fn view_reset[id]
     remember['kite.wall.view.`id`', View[0.0, 0.0]]
+
+--- a chart's view, whose bars are those of `key` (a symbol's day): moved by
+--- its reader over other bars, it is as the page gave it over these. The
+--- page put another symbol in a chart its reader had dragged ten minutes
+--- back, and the new symbol's chart stood ten minutes behind its head,
+--- its last price ten minutes old
+fn _view_over[id, key]
+    if recall['kite.wall.viewing.`id`', Built['']].from ne key
+        remember['kite.wall.viewing.`id`', Built[key]]
+        view_reset[id]
+    view_of[id]
 
 --- the chart of the grids at a point of the wall: its grid's number, its
 --- id, its kind and its plot (`n` -1: none)
@@ -1136,7 +1150,10 @@ fn candles_drawn[c, w, k, cell, box, there, x, y, edges]
     head = floor[head]
     --- (as the reader moved it: back in the day, more or fewer candles)
     room = max[0.0, head - cell.from]
-    looked = view_of[cell.id]
+    key = _day_key[cell]
+    looked = View[0.0, 0.0]
+    if not small
+        looked = _view_over[cell.id, key]
     if not small and looked.back gt 0.0
         head = max[cell.from, head - min[looked.back, room]]
     lo = cell.from
@@ -1154,7 +1171,6 @@ fn candles_drawn[c, w, k, cell, box, there, x, y, edges]
     wide = 1.0
     if small
         wide = cell.base
-    key = _day_key[cell]
     sig = '`key`|`cell.span`|`lo`|`head`|`keep`'
     fold_name = 'kite.wall.fold.`cell.id`'
     fold = recall[fold_name, Fold['', candles.no_candles[], 0.0]]
@@ -1185,7 +1201,7 @@ fn candles_drawn[c, w, k, cell, box, there, x, y, edges]
     ky = (ph - lift) / (sp.hi - sp.lo)
     slot = pw / (0.0 + n)
     if not small
-        remember['kite.wall.slot.`cell.id`', Slot[slot, cell.span, n, room]]
+        remember['kite.wall.slot.`cell.id`', Slot[slot, (kk.s[n - 1] - kk.s[0] + cell.span) / (0.0 + n), n, room]]
     done = n
     if kk.growing
         done = n - 1
@@ -1692,6 +1708,45 @@ test a_chart_of_candles_is_dragged_and_zoomed[]
     viewed['one', 0.0, -100000.0].keep eq 10.0
     view_reset['one']
     view_of['one'].back eq 0.0
+
+--- a chart its reader dragged back shows another symbol, or another day,
+--- up to its head
+test another_symbols_chart_follows_its_head[]
+    view_reset['one']
+    g = _candle_grid[14520]
+    got = _fetched[_room[''], fresh[], [g]]
+    came = _fetched[_room[_bars_answer[]], got.w, [g]]
+    st = _drawn[came.c, came.w, [g]]
+    v = viewed['one', _slot_of['one'].wide * 2.0, 0.0]
+    st2 = _drawn[_room[''], came.w, [g]]
+    view_of['one'].back eq 120.0
+    other = _candle_cell[14520]
+    other.symbol = 'BB'
+    h = Grid[0, 300.0, 100.0, 900.0, 390.0, 380.0, 3, 390.0, [other], '/app/bars', '']
+    asks = _fetched[_room[''], came.w, [h]]
+    bars = _answer_of['day:2026-11-06|BB', 200, '{"s": [14400, 14460, 14520], "o": [5, 6, 7], "h": [5, 6, 7], "l": [5, 6, 7], "c": [5, 6, 7], "v": [1, 1, 1], "prev": 5}']
+    here = _fetched[_room[bars], asks.w, [h]]
+    st3 = _drawn[here.c, here.w, [h]]
+    recall['kite.wall.fold.one', Fold['', candles.no_candles[], 0.0]].k.c eq [5.0, 6.0, 7.0]
+    view_of['one'].back eq 0.0
+
+--- on a stock that trades now and then, a drag by the chart's width shows
+--- the candles before the ones in view, not the seconds they hold
+test a_drag_over_minutes_without_trades_moves_by_candles[]
+    view_reset['sparse']
+    one = _candle_cell[15300]
+    one.id = 'sparse'
+    one.visible = 2.0
+    one.symbol = 'CC'
+    g = Grid[0, 300.0, 100.0, 900.0, 390.0, 380.0, 3, 390.0, [one], '/app/bars', '']
+    got = _fetched[_room[''], fresh[], [g]]
+    bars = _answer_of['day:2026-11-06|CC', 200, '{"s": [14400, 14700, 15000, 15300], "o": [5, 6, 7, 8], "h": [5, 6, 7, 8], "l": [5, 6, 7, 8], "c": [5, 6, 7, 8], "v": [1, 1, 1, 1], "prev": 5}']
+    came = _fetched[_room[bars], got.w, [g]]
+    st = _drawn[came.c, came.w, [g]]
+    recall['kite.wall.fold.sparse', Fold['', candles.no_candles[], 0.0]].k.s eq [15000.0, 15300.0]
+    v = viewed['sparse', _slot_of['sparse'].wide * 2.0, 0.0]
+    st2 = _drawn[_room[''], came.w, [g]]
+    recall['kite.wall.fold.sparse', Fold['', candles.no_candles[], 0.0]].k.s eq [14400.0, 14700.0]
 
 --- held candles are added to while the new ones are few and follow them,
 --- and built again when the window jumps, reaches back, or runs past them
