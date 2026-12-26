@@ -29,7 +29,9 @@
 --- A chart of candles asks `bars` for its day (`?day=…&symbol=…`); a grid
 --- of small ones asks `candles` once for every symbol's
 --- (`?day=…&span=…&from=…&to=…`); the answers are read as `candles.day_of`
---- and `candles.batch_of` read them.
+--- and `candles.batch_of` read them. An asking that failed says why on its
+--- charts and is asked again, five seconds on, then ten, and so on to once
+--- a minute.
 use math
 use memory
 use lory
@@ -743,6 +745,21 @@ fn _day_key[cell]
 fn _batch_key[cell]
     'm|`cell.day`|`round[cell.base]`|`round[cell.from]`|`round[cell.to]`'
 
+--- an asking that failed: when it is asked again (`at`, the frame's
+--- milliseconds) and how long it waits for that (`wait`: twice as long
+--- each time it fails again, a minute at most)
+struct Again [at, wait]
+
+--- an asking failed: its next one set (`stands` handed back, why it
+--- failed). An app that was away for a moment — a server started again,
+--- the network gone for a second — left its charts without their bars
+--- until the page was opened again
+fn _failed[c, key, stands]
+    was = recall['kite.wall.again.`key`', Again[0.0, 2500.0]]
+    wait = min[60000.0, was.wait * 2.0]
+    remember['kite.wall.again.`key`', Again[lory.time[c] + wait, wait]]
+    stands
+
 --- the app's answers to the charts' askings taken in: a day's bars kept
 --- under a name of their own in the program's memory (they are many, and
 --- what is held is taken up and put down every frame), and in what is
@@ -754,23 +771,26 @@ fn answered[w, c]
             if starts[id, 'day:']
                 key = slice[id, 4, len[id]]
                 if 'failed' in back
-                    w.days[key] = 'the app did not answer'
+                    w.days[key] = _failed[c, key, 'the app did not answer']
                 else
                     d = candles.day_of[int[0.0 + back.status], '`back.body`']
-                    remember['kite.wall.day.`key`', d]
-                    w.days[key] = d.state
                     if d.state eq 'failed'
-                        w.days[key] = d.why
+                        w.days[key] = _failed[c, key, d.why]
+                    else
+                        remember['kite.wall.day.`key`', d]
+                        w.days[key] = d.state
+                        forget['kite.wall.again.`key`']
             if starts[id, 'batch:']
                 bkey = slice[id, 6, len[id]]
                 if 'failed' in back
-                    w.days[bkey] = 'the app did not answer'
+                    w.days[bkey] = _failed[c, bkey, 'the app did not answer']
                 else
                     b = candles.batch_of[int[0.0 + back.status], '`back.body`']
                     if not b.ok
-                        w.days[bkey] = b.reason
+                        w.days[bkey] = _failed[c, bkey, b.reason]
                     else
                         w.days[bkey] = 'ok'
+                        forget['kite.wall.again.`bkey`']
                         for i in range[len[b.names]]
                             name = b.names[i]
                             one = b.days[i]
@@ -778,20 +798,31 @@ fn answered[w, c]
                             w.days['`bkey`|`name`'] = one.state
     w
 
---- the bars each chart of the grids needs asked of its app, once: what
---- this frame asks for is left for `noted`
+--- whether the bars of a key are to be asked for: not asked yet, or an
+--- asking that failed whose wait is over
+fn _wanting[c, w, key]
+    if not (key in w.days)
+        return true
+    stands = w.days[key]
+    if stands eq 'asked' or stands eq 'ok' or stands eq 'none'
+        return false
+    lory.time[c] gte recall['kite.wall.again.`key`', Again[0.0, 0.0]].at
+
+--- the bars each chart of the grids needs asked of its app, once (and
+--- again, where the asking failed): what this frame asks for is left for
+--- `noted`
 fn asked[c, w, grids]
     asked_now = _no_texts[]
     for k in grids
         for cell in k.cells
             if cell.form eq 'candles' and k.bars ne '' and cell.day ne '' and cell.symbol ne ''
                 key = _day_key[cell]
-                if not (key in w.days) and not (key in asked_now)
+                if _wanting[c, w, key] and not (key in asked_now)
                     asked_now = push[asked_now, key]
                     c = lory.request[c, 'day:`key`', 'GET', '`k.bars`?day=`cell.day`&symbol=`cell.symbol`', '']
             if cell.form eq 'mini' and k.candles ne '' and cell.day ne ''
                 bkey = _batch_key[cell]
-                if not (bkey in w.days) and not (bkey in asked_now)
+                if _wanting[c, w, bkey] and not (bkey in asked_now)
                     asked_now = push[asked_now, bkey]
                     c = lory.request[c, 'batch:`bkey`', 'GET', '`k.candles`?day=`cell.day`&span=`round[cell.base]`&from=`round[cell.from]`&to=`round[cell.to]`', '']
     remember['kite.wall.asked', Keys[asked_now]]
@@ -1346,12 +1377,16 @@ fn _fetched[c, w, grids]
     w = noted[w]
     Both[c, w]
 
-fn _screen[said]
-    json['{"t": 1000, "width": 1200, "height": 800, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 800, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [`said`]}']
+fn _screen[t, said]
+    json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 800, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [`said`]}']
 
---- a wall to draw on: a room of one panel 1400 by 1000, its scene begun
+--- a wall to draw on: a room of one panel 1400 by 1000, its scene begun —
+--- in the frame at 1000 ms, or at the time given
 fn _room[said]
-    c = xr.begin_room[_screen[said], xr.room[1, 1400.0, 1000.0]]
+    _room_at[1000, said]
+
+fn _room_at[t, said]
+    c = xr.begin_room[_screen[t, said], xr.room[1, 1400.0, 1000.0]]
     space.scene[c, space.Orbit[0.0, 0.0, 3.0, [0.0, 0.0, 0.0], false, 0.0, 0.0, 0.0, 0.0], space.daylight[]]
 
 --- the wall's charts drawn with nothing pointed at, the whole wall in view
@@ -1676,3 +1711,42 @@ test small_charts_say_why_their_candles_did_not_come[]
     _standing[page.w, g, g.cells[1]] eq 'the answer was not read'
     other = _fetched[_room[_answer_of[bkey, 200, '{"error": "no such day"}']], got.w, [g]]
     _standing[other.w, g, g.cells[0]] eq 'the answer holds no candles'
+
+--- bars that did not come are asked for again, after a wait that grows
+--- while the app stays away, and are there once it answers: a day's bars
+--- and every symbol's candles alike
+test an_asking_that_failed_is_asked_again[]
+    g = _candle_grid[14461]
+    forget['kite.wall.again.2026-11-06|AA']
+    forget['kite.wall.again.m|2026-11-06|60|14400|34200']
+    got = _fetched[_room_at[1000, ''], fresh[], [g]]
+    away = _fetched[_room_at[2000, '{"what": "answer", "id": "day:2026-11-06|AA", "status": 0, "body": "", "failed": "Failed to fetch"}'], got.w, [g]]
+    _standing[away.w, g, g.cells[0]] eq 'the app did not answer'
+    len[_asked_urls[away.c]] eq 0
+    --- (five seconds on, and not before)
+    len[_asked_urls[_fetched[_room_at[6900, ''], away.w, [g]].c]] eq 0
+    again = _fetched[_room_at[7000, ''], away.w, [g]]
+    _asked_urls[again.c] eq ['/app/bars?day=2026-11-06&symbol=AA']
+    _standing[again.w, g, g.cells[0]] eq 'asked'
+    --- (asked and not answered yet: not asked over and over)
+    len[_asked_urls[_fetched[_room_at[60000, ''], again.w, [g]].c]] eq 0
+    --- (refused this time: twice as long till the next)
+    refused = _fetched[_room_at[8000, _answer_of['day:2026-11-06|AA', 503, 'starting']], again.w, [g]]
+    _standing[refused.w, g, g.cells[0]] eq 'the app answered 503'
+    len[_asked_urls[_fetched[_room_at[17900, ''], refused.w, [g]].c]] eq 0
+    third = _fetched[_room_at[18000, ''], refused.w, [g]]
+    len[_asked_urls[third.c]] eq 1
+    came = _fetched[_room_at[19000, _bars_answer[]], third.w, [g]]
+    _standing[came.w, g, g.cells[0]] eq 'ok'
+    len[_asked_urls[_fetched[_room_at[900000, ''], came.w, [g]].c]] eq 0
+    --- (however often it fails, it is asked once a minute)
+    w = came.w
+    w.days['2026-11-06|AA'] = 'the app did not answer'
+    for i in range[8]
+        w.days['2026-11-06|AA'] = _failed[_room_at[1000, ''], '2026-11-06|AA', 'the app did not answer']
+    recall['kite.wall.again.2026-11-06|AA', Again[0.0, 0.0]].at eq 61000.0
+    m = _mini_grid[]
+    first = _fetched[_room_at[1000, ''], fresh[], [m]]
+    lost = _fetched[_room_at[2000, _answer_of['batch:m|2026-11-06|60|14400|34200', 500, 'oops']], first.w, [m]]
+    len[_asked_urls[lost.c]] eq 0
+    len[_asked_urls[_fetched[_room_at[7000, ''], lost.w, [m]].c]] eq 1
