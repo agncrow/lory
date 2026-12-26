@@ -1761,12 +1761,13 @@ fn _no_commands[]
 
 --- what a palette holds between frames: its id, the query its commands
 --- were ranked for, those commands in their order, the one picked (by
---- id), the first row shown, where a press on a row began (-1: none), and
---- whether its arrows go round
-struct Pal [id, query, shown, picked, top, pressed, loop, rows]
+--- id), the first row shown, where a press on a row began (-1: none),
+--- whether its arrows go round, how many rows it shows, and how far a
+--- trackpad has turned them past the last whole row
+struct Pal [id, query, shown, picked, top, pressed, loop, rows, turned]
 
 fn _pal[]
-    recall['lory.menus.palette', Pal['', '', _no_commands[], '', 0, -1, false, 7]]
+    recall['lory.menus.palette', Pal['', '', _no_commands[], '', 0, -1, false, 7, 0.0]]
 
 --- the characters a search passes over to reach a word's start after a mark,
 --- and after a space (a space or a hyphen)
@@ -1987,8 +1988,10 @@ fn _heading_of_pal[]
 --- ends, and Enter chooses it, as the pointer moved over one picks it and
 --- a press chooses it: `choose` (the palette's id, the command's id).
 --- Escape and a press outside tell gui's `dismiss` (the palette's id): the
---- program closes it. On a page smaller than it, it is as wide as the page
---- less 8 CSS pixels at each side, and shows as many commands as fit
+--- program closes it. The wheel scrolls it: a mouse's a command a notch, a
+--- trackpad's swipe or a headset's stick as far as it goes. On a page
+--- smaller than it, it is as wide as the page less 8 CSS pixels at each
+--- side, and shows as many commands as fit
 fn palette[c, id, commands, query, wide = 560.0, rows = 7, hint = 'Type a command or search…', empty = 'No results found.', loop = false]
     page = _page[c]
     wide = min[wide, page[0] - 16.0]
@@ -1996,13 +1999,14 @@ fn palette[c, id, commands, query, wide = 560.0, rows = 7, hint = 'Type a comman
     rows = max[1, min[rows, int[(page[1] - 16.0 - 42.0 - 8.0 - 20.0) / _row_of_pal[]]]]
     pal = _pal[]
     found = ranked[commands, query]
-    if pal.id ne id or pal.query ne query
-        pal.top = 0
+    anew = pal.id ne id or pal.query ne query
+    if anew
         pal.pressed = -1
+        pal.turned = 0.0
+    if anew or not _holds_command[found, pal.picked]
+        --- (the first in sight, where the commands grew fewer as well)
         pal.picked = _first_command[found]
-    else
-        if not _holds_command[found, pal.picked]
-            pal.picked = _first_command[found]
+        pal.top = _kept_in_sight[_lines[found], found, pal.picked, 0, rows]
     pal.id = id
     pal.query = query
     pal.shown = found
@@ -2180,10 +2184,17 @@ fn _palette_rows[d]
                     chosen = picked
             pal.pressed = -1
         if e.on eq 'wheel' and inside
-            if e.dy gt 0.0
-                top = top + 1
-            if e.dy lt 0.0
-                top = top - 1
+            if e.device eq 'mouse'
+                if e.dy gt 0.0
+                    top = top + 1
+                if e.dy lt 0.0
+                    top = top - 1
+            else
+                --- (many small turns: a row for each row's height of them)
+                turned = pal.turned + e.dy * lory.px[c] / s
+                passed = int[turned / _row_of_pal[]]
+                top = top + passed
+                pal.turned = turned - passed * _row_of_pal[]
         if keyed and e.on eq 'key'
             k = e.key
             if k eq 'ArrowDown' or (e.ctrl and (k eq 'n' or k eq 'j'))
@@ -3605,6 +3616,40 @@ test a_command_palette_finds_what_is_typed_and_its_keys_pick_and_choose[]
     _picked_now[] eq 'calculator'
     _told_words[_palette_page[208.0, _press[list[0] + 100.0, y], '']] eq 'cmd/choose/calculator/0'
     _told_words[_palette_page[224.0, _typed_key['Escape'], '']] eq 'cmd/dismiss/escape/0'
+
+--- the palette of so many commands with one event over its list
+fn _turned_page[t, given, count]
+    c = _frame_at[t, given]
+    gui.show[c, gui.column[[palette[c, 'cmd', _many_commands[count], '']]]]
+
+--- a mouse's notch scrolls a palette by a command; a trackpad's swipe, and
+--- a headset's stick, by as many commands as they pass over, however many
+--- turns they come in; and where the commands grow fewer under the one
+--- picked, the first is picked and in sight
+test a_swipe_scrolls_a_palette_as_far_as_it_goes[]
+    _begun[]
+    list = _turned_page[0.0, '[]', 60].boxes['cmd:list']
+    x = list[0] + 60.0
+    y = list[1] + 60.0
+    _turned_page[16.0, '[{"type": "wheel", "x": `x`, "y": `y`, "dx": 0, "dy": 4, "device": "mouse"}]', 60]
+    _pal[].top eq 1
+    --- (24 turns of 3 are two commands' height; back by one and a half)
+    t = 32.0
+    k = 0
+    while k lt 24
+        _turned_page[t, '[{"type": "wheel", "x": `x`, "y": `y`, "dx": 0, "dy": 3, "device": "trackpad"}]', 60]
+        if k eq 22
+            _pal[].top eq 2
+        t = t + 16.0
+        k = k + 1
+    _pal[].top eq 3
+    _turned_page[t, '[{"type": "wheel", "x": `x`, "y": `y`, "dx": 0, "dy": -54, "device": "trackpad"}]', 60]
+    _pal[].top eq 2
+    _turned_page[t + 16.0, _typed_key['End'], 60]
+    _pal[].top eq 53
+    _turned_page[t + 32.0, '[]', 12]
+    _picked_now[] eq 'c0'
+    _pal[].top eq 0
 
 fn _dial_actions[]
     [dial_action['edit', 'Edit', 'pencil-1'], dial_action['share', 'Share', 'share-1'], dial_action['delete', 'Delete', 'trash']]
