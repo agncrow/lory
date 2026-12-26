@@ -1810,7 +1810,9 @@ the machine's settings, never the definition's: a source that says its
 `address`, `url`, `host`, `user`, `password` or the like is refused.
 
 An import reads a **query file** of the app's `queries/` folder (one
-SELECT or WITH … SELECT; no INTO, no second statement), each `?` in it
+SELECT or WITH … SELECT; no INTO, no second statement: what its quoted
+words, its quoted names and its comments, `-- …` and `/* … */`, hold is
+no part of it), each `?` in it
 handed a value by `with:` (an argument of the program, `name=value`, its
 `default` where none is given; each is text, so a query casts where it
 needs a number, `?::int`), or calls **custom code** (`custom:

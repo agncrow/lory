@@ -283,36 +283,36 @@ fn sx_clock[t]
         return false
     return h lte 23 and m lte 59
 
---- a statement's words in capitals, its quoted words and comments left
---- out (as design.imports reads it as it runs)
+--- a statement's words in capitals, its quoted words, its quoted names
+--- and its comments left out (as design.imports reads it as it runs)
 fn sx_bare[sql]
     out = ''
-    quoted = false
+    --- (what ends the quoted words or the comment being read, '' outside)
+    until = ''
     i = 0
     n = len[sql]
     while i lt n
         c = slice[sql, i, i + 1]
-        if quoted
-            if c eq '\''
-                quoted = false
-            i = i + 1
-            continue
-        if c eq '\''
-            quoted = true
-            out = '`out` '
-            i = i + 1
-            continue
-        if c eq '-' and slice[sql, i, i + 2] eq '--'
-            while i lt n and slice[sql, i, i + 1] ne '\n'
+        two = slice[sql, i, i + 2]
+        if until ne ''
+            if slice[sql, i, i + len[until]] eq until
+                i = i + len[until]
+                until = ''
+            else
                 i = i + 1
-            out = '`out` '
             continue
+        if two eq '--'
+            until = '\n'
+        else if two eq '/*'
+            until = '*/'
+            i = i + 1
+        else if c eq '\'' or c eq '"' or c eq '\`'
+            until = c
+        if until ne ''
+            c = ' '
         out = '`out``c`'
         i = i + 1
     return upper[out]
-
-fn sx_opening[]
-    return '('
 
 --- why a query file's words are not one statement that only reads ('' where they are)
 fn query_fault[sql]
@@ -323,10 +323,8 @@ fn query_fault[sql]
         return 'is empty'
     if ';' in bare
         return 'is more than one statement: an import reads one SELECT'
-    spaced = replace[bare, '\n', ' ']
-    spaced = replace[spaced, '\t', ' ']
-    spaced = replace[spaced, sx_opening[], ' ']
-    words = split[spaced, ' ']
+    --- (a word ends at a space, a line's end, a bracket or a star)
+    words = split[sub[bare, '[\s()*\]]', ' '], ' ']
     lead = ''
     for w in words
         if lead eq '' and w ne ''
@@ -958,6 +956,20 @@ test the_checker_holds_an_import_to_its_source_query_table_key_and_schedule[]
     stray = sx_test_app['stray', replace[sx_good_yaml[], 'filled-by: import-stock', 'filled-by: import-stocks']]
     st = import_faults['`stray`/design', stray, no_sx_texts[]]
     assert[sx_says[st, 'the table stock is filled by import-stocks, which is no import of data.yaml'], sx_said[st]]
+
+test a_query_is_read_past_its_comments_and_its_quoted_names[]
+    --- (each reads, and holds the one ? it is handed a value for)
+    for sql in ['SELECT\r\n  name\r\nFROM stock WHERE shop = ?;\r\n', '/* the shop\'s stock; never an UPDATE */ SELECT name FROM stock WHERE shop = ?', 'SELECT "the owner\'s; name" FROM stock WHERE shop = ? -- and no DELETE', 'SELECT \`order\` /* ? */ FROM stock WHERE shop = ? AND name <> \'it\'\'s; ?\'', 'SELECT name -- the shop\'s\nFROM stock WHERE shop = ?']
+        assert[query_fault[sql] eq '', sql]
+        assert[query_holes[sql] eq 1, sql]
+    --- (and none hides a second statement)
+    for sql in ['SELECT "a\'" FROM stock; DELETE FROM stock WHERE \'\' = \'\'', 'SELECT 1 /*\'*/; DELETE FROM stock --\'', '/* a */ SELECT 1; /* b */ SELECT 2']
+        assert['more than one statement' in query_fault[sql], sql]
+    assert['starts with DELETE' in query_fault['/* SELECT */ DELETE FROM stock'], 'what a comment says is no SELECT']
+    --- (and what writes is found whatever stands beside it)
+    assert['says DELETE' in query_fault['WITH x AS (\r\n  DELETE\r\n  FROM stock RETURNING name\r\n)\r\nSELECT * FROM x'], 'a statement between Windows line ends']
+    assert['says INTO' in query_fault['SELECT *INTO copy FROM stock'], 'INTO after a star']
+    assert['says INTO' in query_fault['SELECT name, (SELECT 1)INTO copy FROM stock'], 'INTO after a closing bracket']
 
 test build_writes_an_import_as_a_program_over_one_module[]
     d = sx_test_app['build', sx_good_yaml[]]
