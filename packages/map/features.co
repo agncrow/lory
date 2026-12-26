@@ -130,19 +130,55 @@ fn _no_features[]
 fn no_features[]
     _no_features[]
 
+--- a part of parsed JSON that is there as a list: none where it is
+--- something else
+fn _list_of[v]
+    if type[v] eq 'array'
+        return v
+    json['[]']
+
+--- a part of parsed JSON that is there as a number, or as one written as
+--- text; `nan` where it is neither
+fn _number_of[v]
+    kind_of = type[v]
+    if kind_of eq 'float' or kind_of eq 'int'
+        return 0.0 + v
+    if kind_of eq 'str'
+        f = float['`v`']
+        if f.ok
+            return 0.0 + f
+    nan
+
 --- a list of places read from GeoJSON's positions (longitude first),
---- the closing place of a ring left off where it repeats the first
+--- the closing place of a ring left off where it repeats the first. A
+--- position without its two numbers is left out: an empty one is how a
+--- point that is nowhere is written
 fn _ring[positions, closed]
     lats = []
     lngs = []
     for p in positions
-        lngs = push[lngs, 0.0 + p[0]]
-        lats = push[lats, 0.0 + p[1]]
+        if p.ok
+            x = p[0]
+            y = p[1]
+            if x.ok and y.ok
+                lng = _number_of[x]
+                lat = _number_of[y]
+                if lng eq lng and lat eq lat
+                    lngs = push[lngs, lng]
+                    lats = push[lats, lat]
     n = len[lats]
     if closed and n gte 2 and geo.same_place[lats[0], lngs[0], lats[n - 1], lngs[n - 1]]
         lats = slice[lats, 0, n - 1]
         lngs = slice[lngs, 0, n - 1]
     [lats, lngs]
+
+--- the rings of a polygon's coordinates
+fn _rings[lists]
+    out = slice[[_ring[json['[]'], true]], 0, 0]
+    for r in lists
+        if r.ok
+            out = push[out, _ring[_list_of[r], true]]
+    out
 
 --- a piece made of rings of places: their points at zoom 0, where each
 --- ring starts, and a polygon's triangles
@@ -168,45 +204,69 @@ fn _piece[form, rings]
         triangles = slice[[0], 0, 0]
     Piece[form, lats, lngs, xs, ys, ring_at, triangles]
 
+--- the pieces with one more made of rings of places: none where its first
+--- ring has no place, and a hole without one left out
+fn _with_piece[pieces, form, rings]
+    if len[rings] eq 0
+        return pieces
+    if len[rings[0][0]] eq 0
+        return pieces
+    kept = slice[rings, 0, 0]
+    for r in rings
+        if len[r[0]] gt 0
+            kept = push[kept, r]
+    push[pieces, _piece[form, kept]]
+
 --- the pieces of a GeoJSON geometry: each point of a MultiPoint, each
 --- line of a MultiLineString, each polygon of a MultiPolygon, and every
---- piece of every geometry of a GeometryCollection
+--- piece of every geometry of a GeometryCollection (none of one that has
+--- no places, or that is no geometry)
 fn pieces_of[g]
     out = _no_pieces[]
     if not g.ok
         return out
+    if type[g] ne 'map'
+        return out
     kind_of = '`g.type`'
-    if kind_of eq 'Point'
-        out = push[out, _piece['point', [_ring[[g.coordinates], false]]]]
-    if kind_of eq 'MultiPoint'
-        for p in g.coordinates
-            out = push[out, _piece['point', [_ring[[p], false]]]]
-    if kind_of eq 'LineString'
-        out = push[out, _piece['line', [_ring[g.coordinates, false]]]]
-    if kind_of eq 'MultiLineString'
-        for line_of in g.coordinates
-            out = push[out, _piece['line', [_ring[line_of, false]]]]
-    if kind_of eq 'Polygon'
-        rings = for r in g.coordinates
-            _ring[r, true]
-        out = push[out, _piece['polygon', rings]]
-    if kind_of eq 'MultiPolygon'
-        for poly in g.coordinates
-            rings = for r in poly
-                _ring[r, true]
-            out = push[out, _piece['polygon', rings]]
     if kind_of eq 'GeometryCollection'
-        for each in g.geometries
-            for p in pieces_of[each]
-                out = push[out, p]
+        if g.geometries.ok
+            for each in _list_of[g.geometries]
+                for p in pieces_of[each]
+                    out = push[out, p]
+        return out
+    if not g.coordinates.ok
+        return out
+    places = _list_of[g.coordinates]
+    if kind_of eq 'Point'
+        out = _with_piece[out, 'point', [_ring[[places], false]]]
+    if kind_of eq 'MultiPoint'
+        for p in places
+            if p.ok
+                out = _with_piece[out, 'point', [_ring[[p], false]]]
+    if kind_of eq 'LineString'
+        out = _with_piece[out, 'line', [_ring[places, false]]]
+    if kind_of eq 'MultiLineString'
+        for line_of in places
+            if line_of.ok
+                out = _with_piece[out, 'line', [_ring[_list_of[line_of], false]]]
+    if kind_of eq 'Polygon'
+        out = _with_piece[out, 'polygon', _rings[places]]
+    if kind_of eq 'MultiPolygon'
+        for poly in places
+            if poly.ok
+                out = _with_piece[out, 'polygon', _rings[_list_of[poly]]]
     out
 
 --- a feature of a layer from its pieces and properties, `n` its place
---- in the layer (its id where the GeoJSON gives none)
+--- in the layer (its id where the GeoJSON gives none; its properties none
+--- where they are not named: PHP writes none as an empty list)
 fn _feature[layer, n, id, pieces, props, s]
     words = map['' = '']
     numbers = map['' = 0.0]
+    named = false
     if props.ok
+        named = type[props] eq 'map'
+    if named
         for k in keys[props]
             v = props[k]
             if v.ok
@@ -232,7 +292,8 @@ fn _feature[layer, n, id, pieces, props, s]
 --- the features of GeoJSON text, as a layer named `layer` in a style:
 --- a FeatureCollection's features, one Feature, or a bare geometry as a
 --- feature of its own (a feature's id is its GeoJSON id, or the layer's
---- name and its place: `parks.2`)
+--- name and its place: `parks.2`; an item of a collection that is no
+--- feature is left out)
 fn read_geojson[layer, words, s]
     j = json[words]
     out = _no_features[]
@@ -240,12 +301,22 @@ fn read_geojson[layer, words, s]
         return out
     kind_of = '`j.type`'
     if kind_of eq 'FeatureCollection'
-        for i in range[len[j.features]]
-            f = j.features[i]
-            id = ''
-            if f.id.ok
-                id = '`f.id`'
-            out = push[out, _feature[layer, i, id, pieces_of[f.geometry], f.properties, s]]
+        listed = json['[]']
+        if j.features.ok
+            listed = _list_of[j.features]
+        --- (taken one after another and not by their places: each index into
+        --- parsed JSON copies all of what it is taken from)
+        i = 0
+        for f in listed
+            is_one = false
+            if f.ok
+                is_one = type[f] eq 'map'
+            if is_one
+                id = ''
+                if f.id.ok
+                    id = '`f.id`'
+                out = push[out, _feature[layer, i, id, pieces_of[f.geometry], f.properties, s]]
+            i = i + 1
         return out
     if kind_of eq 'Feature'
         id = ''
@@ -695,3 +766,24 @@ test a_choropleth_colours_by_steps_of_a_number[]
     named = fill_match[fs, 'density', ['5'], ['#000000'], '#ffffff']
     named[0].style.fill_color.r eq 0.0
     named[1].style.fill_color.r eq 1.0
+
+--- (PostGIS writes an empty geometry with no coordinates, PHP a feature's
+--- lack of properties as an empty list)
+test what_has_no_place_leaves_the_rest_of_a_layer_as_it_is[]
+    empty = ['null', '{"type": "Point", "coordinates": []}', '{"type": "Point"}', '{"type": "Point", "coordinates": [null, 2]}', '{"type": "MultiPoint", "coordinates": [[]]}', '{"type": "LineString", "coordinates": null}', '{"type": "Polygon", "coordinates": []}', '{"type": "Polygon", "coordinates": [[]]}', '{"type": "MultiPolygon", "coordinates": [[], [[]]]}', '{"type": "GeometryCollection"}', '{"type": "Point", "coordinates": 5}', '{"type": "LineString", "coordinates": [1, 2]}', '{"type": "Polygon", "coordinates": [[1, 2], [3, 4]]}', '[1, 2]', '3']
+    for g in empty
+        words = '{"type": "FeatureCollection", "features": [null, 3, {"type": "Feature", "id": "none", "properties": [], "geometry": `g`}, {"type": "Feature", "id": "well", "properties": {"deep": 40}, "geometry": {"type": "Point", "coordinates": [2.35, 48.85]}}]}'
+        fs = read_geojson['wells', words, style[]]
+        len[fs] eq 2
+        len[fs[0].pieces] eq 0
+        fs[1].id eq 'well'
+        fs[1].numbers['deep'] eq 40.0
+        fs[1].pieces[0].lats[0] eq 48.85
+    --- (a place missing among others, and a hole that is empty)
+    line_of = read_geojson['ways', '{"type": "LineString", "coordinates": [[0, 1], null, [2], ["3", "4.5"], [5, 6, 700]]}', style[]][0]
+    len[line_of.pieces[0].lats] eq 3
+    line_of.pieces[0].lats[1] eq 4.5
+    yard = read_geojson['yards', '{"type": "Polygon", "coordinates": [[[0, 0], [10, 0], [10, 10], [0, 0]], [], null]}', style[]][0]
+    len[yard.pieces[0].ring_at] eq 1
+    len[yard.pieces[0].triangles] eq 3
+    len[read_geojson['none', '{"type": "FeatureCollection"}', style[]]] eq 0
