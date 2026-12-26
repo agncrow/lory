@@ -2322,7 +2322,8 @@ fn gallery_moved[since, t]
 --- the first and the last); a picture pressed (or Enter or space on the
 --- one the arrows are on) tells `choose` with its address and its index,
 --- for the program to show it in a `lightbox`. `wide` and `tall` are its
---- size (a grid's height is its rows').
+--- size (a grid's height is its rows'); of a strip or a grid what stands
+--- past it is not drawn.
 fn gallery[id, urls, arrangement = 'grid', columns = 3, wide = 600.0, tall = 320.0, gap = 8.0, offset = 0.0]
     g = recall['lory.display.galleries', _no_galleries[]]
     if id in g.arranged
@@ -2336,8 +2337,12 @@ fn gallery[id, urls, arrangement = 'grid', columns = 3, wide = 600.0, tall = 320
         g.was[id] = arrangement
         g.since[id] = -1000000.0
         remember['lory.display.galleries', g]
+    --- (the picture the arrows were on gone from the end: the last left)
+    if gallery_focus[id] gte max[1, len[urls]]
+        g.focus[id] = max[0, len[urls] - 1]
+        remember['lory.display.galleries', g]
     h = gallery_tall[arrangement, len[urls], columns, wide, tall, gap]
-    fields = _packed[[join[urls, '\n'], arrangement, str[columns], str[gap], str[offset], str[tall]]]
+    fields = _packed[[join[urls, '\n'], arrangement, str[columns], str[gap], str[offset], str[tall], str[len[urls]]]]
     gui.drawn[id, 0.0, wide, h, _gallery_painter, words = fields]
 
 --- which picture of a gallery the arrows are on
@@ -2349,7 +2354,8 @@ fn gallery_focus[id]
 
 fn _gallery_painter[d]
     fs = _unpacked[d.words]
-    urls = split[_field[fs, 0], '\n']
+    --- (no addresses joined are one empty one, split)
+    urls = slice[split[_field[fs, 0], '\n'], 0, _whole[_field[fs, 6]]]
     arrangement = _field[fs, 1]
     columns = _whole[_field[fs, 2]]
     gap = _number[_field[fs, 3]]
@@ -2374,6 +2380,10 @@ fn _gallery_painter[d]
     count = len[urls]
     focus = gallery_focus[d.id]
     w = d.w / s
+    --- (clear of the ring round a picture at its edge)
+    kept = lory.clipped[c]
+    if arrangement eq 'strip' or arrangement eq 'grid'
+        c = lory.clip[c, d.x - 3.0 * s, d.y - 3.0 * s, d.w + 6.0 * s, d.h + 6.0 * s]
     pick = -1
     i = 0
     while i lt count
@@ -2391,7 +2401,7 @@ fn _gallery_painter[d]
         if d.pressed and _inside[d.px, d.py, x - d.x, y - d.y, bw, bh]
             pick = i
         i = i + 1
-    d.c = c
+    d.c = lory.unclip[c, kept]
     moved = focus
     if pick gte 0
         moved = pick
@@ -2404,6 +2414,7 @@ fn _gallery_painter[d]
             moved = 0
         if key eq 'End'
             moved = count - 1
+    moved = max[0, moved]
     if moved ne focus
         g = recall['lory.display.galleries', _no_galleries[]]
         g.focus[d.id] = moved
@@ -3156,6 +3167,54 @@ test a_gallery_chooses_its_pictures_by_press_and_by_keys[]
     lightbox_step[1, 3, 'Home'] eq 0
     lightbox_step[1, 3, 'End'] eq 2
     lightbox_step[1, 3, 'x'] eq -1
+
+fn _some_pictures[count]
+    urls = slice[[''], 0, 0]
+    i = 0
+    while i lt count
+        urls = push[urls, '`i`.png']
+        i = i + 1
+    urls
+
+--- a gallery whose pictures grow fewer keeps the arrows on one there is,
+--- and one with none has no picture to choose
+test a_gallerys_arrows_stay_on_a_picture_as_its_pictures_change[]
+    _fresh[]
+    laid = _shown[_quiet[0], gui.column[[gallery['pics', _some_pictures[9]]]]]
+    g = laid.boxes['pics']
+    _shown[_frame_t[0, _press[g[0] + 10.0, g[1] + 10.0], '[]', '[]'], gui.column[[gallery['pics', _some_pictures[9]]]]]
+    _shown[_frame_t[0, _key['End'], '[]', '[]'], gui.column[[gallery['pics', _some_pictures[9]]]]]
+    gallery_focus['pics'] eq 8
+    _event_of[_shown[_frame_t[0, _key['Enter'], '[]', '[]'], gui.column[[gallery['pics', _some_pictures[3]]]]], 'pics', 'choose'].words eq '2.png'
+    gallery_focus['pics'] eq 2
+    for kind in ['strip', 'ring', 'stack']
+        for key in ['ArrowLeft', 'ArrowRight', 'End', 'Enter']
+            len[_shown[_frame_t[0, _key[key], '[]', '[]'], gui.column[[gallery['pics', _some_pictures[0], kind]]]].events] eq 0
+        gallery_focus['pics'] eq 0
+    _event_of[_shown[_frame_t[0, _key['Enter'], '[]', '[]'], gui.column[[gallery['pics', _some_pictures[3]]]]], 'pics', 'choose'].words eq '0.png'
+
+--- how far to the right anything shows, and how far up (a vertex holds the
+--- box it is clipped to last)
+fn _drawn_to[c]
+    right = 0.0
+    top = 100000.0
+    vs = c.verts
+    i = 0
+    while i lt len[vs]
+        right = max[right, min[vs[i], vs[i + 14]]]
+        top = min[top, max[vs[i + 1], vs[i + 13]]]
+        i = i + lory.floats[]
+    [right, top]
+
+--- the pictures of a strip past its end, and the rows of a grid scrolled
+--- off its top, are not drawn over what is beside it
+test a_gallery_draws_nothing_past_its_box[]
+    _fresh[]
+    over = gui.space[200.0]
+    shown = _shown[_quiet[0], gui.column[[over, gallery['strip', _some_pictures[9], 'strip', 3, 300.0, 100.0]]]]
+    _drawn_to[shown.canvas][0] lte 24.0 + 300.0 + 3.0
+    shown = _shown[_quiet[0], gui.column[[over, gallery['grid', _some_pictures[9], 'grid', 3, 300.0, 100.0, offset = 2.0]]]]
+    _drawn_to[shown.canvas][1] gte shown.boxes['grid'][1] - 3.0
 
 --- a lightbox shows a picture over the page and tells the picture the
 --- arrows step to; Escape dismisses its layer
