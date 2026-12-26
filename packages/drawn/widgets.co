@@ -135,7 +135,7 @@ fn let_go[key]
     remember['drawn.worder.`tree.slot_of[key]`', Order[-1, false, 0]]
     remember['drawn.wfocus.`tree.slot_of[key]`', _no_focus[]]
     remember['drawn.wtext.`tree.slot_of[key]`', _no_typing[]]
-    key
+    _taken_down[key]
 
 --- the widget node's props and events kept by its key (its version moved
 --- where its props did)
@@ -713,8 +713,127 @@ fn quietly_taken[root, j]
 --- '' not asked)
 struct Pic [n, wide, tall, state]
 
+fn _pic[n]
+    recall['drawn.pic.`n`', Pic[n, 0.0, 0.0, '']]
+
+fn _keep_pic[p]
+    remember['drawn.pic.`p.n`', p]
+    p.n
+
+--- the addresses of the pictures held, by their numbers: the first is
+--- picture 1000's (Lory's own textures are below), and '' is a number
+--- given back
+fn _addresses[]
+    recall['drawn.pics', _no_words[]].list
+
+--- the number of the picture at that address (0: none held)
+fn _number_of[src]
+    n = 1000
+    for one in _addresses[]
+        if one eq src
+            return n
+        n = n + 1
+    0
+
 fn pic_of[src]
-    recall['drawn.pic.`src`', Pic[0, 0.0, 0.0, '']]
+    _pic[_number_of[src]]
+
+--- the number of the picture at that address, given one where it has none:
+--- the first given back, else the next
+fn _number_for[src]
+    n = _number_of[src]
+    if n gt 0
+        return n
+    list = _addresses[]
+    n = _number_of['']
+    if n gt 0
+        list[n - 1000] = src
+    else
+        list = push[list, src]
+        n = 999 + len[list]
+    remember['drawn.pics', Words[list]]
+    _keep_pic[Pic[n, 0.0, 0.0, '']]
+
+--- what hangs where a node stands: the picture it names, and the last one
+--- drawn there (0 none), drawn on until the other has loaded — a chart
+--- that a page draws as a picture is a new one with each number come in
+struct Hung [n, last]
+
+fn _hung_at[key]
+    recall['drawn.hung.`tree.slot_of[key]`', Hung[0, 0]]
+
+fn _keep_hung[key, h]
+    remember['drawn.hung.`tree.slot_of[key]`', h]
+    key
+
+--- the keys of the nodes that hang a picture, and whether what hangs has
+--- changed since it was last seen to (`_seen_to`)
+struct Hangs [keys, changed]
+
+fn _hangs[]
+    recall['drawn.hangs', Hangs[tree.no_ints[], false]]
+
+--- the picture at that address hung where the node stands
+fn _hang[key, src]
+    h = _hung_at[key]
+    n = _number_for[src]
+    if h.n eq n
+        return h
+    if _pic[h.n].state eq 'ok'
+        h.last = h.n
+    hangs = _hangs[]
+    if h.n eq 0
+        hangs.keys = push[hangs.keys, 0 + key]
+    hangs.changed = true
+    remember['drawn.hangs', hangs]
+    h.n = n
+    _keep_hung[key, h]
+    h
+
+--- a node's picture taken down, the node gone
+fn _taken_down[key]
+    if _hung_at[key].n eq 0
+        return key
+    _keep_hung[key, Hung[0, 0]]
+    left = tree.no_ints[]
+    for one in _hangs[].keys
+        if one ne key
+            left = push[left, one]
+    remember['drawn.hangs', Hangs[left, true]]
+    key
+
+--- the pictures seen to, once what hangs has changed: one not asked for is
+--- asked for, and one no node hangs any more is let go, its texture with
+--- it (what is still loading once it has come): a headset has room for
+--- only so many
+fn _seen_to[c]
+    hangs = _hangs[]
+    if not hangs.changed
+        return c
+    remember['drawn.hangs', Hangs[hangs.keys, false]]
+    named_now = map['' = true]
+    for key in hangs.keys
+        h = _hung_at[key]
+        if h.last gt 0 and _pic[h.n].state ne '' and _pic[h.n].state ne 'asked'
+            h.last = 0
+            _keep_hung[key, h]
+        named_now['`h.n`'] = true
+        named_now['`h.last`'] = true
+    list = _addresses[]
+    for i in range[len[list]]
+        p = _pic[1000 + i]
+        if '`p.n`' in named_now
+            if p.state eq ''
+                p.state = 'asked'
+                _keep_pic[p]
+                c = lory.load_image[c, p.n, list[i]]
+        else if list[i] ne '' and p.state ne 'asked'
+            if p.state ne ''
+                c = lory.ask[c, ['deleteTexture', '#`p.n`']]
+            list[i] = ''
+            _keep_pic[Pic[p.n, 0.0, 0.0, '']]
+    remember['drawn.pics', Words[list]]
+    c
 
 --- an image (`img`, or an `svg` read back with its address): a box its
 --- size — as the view says it, else as the picture is — in which the
@@ -723,17 +842,11 @@ fn picture_of[d, wide]
     src = tree.opt[d, 'src', '']
     if src eq ''
         return named['`d.tag`', tree.opt[d, 'alt', 'a picture with no address']]
-    remember['drawn.wsrc.`tree.slot_of[d.key]`', Words[[src]]]
-    p = pic_of[src]
-    if p.state eq ''
-        w = recall['drawn.pwant', _no_words[]]
-        if not (src in w.list)
-            w.list = push[w.list, src]
-            remember['drawn.pwant', w]
-        held_keys = recall['drawn.pkeys.`src`', _no_words[]]
-        if not ('`d.key`' in held_keys.list)
-            held_keys.list = push[held_keys.list, '`d.key`']
-            remember['drawn.pkeys.`src`', held_keys]
+    hung = _hang[d.key, src]
+    p = _pic[hung.n]
+    --- (as large as the one it follows, until it has loaded)
+    if p.wide eq 0.0 and hung.last gt 0
+        p = _pic[hung.last]
     th = vr.theme[]
     w = vr.space_of[th, tree.opt[d, 'width', ''], 0.0]
     h = vr.space_of[th, tree.opt[d, 'height', ''], 0.0]
@@ -790,17 +903,20 @@ fn stepped[c, path]
             for k in recall['drawn.wkeys.`mod_name`', _no_words[]].list
                 _touch_later[k]
         if what eq 'image'
-            src = '`back.url`'
-            p = pic_of[src]
+            p = pic_of['`back.url`']
             if 'failed' in back
                 p.state = 'the picture did not load'
             else
                 p.wide = 0.0 + back.width
                 p.tall = 0.0 + back.height
                 p.state = 'ok'
-            remember['drawn.pic.`src`', p]
-            for k in recall['drawn.pkeys.`src`', _no_words[]].list
-                _touch_later[k]
+            hangs = _hangs[]
+            if p.n gt 0
+                _keep_pic[p]
+                remember['drawn.hangs', Hangs[hangs.keys, true]]
+            for key in hangs.keys
+                if _hung_at[key].n eq p.n
+                    _touch_later['`key`']
     want = recall['drawn.wwant', _no_words[]]
     if len[want.list] gt 0
         for mod_name in want.list
@@ -810,19 +926,7 @@ fn stepped[c, path]
                 remember['drawn.wsaid.`mod_name`', s]
                 c = lory.request[c, 'widget:`mod_name`', 'GET', '/_widget`path`?m=`mod_name`&drawn=1', '']
         remember['drawn.wwant', _no_words[]]
-    pics = recall['drawn.pwant', _no_words[]]
-    if len[pics.list] gt 0
-        for src in pics.list
-            p = pic_of[src]
-            if p.state eq ''
-                n = recall['drawn.pics', Order[1000, false, 0]].by
-                remember['drawn.pics', Order[n + 1, false, 0]]
-                p.n = n
-                p.state = 'asked'
-                remember['drawn.pic.`src`', p]
-                c = lory.load_image[c, n, src]
-        remember['drawn.pwant', _no_words[]]
-    c
+    _seen_to[c]
 
 --- a widget's drawn form as its app answered it
 fn _said_read[back, mod_name]
@@ -986,8 +1090,10 @@ fn _charts_drawn[c, key, b, shows, edges]
     c
 
 fn _picture_drawn[c, key, b]
-    src = tree.nth[recall['drawn.wsrc.`tree.slot_of[key]`', _no_words[]].list, 0]
-    p = pic_of[src]
+    h = _hung_at[key]
+    p = _pic[h.n]
+    if h.last gt 0 and (p.state eq '' or p.state eq 'asked')
+        p = _pic[h.last]
     if p.state eq 'ok'
         return lory.image[c, p.n, b[0], b[1], b[2], b[3]]
     c = lory.round_rect[c, b[0], b[1], b[2], b[3], 6.0, lory.Color[0.1333, 0.1686, 0.2078, 1.0]]
@@ -1238,15 +1344,77 @@ test a_picture_is_asked_for_and_sized[]
     o['width'] = '200px'
     d = tree.leaf['element', 'img', o]
     d.key = 7
-    remember['drawn.pic./logo.png', Pic[0, 0.0, 0.0, '']]
-    remember['drawn.pwant', _no_words[]]
+    _no_pictures[]
     n = picture_of[d, 700.0]
     n.id eq 'i:7'
     n.wide eq 200.0
-    recall['drawn.pwant', _no_words[]].list eq ['/logo.png']
-    remember['drawn.pic./logo.png', Pic[1000, 400.0, 100.0, 'ok']]
+    _asks[''] eq [['#1000', '@image', '=/logo.png']]
+    _asks['{"what": "image", "id": "#1000", "url": "/logo.png", "width": 400, "height": 100}'] eq []
     picture_of[d, 700.0].tall eq 50.0
     picture_of[d, 100.0].wide eq 100.0
+
+--- no picture held (for a test)
+fn _no_pictures[]
+    remember['drawn.pics', _no_words[]]
+    for n in [1000, 1001, 1002, 1003]
+        _keep_pic[Pic[n, 0.0, 0.0, '']]
+    for key in _hangs[].keys
+        _keep_hung[key, Hung[0, 0]]
+    remember['drawn.hangs', Hangs[tree.no_ints[], false]]
+
+--- a frame the page has answered in (JSON)
+fn _answered[said]
+    lory.begin[json['{"t": 0, "width": 900, "height": 700, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 900, "height": 700, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": [`said`]}']]
+
+--- what a frame the page has answered in asks the page for
+fn _asks[said]
+    c = _answered[said]
+    n = len[c.asks]
+    c = stepped[c, '/a']
+    slice[c.asks, n, len[c.asks]]
+
+--- a picture at that address, its node of key 51
+fn _picture_at[src]
+    o = tree.no_opts[]
+    o['src'] = src
+    d = tree.leaf['element', 'img', o]
+    d.key = 51
+    d
+
+--- the textures drawn where that node's picture hangs
+fn _textures_there[]
+    _picture_drawn[_answered[''], '51', [0.0, 0.0, 80.0, 45.0]].seg_image
+
+--- a picture a page draws anew (a chart of its own, its numbers in its
+--- address) is drawn as it was until the new one has loaded, and is let
+--- go then: however often it is, the page holds two at most
+test a_picture_drawn_anew_lets_the_last_one_go[]
+    _laid[named['widget x', 'why']]
+    _no_pictures[]
+    picture_of[_picture_at['/a.png'], 700.0].wide eq 160.0
+    _asks[''] eq [['#1000', '@image', '=/a.png']]
+    _asks['{"what": "image", "id": "#1000", "url": "/a.png", "width": 80, "height": 45}'] eq []
+    picture_of[_picture_at['/a.png'], 700.0].wide eq 80.0
+    for i in [1, 2, 3, 4, 5]
+        src = '/a.png?n=`i`'
+        assert[picture_of[_picture_at[src], 700.0].wide eq 80.0, 'as large as the last while it loads']
+        was = _textures_there[]
+        asks = _asks['']
+        assert[len[asks] eq 1 and asks[0][1] eq '@image', 'the new one asked for: `encode[asks]`']
+        assert[len[was] eq 2 and _textures_there[] eq was, 'the last one drawn until it has come']
+        asks = _asks['{"what": "image", "id": "x", "url": "`src`", "width": 80, "height": 45}']
+        assert[asks eq [['deleteTexture', '#`was[1]`']], 'the last one let go: `encode[asks]`']
+        assert[_textures_there[] ne was and pic_of[src].n lt 1002, 'the new one drawn']
+    --- (its node gone from the page)
+    let_go[51]
+    len[_asks['']] eq 1
+    _addresses[] eq ['', '']
+    --- (one that came after its node had gone is let go as it comes)
+    picture_of[_picture_at['/b.png'], 700.0].wide eq 160.0
+    len[_asks['']] eq 1
+    let_go[51]
+    _asks[''] eq []
+    _asks['{"what": "image", "id": "x", "url": "/b.png", "width": 80, "height": 45}'] eq [['deleteTexture', '#1000']]
 
 --- (controls laid, as a test does before it builds others: Crow types
 --- a painter held in a control by the laying that calls it)
