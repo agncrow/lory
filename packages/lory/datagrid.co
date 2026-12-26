@@ -1087,19 +1087,51 @@ fn grid_laid[g]
 fn _key_of[row, column]
     '`row`\t`column`'
 
---- what a cell holds: its draft where it has one, else its row's value
+--- what a cell holds: its draft where it has one, else its row's value; in
+--- a group's row, the value it groups by or its column's total
 fn cell_value[g, k, row, column]
     key = _key_of[row, column]
     if key in g.edits.drafts
         return g.edits.drafts[key]
     r = dt.data_row_of[k.models, row]
     if r.id eq ''
-        return dt.missing[]
+        return _group_value[g, k, row, column]
     if column in k.places
         return dt.value_of[r, k.columns[k.places[column]]]
     if column in r.cells
         return r.cells[column]
     dt.missing[]
+
+--- what a row of data holds in a column: its draft where it has one
+fn _held_in[g, r, c]
+    key = _key_of[r.id, c.id]
+    if key in g.edits.drafts
+        return g.edits.drafts[key]
+    dt.value_of[r, c]
+
+--- whether a column has a draft in one of these rows
+fn _drafted[g, rows, column]
+    for key in keys[g.edits.drafts]
+        if ends[key, '\t`column`'] and _row_of_key[key] in rows
+            return true
+    false
+
+--- What a group's row holds in a column: the value it groups by, or the
+--- column's aggregate over the group's rows, worked out again where one of
+--- them holds a draft (the cells under it show their drafts, and so does
+--- the footer). Missing for an id that is no group's.
+fn _group_value[g, k, row, column]
+    r = dt.row_of[k.models, row]
+    if not dt.is_group[r] or not (column in k.places)
+        return dt.missing[]
+    c = k.columns[k.places[column]]
+    name = dt.aggregate_name[c, k.models.core]
+    if name ne '' and not dt.is_grouped[g.table, column] and _drafted[g, r.leaves, column]
+        vs = _no_values[]
+        for id in r.leaves
+            vs = push[vs, cell_value[g, k, id, column]]
+        return dt.aggregated[name, vs]
+    dt.value_of[r, c]
 
 --- the words a cell shows: undefined and null show as nothing
 fn cell_words[v]
@@ -1116,12 +1148,12 @@ fn _relation_off[g, k, row, column]
     false
 
 --- whether a cell may be edited: its column has an editor, a relation
---- does not keep it, and its row is a row of data
+--- does not keep it, and its row is a row of data (not a group's)
 fn editable[g, k, row, column]
     s = _spec_of[g, column]
     if s.editor eq 'none'
         return false
-    if not (row in k.at) and dt.data_row_of[k.models, row].id eq ''
+    if dt.data_row_of[k.models, row].id eq ''
         return false
     if starts[row, '__']
         return false
@@ -1746,7 +1778,8 @@ fn edit_cancelled[g]
     g
 
 --- The grid after a key typed while it has the focus, as the keymap has
---- it (`ctrl` is Control or Command). Copying leaves the text
+--- it (`ctrl` is Control or Command). Enter or Space on a group's row
+--- opens or closes the group. Copying leaves the text
 --- in `copied` for the program to put on the clipboard (and keeps it as
 --- the grid's own, which Ctrl+V pastes).
 fn keyed[g, k, key, shift = false, ctrl = false]
@@ -1777,7 +1810,11 @@ fn keyed[g, k, key, shift = false, ctrl = false]
         return grid_selected[g, k, what]
     if kind eq 'edit'
         if what eq 'currentCell'
-            return edit_started[g, k]
+            g = edit_started[g, k]
+            --- (a cell that may not be edited, in a row with rows under it)
+            if g.editing.row eq '' and len[dt.row_of[k.models, g.focus.row].subs] gt 0
+                g.table = dt.row_expansion_toggled[g.table, g.focus.row]
+            return g
         n = grid_next_cell[k, what, f.row, f.column]
         s = _spot_at[k, n.row, n.column]
         return focused_on[g, s.row, s.column]
@@ -2630,10 +2667,11 @@ fn painting[g, wide, tall]
             s = _spec_of[g, id]
             words = ''
             if s.summary ne ''
-                vs = slice[[dt.missing[]], 0, 0]
-                for r in k.display
-                    if not dt.is_group[r]
-                        vs = push[vs, cell_value[g, k, r.id, id]]
+                --- (over every row the filters keep, whether its group is
+                --- open or closed, as lory.datatable's footer)
+                vs = _no_values[]
+                for r in k.models.filtered.rows
+                    vs = push[vs, _held_in[g, r, k.columns[c]]]
                 words = '`s.summary` `cell_words[dt.aggregated[s.summary, vs]]`'
             boxes = push[boxes, Box['foot', '', id, _width_at[xs, c], bottom, _width_at[widths, c], foot, words, 1, 0, false, none, false, 0.0, 0, false, false, '', false]]
             c = c + 1
@@ -3527,6 +3565,45 @@ test in_a_headset_the_trigger_focuses_a_cell_and_the_thumbstick_scrolls[]
     focus_label[g] eq 'A1'
     g = _worn[g, 1200.0, '[]', 1.0, x, y]
     g.scroll gt 0.0
+
+test a_groups_row_shows_its_value_and_totals_and_the_footer_every_row[]
+    g = grid['tree', dt.grouping_set[_sample[], ['team']]]
+    g = specs_set[g, [spec['hours', editor = 'number', summary = 'sum']]]
+    p = painting[g, 450.0, 240.0]
+    [p.boxes[0].words, p.boxes[2].words] eq ['red', '2']
+    [p.boxes[3].words, p.boxes[5].words] eq ['blue', '18']
+    [p.boxes[6].words, p.boxes[8].words] eq ['gold', '10']
+    p.boxes[len[p.boxes] - 1].words eq 'sum 30'
+    --- (a group opened adds nothing to the footer)
+    g.table = dt.row_expansion_toggled[g.table, 'team:blue']
+    q = painting[g, 450.0, 400.0]
+    q.boxes[len[q.boxes] - 1].words eq 'sum 30'
+    --- (a draft shows in its cell, its group's total and the footer alike)
+    g.drafts = true
+    g = cell_set[g, grid_laid[g], 'r2', 'hours', dt.number[10]]
+    k = grid_laid[g]
+    cell_words[cell_value[g, k, 'team:blue', 'hours']] eq '24'
+    cell_words[cell_value[g, k, 'team:red', 'hours']] eq '2'
+    q = painting[g, 450.0, 400.0]
+    q.boxes[len[q.boxes] - 1].words eq 'sum 36'
+
+test a_groups_row_is_not_edited_and_enter_opens_it[]
+    g = grid['tree', dt.grouping_set[_sample[], ['team']]]
+    g = specs_set[g, [spec['hours', editor = 'number']]]
+    k = grid_laid[g]
+    not editable[g, k, 'team:red', 'hours']
+    g = focused_on[g, 'team:red', 'hours']
+    g = cleared[g, k]
+    g = pasted[g, k, '99']
+    len[dirty_rows[g]] eq 0
+    g = focused_on[g, 'team:red', 'hours']
+    g = keyed[g, k, 'Enter']
+    g.editing.row eq ''
+    dt.is_expanded[g.table, 'team:red']
+    k = grid_laid[g]
+    editable[g, k, 'r0', 'hours']
+    g = keyed[g, k, ' ']
+    not dt.is_expanded[g.table, 'team:red']
 
 test a_grouped_grid_draws_its_groups_as_a_tree_that_a_toggle_opens[]
     gui.unfocus[]
