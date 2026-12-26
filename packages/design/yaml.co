@@ -2,12 +2,12 @@ use bits
 
 --- yaml.co: the YAML the design files are written in, read into JSON text
 --- that `json[...]` parses. A subset only: block maps and lists by
---- indentation, `- ` items (a scalar, a flow value, or a map's first key),
---- flow maps and lists on one line, plain, quoted and numeric scalars,
---- `#` comments. Anything else (tabs as indentation, block scalars,
---- anchors and aliases, tags, several documents) is refused with its line,
---- and so is a key given twice in one map: one of the two would be lost
---- unsaid.
+--- indentation (a list may stand at its key's own), `- ` items (a scalar,
+--- a flow value, or a map's first key), flow maps and lists on one line,
+--- plain, quoted and numeric scalars, `#` comments. Anything else (tabs as
+--- indentation, block scalars, anchors and aliases, tags, several
+--- documents) is refused with its line, and so is a key given twice in one
+--- map: one of the two would be lost unsaid.
 ---
 ---   to_json[words]  the JSON text of a YAML text, or an error whose
 ---                   reason starts `line N: ...`
@@ -251,7 +251,7 @@ fn _key_len[b]
         return 0
     if cs[i] ne ':'
         return 0
-    if i + 1 lt len[cs] and cs[i + 1] ne ' '
+    if i + 1 lt len[cs] and not _blank_at[cs, i + 1]
         return 0
     return i
 
@@ -455,7 +455,14 @@ fn _map_at[inds, bodies, nums, i0, col, first]
         rest = trim[slice[b, kl + 1, len[b]]]
         i = i + 1
         vj = 'null'
-        if rest eq ''
+        if rest eq '' and i lt len[bodies] and inds[i] eq col and _dashed[bodies[i]]
+            --- (its list, at the key's own indentation)
+            g = _list_at[inds, bodies, nums, i, col, true]
+            if g.fault ne ''
+                return g
+            vj = g.out
+            i = g.upto
+        else if rest eq ''
             g = _nested[inds, bodies, nums, i, col]
             if g.fault ne ''
                 return g
@@ -469,7 +476,10 @@ fn _map_at[inds, bodies, nums, i0, col, first]
         parts = push[parts, join[[kj, ':', vj], '']]
     return _got[join[['{', join[parts, ','], '}'], ''], i]
 
-fn _list_at[inds, bodies, nums, i0, col]
+--- the list whose first item is line `i0`, its dashes at column `col`;
+--- `at_key` where that is the column of the key that holds it: the line
+--- there with no dash is then the map's next key
+fn _list_at[inds, bodies, nums, i0, col, at_key = false]
     parts = _no_words[]
     i = i0
     while i lt len[bodies]
@@ -479,6 +489,8 @@ fn _list_at[inds, bodies, nums, i0, col]
         if inds[i] gt col
             return _failed[n, 'this line is indented deeper than its list allows']
         b = bodies[i]
+        if at_key and not _dashed[b]
+            break
         if not _dashed[b]
             return _failed[n, 'a key: value where a list item (- ) was wanted']
         cs = split[b, '']
@@ -514,7 +526,11 @@ fn _list_at[inds, bodies, nums, i0, col]
 --- `null` for one with nothing in it; an error whose reason names the
 --- line where the text is not that YAML
 fn to_json[words]
-    rows = split[replace[words, '\r', ''], '\n']
+    text = replace[words, '\r', '']
+    --- (a byte-order mark, which some editors write before the first line)
+    if starts[text, char[65279]]
+        text = slice[text, 1, len[text]]
+    rows = split[text, '\n']
     inds = _no_counts[]
     bodies = _no_words[]
     nums = _no_counts[]
@@ -803,6 +819,30 @@ test a_quote_inside_a_plain_value_opens_nothing[]
     assert[items.ok, items.reason]
     items eq '["a # b",{"k":"d # e"},"g # h"]'
 
+test a_list_may_stand_at_its_keys_own_indentation[]
+    src = join[[
+        'groups:',
+        '- id: a',
+        '  tags:',
+        '  - x',
+        '  - y',
+        '  label: A',
+        '- id: b',
+        'last:',
+        '  deep:',
+        '  - [p, q]',
+        '  -',
+        '    z: 1',
+        '  after: 2',
+        'none:',
+        'end: 3'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    out eq '{"groups":[{"id":"a","tags":["x","y"],"label":"A"},{"id":"b"}],"last":{"deep":[["p","q"],{"z":1}],"after":2},"none":null,"end":3}'
+    --- (a dash where no key waits for a list is refused still)
+    _refused['a:\n- x\nb: 2\n- y', 4] eq ''
+    _refused['a:\n- x\n - y', 3] eq ''
+
 test a_key_given_twice_is_refused[]
     _refused['a: 1\nb: 2\na: 3', 3] eq ''
     _refused['q:\n  - a: 1\n    a: 2', 3] eq ''
@@ -810,6 +850,12 @@ test a_key_given_twice_is_refused[]
     assert['"a"' in to_json['a: 1\na: 2'].reason, to_json['a: 1\na: 2'].reason]
     --- (the same key in two maps is two keys)
     to_json['q: [{ a: 1 }, { a: 2 }]\na: { q: 3 }'] eq '{"q":[{"a":1},{"a":2}],"a":{"q":3}}'
+
+test windows_line_ends_and_a_byte_order_mark_are_no_part_of_it[]
+    to_json['`char[65279]`a: x\r\nb:\r\n  - \'y\' # c\r\n'] eq '{"a":"x","b":["y"]}'
+
+test a_tab_may_follow_a_keys_colon[]
+    to_json['a:\tx\nb:\t\'y\'\t# c'] eq '{"a":"x","b":"y"}'
 
 test nothing_is_null[]
     to_json['# only a comment\n\n'] eq 'null'
