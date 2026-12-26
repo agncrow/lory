@@ -831,7 +831,9 @@ function sided(left) {
     if (!name) continue;
     let current = el.getAttribute('aria-current') === 'page' || /\b(active|current|on)\b/.test(el.className || '');
     if (el.tagName === 'A') { try { current = current || new URL(el.href).pathname === here; } catch (e) { /* no address */ } }
-    list.push({ el, name: name.length > 21 ? name.slice(0, 20) + '…' : name, current });
+    // (cut between letters: half of one that takes two places is no text)
+    const letters = [...name];
+    list.push({ el, name: letters.length > 21 ? letters.slice(0, 20).join('') + '…' : name, current });
   }
   return list.slice(0, 40);
 }
