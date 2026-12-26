@@ -306,16 +306,18 @@ fn popover[id, words, kids, side = 'bottom', align = 'center', gap = 5.0, wide =
 
 --- ---- a hover card ----
 
---- what each hover card holds between frames: whether it is open, the
+--- what a hover card holds between frames: whether it is open, the
 --- pointer over its link and over its card, when it began to wait to
---- open and to close (-1: it is not), its card's box, and the device
---- the pointer last was
-struct Card [open, on_link, on_card, opening_at, closing_at, box, device, focused]
+--- open and to close (-1: it is not), its card's box, the device
+--- the pointer last was, and when its card was last drawn (-1: not since
+--- it opened)
+struct Card [open, on_link, on_card, opening_at, closing_at, box, device, drawn_at]
 
 fn _no_card[]
-    Card[false, false, false, -1.0, -1.0, [0.0, 0.0, 0.0, 0.0], 'mouse', false]
+    Card[false, false, false, -1.0, -1.0, [0.0, 0.0, 0.0, 0.0], 'mouse', -1.0]
 
-
+--- the hover cards open, waiting, or with the pointer or the focus on
+--- their link (one at rest is not kept: a list may hold thousands)
 struct Cards [by]
 
 fn _cards[]
@@ -331,6 +333,23 @@ fn _card_kept[id, card]
     held = _cards[]
     held.by[id] = card
     remember['lory.overlays.cards', held]
+
+fn _card_let_go[id]
+    held = _cards[]
+    if id in held.by
+        held.by = del[held.by, id]
+        remember['lory.overlays.cards', held]
+    id
+
+--- whether a frame has been drawn without the layer of that id, last
+--- drawn at `at` (-1: not since it opened): a tip's or a card's whose
+--- control went while it was open, closed when the control comes back.
+--- gui knows the layers of the last tree it drew; for a page of several
+--- trees a frame, Lory knows when its last frame was
+fn _left_out[id, at]
+    if at lt 0.0 or gui._was_laid[recall['lory.gui', gui._fresh[]], id]
+        return false
+    recall['lory', lory._fresh[]].last gt at
 
 --- the waits a hover card keeps by default: the pointer resting on
 --- the link 700 ms opens its card, and off both 300 ms closes it
@@ -355,6 +374,9 @@ fn card_open[id]
 --- and closing tell `open` and `dismiss` (its id)
 fn hover_card[c, id, words, kids, side = 'bottom', align = 'center', gap = 5.0, open_delay = 700.0, close_delay = 300.0, wide = 300.0]
     card = _card_of[id]
+    if card.open and _left_out['`id`:card', card.drawn_at]
+        card = _no_card[]
+        _card_let_go[id]
     link = gui.drawn[id, 0.0, lory.measure[c, words, 15.0] + 4.0, 24.0, _link_drawn, lo = open_delay, hi = close_delay, words = words]
     if not card.open
         return gui.row[[link], gap = 0.0]
@@ -368,6 +390,9 @@ fn _card_probe[id, corner]
     gui.drawn['', corner, 0.0, 0.0, _card_probed, words = id]
 
 fn _card_probed[d]
+    clock = lory.time[d.c]
+    if not clock.ok
+        return d
     evs = lory.events[d.c]
     if not evs.ok
         return d
@@ -378,6 +403,7 @@ fn _card_probed[d]
         _card_kept[d.words, card]
         return d
     card.box = [card.box[0], card.box[1], (d.x + d.w) / s - card.box[0], d.y / s - card.box[1]]
+    card.drawn_at = clock
     for e in evs
         if e.on eq 'move' or e.on eq 'down'
             card.device = e.device
@@ -425,6 +451,7 @@ fn _link_drawn[d]
             card.closing_at = clock
     if card.opening_at gte 0.0 and clock - card.opening_at gte d.lo
         card.open = true
+        card.drawn_at = -1.0
         card.opening_at = -1.0
         d = gui.tell[d, 'open', '', 1.0]
     if card.closing_at gte 0.0 and clock - card.closing_at gte d.hi
@@ -434,7 +461,10 @@ fn _link_drawn[d]
         d = gui.tell[d, 'dismiss', 'leave', 0.0]
     if d.pressed or 'Enter' in d.keys
         d = gui.tell[d, 'press', '', 0.0]
-    _card_kept[d.id, card]
+    if card.open or card.on_link or d.focused or card.opening_at gte 0.0
+        _card_kept[d.id, card]
+    else
+        _card_let_go[d.id]
     c = d.c
     look = d.look
     ink = look.accent
@@ -471,22 +501,18 @@ fn tip_padding[]
 --- tip waits its rest (none has been open lately) and when the last
 --- closed; the control the pointer is over and whether its moving there
 --- opened it (no more until it leaves); the control a press went down on
---- (its focus is a press's, not the keys'); the open tip's box and each
---- control's (and where each starts); the grace kept on the way between
---- them (corners, x and y in turn; none: empty); the focus as the last
---- frame left it; why the tip is open (`pointer`, `focus`)
-struct Tips [open, waiting, waiting_at, delayed, closed_at, over, moved, downed, tip, starts, boxes, grace, focus, why, focus_now, focus_at]
+--- (its focus is a press's, not the keys'); the open tip's box and its
+--- control's, and where the control being drawn starts; the grace kept on
+--- the way between them (corners, x and y in turn; none: empty); the
+--- focus as the last frame left it; why the tip is open (`pointer`,
+--- `focus`); when it was last drawn (-1: not since it opened)
+struct Tips [open, waiting, waiting_at, delayed, closed_at, over, moved, downed, tip, start, trigger, grace, focus, why, focus_now, focus_at, drawn_at]
 
 fn _fresh_tips[]
-    Tips['', '', 0.0, true, -1000000.0, '', false, '', [0.0, 0.0, 0.0, 0.0], map['' = [0.0, 0.0]], map['' = [0.0, 0.0, 0.0, 0.0]], slice[[0.0], 0, 0], '', '', '', -1.0]
+    Tips['', '', 0.0, true, -1000000.0, '', false, '', [0.0, 0.0, 0.0, 0.0], [0.0, 0.0], [0.0, 0.0, 0.0, 0.0], slice[[0.0], 0, 0], '', '', '', -1.0, -1.0]
 
 fn _tips[]
     recall['lory.overlays.tips', _fresh_tips[]]
-
-fn _trigger_box[tips, id]
-    if id in tips.boxes
-        return tips.boxes[id]
-    [0.0, 0.0, 0.0, 0.0]
 
 --- the control whose tooltip is open ('' for none)
 fn tip_open[]
@@ -509,6 +535,9 @@ fn tooltip[c, n, words, side = 'top', gap = 5.0, delay = 700.0, hoverable = true
         tips.focus = tips.focus_now
         tips.focus_now = focus
         tips.focus_at = at
+    if tips.open eq id
+        if _left_out['`id`:tip', tips.drawn_at]
+            tips = _tip_closed[tips, at]
     --- (the focus coming by the keys opens it at once; going, it closes)
     if focus eq id and tips.focus ne id
         if tips.downed ne id
@@ -543,6 +572,7 @@ fn _tip_probe[id, corner, delay]
 
 fn _tip_opened[tips, id, clock]
     tips.open = id
+    tips.drawn_at = -1.0
     tips.waiting = ''
     tips.delayed = false
     tips.grace = slice[[0.0], 0, 0]
@@ -572,15 +602,12 @@ fn _tip_probed[d]
     id = d.words
     tips = _tips[]
     if d.num lt 0.5
-        tips.starts[id] = [d.x / s, d.y / s]
+        tips.start = [d.x / s, d.y / s]
         remember['lory.overlays.tips', tips]
         return d
-    if not (id in tips.starts)
-        return d
     delay = d.lo
-    start = tips.starts[id]
+    start = tips.start
     box = [start[0], start[1], (d.x + d.w) / s - start[0], d.y / s - start[1]]
-    tips.boxes[id] = box
     for e in evs
         x = e.x / s
         y = e.y / s
@@ -616,6 +643,8 @@ fn _tip_probed[d]
         tips.why = 'pointer'
     if tips.open eq '' and not tips.delayed and clock - tips.closed_at gte tip_skip_delay[]
         tips.delayed = true
+    if tips.open eq id
+        tips.trigger = box
     remember['lory.overlays.tips', tips]
     d
 
@@ -637,7 +666,8 @@ fn _bubble[d]
     tips = _tips[]
     box = [d.x / s, d.y / s, d.w / s, d.h / s]
     tips.tip = box
-    trigger = _trigger_box[tips, id]
+    tips.drawn_at = clock
+    trigger = tips.trigger
     for e in evs
         if tips.open eq id
             x = e.x / s
@@ -894,15 +924,19 @@ fn _stacked[c, id, notices, place, most, swipe, threshold, wide, style, gap]
     st.paused = st.blurred or over or held
     if style eq 'snack'
         st.paused = st.blurred
-    --- (the times of notices taken away forgotten)
+    --- (the times and the boxes of notices taken away forgotten)
     kept = map['' = 0.0]
     counted = map['' = 0.0]
+    boxes = map['' = [0.0, 0.0, 0.0, 0.0]]
     for n in shown
         if n.id in st.left
             kept[n.id] = st.left[n.id]
             counted[n.id] = st.counted[n.id]
+        if n.id in st.boxes
+            boxes[n.id] = st.boxes[n.id]
     st.left = kept
     st.counted = counted
+    st.boxes = boxes
     _stack_kept[id, st]
     kids = slice[[gui.space[0.0]], 0, 0]
     for n in shown
@@ -1991,6 +2025,63 @@ test notices_keep_within_a_phone_and_wrap_their_words[]
     menus._broken[c, 'one\ntwo', 13.0, 200.0] eq ['one', 'two']
     len[menus._broken[c, 'https://example.com/a/long/address', 13.0, 60.0]] eq 5
     menus._broken[c, '', 13.0, 60.0] eq ['']
+
+fn _links_page[t, given, from, count]
+    c = _frame_at[t, given]
+    kids = slice[[gui.space[0.0]], 0, 0]
+    k = from
+    while k lt from + count
+        kids = push[kids, gui.row[[hover_card[c, 'who`k`', 'Reader `k`', [gui.text['A card']]], tooltip[c, gui.button['b`k`', 'Do'], 'A tip']]]]
+        k = k + 1
+    shown = gui.show[c, gui.column[kids]]
+    lory.end[shown.canvas]
+    shown
+
+--- a page of two trees a frame, the tip in the first of them
+fn _two_trees[t, given]
+    c = _frame_at[t, given]
+    first = gui.show_at[c, tooltip[c, gui.button['b0', 'Do'], 'A tip'], 24.0, 24.0, 300.0, gui.dark[]]
+    last = gui.show_at[first.canvas, gui.button['other', 'Other'], 400.0, 24.0, 300.0, gui.dark[]]
+    lory.end[last.canvas]
+    first
+
+--- a hover card or a tip whose control goes while it is open is closed,
+--- not there when the control comes back with the pointer elsewhere (a
+--- tip in the first of a page's two trees is there from frame to frame);
+--- and nothing is kept of the cards, tips and notices that are done with
+test what_opened_on_a_control_that_went_is_closed_when_it_is_back[]
+    _begun[]
+    first = _links_page[70000.0, '[]', 0, 6]
+    who = first.boxes['who3']
+    _links_page[70016.0, _move[who[0] + 5.0, who[1] + 5.0], 0, 6]
+    _links_page[70716.0, '[]', 0, 6]
+    card_open['who3']
+    'who3:card' in _links_page[70732.0, '[]', 0, 6].boxes
+    len[keys[_cards[].by]] eq 2
+    _links_page[70748.0, _move[800.0, 650.0], 10, 6]
+    not ('who3:card' in _links_page[75000.0, '[]', 0, 6].boxes)
+    not card_open['who3']
+    tipped = first.boxes['b2']
+    _links_page[75016.0, _move[tipped[0] + 5.0, tipped[1] + 5.0], 0, 6]
+    _links_page[75716.0, '[]', 0, 6]
+    tip_open[] eq 'b2'
+    'b2:tip' in _links_page[75732.0, '[]', 0, 6].boxes
+    _links_page[75748.0, _move[800.0, 650.0], 10, 6]
+    not ('b2:tip' in _links_page[80000.0, '[]', 0, 6].boxes)
+    tip_open[] eq ''
+    len[keys[_cards[].by]] eq 1
+    b = _two_trees[80100.0, '[]'].boxes['b0']
+    _two_trees[80116.0, _move[b[0] + 5.0, b[1] + 5.0]]
+    _two_trees[80816.0, '[]']
+    for t in [80832.0, 80848.0, 80864.0]
+        'b0:tip' in _two_trees[t, '[]'].boxes
+    _begun[]
+    _toasts_held[['a', 'b', 'c', 'd']]
+    _toast_page[80016.0, '[]']
+    _toasts_held[['c', 'd']]
+    _toast_page[80032.0, '[]']
+    len[keys[_stack_of['stack'].boxes]] eq 3
+    forget['lory']
 
 --- words with a tab in them are words like any others: the toast keeps
 --- its close button, its act and its tone, and a dialog's act its name
