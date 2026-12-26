@@ -118,9 +118,10 @@ struct Areas [laid, before]
 struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas, dress]
 
 --- a layer as it was drawn: its id and box, whether it is modal, the box
---- it was anchored to, whether the reader may dismiss it, and whether it
---- keeps the pointer from what is under it (a tip does not)
-struct Layered [id, x, y, w, h, modal, ax, ay, aw, ah, dismiss, blocks]
+--- it was anchored to, whether the reader may dismiss it, whether it keeps
+--- the pointer from what is under it (a tip does not), and whether Escape
+--- typed over it is its own (a notice leaves it to what is under it)
+struct Layered [id, x, y, w, h, modal, ax, ay, aw, ah, dismiss, blocks, escapes]
 
 --- what showing a tree answers: the canvas drawn on, the events, and each
 --- control's box by id (x, y, width, height), for an area the program
@@ -1794,12 +1795,15 @@ fn _overlaid[p, n, x, y, w]
     p.covered = covered
     _place[p, top, tx, ty, tw]
 
+--- whether the input is a pointer's, made where it is
+fn _pointing[e]
+    e.on eq 'down' or e.on eq 'up' or e.on eq 'move' or e.on eq 'wheel' or e.on eq 'double'
+
 --- the frame's input but a pointer's inside the box
 fn _outside[given, x, y, w, h]
     kept = slice[given, 0, 0]
     for e in given
-        pointer = e.on eq 'down' or e.on eq 'up' or e.on eq 'move' or e.on eq 'wheel'
-        if not (pointer and _inside[e.x, e.y, x, y, w, h])
+        if not (_pointing[e] and _inside[e.x, e.y, x, y, w, h])
             kept = push[kept, e]
     kept
 
@@ -1808,7 +1812,7 @@ fn _outside[given, x, y, w, h]
 fn _inert[given]
     kept = slice[given, 0, 0]
     for e in given
-        if not (e.on eq 'down' or e.on eq 'up' or e.on eq 'move' or e.on eq 'wheel' or e.on eq 'key' or e.on eq 'text')
+        if not (_pointing[e] or e.on eq 'key' or e.on eq 'text')
             kept = push[kept, e]
     kept
 
@@ -2095,7 +2099,11 @@ fn _lay[p, i]
     p.c = _given[p.c, given]
     p.covered = covered
     p = _box[p, n.id, lx * s, ly * s, lw * s, lh * s]
-    p.laid = push[p.laid, Layered[n.id, lx * s, ly * s, lw * s, lh * s, _on[n, 'modal'], a[0] * s, a[1] * s, a[2] * s, a[3] * s, _on[n, 'dismiss'], not tipped]]
+    --- (a layer stood at the page that neither takes the reader in nor may
+    --- be closed is a notice, or a button that floats: Escape is not its
+    --- own unless the focus is in it, and a dialog under it still closes)
+    entered = place eq '' or _on[n, 'modal'] or _on[n, 'dismiss'] or _on[n, 'focused'] or p.held.focus in slice[p.order, from, len[p.order]]
+    p.laid = push[p.laid, Layered[n.id, lx * s, ly * s, lw * s, lh * s, _on[n, 'modal'], a[0] * s, a[1] * s, a[2] * s, a[3] * s, _on[n, 'dismiss'], not tipped, entered and not tipped]]
     if 'lasts' in n.nums
         p = _timed[p, n, opened, lx * s, ly * s, lw * s, lh * s]
     --- (a layer that takes the focus takes it as it opens, its first
@@ -2312,18 +2320,18 @@ fn _overflows[x, y, aw, ah, fw, fh, side, align, page_w, page_h, margin]
         second = keep
     [main, first, second]
 
---- the layers' closing by the reader: Escape closes the top one (one that
---- keeps the pointer, a tip aside) where it may be closed; a press closes
---- each that may be closed and was open before this frame, made outside
---- it, the box it stands against, the control that opens it and the
---- layers drawn after it
+--- the layers' closing by the reader: Escape closes the top one (a tip
+--- and a notice aside) where it may be closed; a press closes each that
+--- may be closed and was open before this frame, made outside it, the box
+--- it stands against, the control that opens it and the layers drawn
+--- after it
 fn _dismissals[p]
     laid = p.laid
     evs = lory.events[p.c]
     top = -1
     j = 0
     while j lt len[laid]
-        if laid[j].blocks
+        if laid[j].escapes
             top = j
         j = j + 1
     gone = slice[[''], 0, 0]
@@ -3596,7 +3604,7 @@ fn _no_areas[]
     slice[[Area['', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], 0, 0]
 
 fn _no_laid[]
-    nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false]]
+    nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false, false]]
     slice[nothing, 0, 0]
 
 --- Tab moves the focus to the next control (Shift-Tab to the one before)
@@ -5518,6 +5526,44 @@ test a_layer_moved_stands_beside_its_place[]
     beside = show[_still[], column[[moved[one, 40.0, 10.0]]]].boxes['at_place']
     beside[0] eq stood[0] + 40.0
     beside[1] eq stood[1] + 10.0
+
+--- Escape closes the dialog a notice is up over; a layer that stands
+--- against a control and may not be closed keeps it (a menu closes itself
+--- by it), and so does a notice the focus is in
+test escape_closes_the_dialog_under_a_notice[]
+    dialog = modal['ask', [button['yes', 'Yes']]]
+    undo = [button['undo', 'Undo']]
+    noticed = column[[button['page', 'Page'], dialog, toast['said', undo]]]
+    show[_still[], noticed]
+    focus_only['yes']
+    _all_told[show[_frame_of[_key_typed['Escape', false], '[]'], noticed]] eq 'ask:dismiss:escape'
+    focus_only['undo']
+    _all_told[show[_frame_of[_key_typed['Escape', false], '[]'], noticed]] eq ''
+    menu = column[[button['page', 'Page'], dialog, layer['menu', undo, at = 'yes', dismiss = false]]]
+    show[_still[], menu]
+    focus_only['yes']
+    _all_told[show[_frame_of[_key_typed['Escape', false], '[]'], menu]] eq ''
+    show[_still[], button['x', 'X']]
+
+--- a painter for the tests that tells the double presses it is given
+fn _doubled[d]
+    for e in lory.events[d.c]
+        if e.on eq 'double'
+            d = tell[d, 'double', '', 0.0]
+    d
+
+--- a double press made on a layer, or on what an overlay draws over it, is
+--- not told to what is under; under a dialog, none is
+test a_double_press_is_not_told_under_a_layer[]
+    list = drawn['list', 0.0, 300.0, 200.0, _doubled]
+    twice = '[{"type": "double", "device": "mouse", "id": 1, "x": 100, "y": 100, "button": 0}]'
+    _all_told[show[_frame_of[twice, '[]'], column[[list]]]] eq 'list:double:'
+    for over in [modal['ask', [button['yes', 'Yes']]], layer['near', [space[200.0]], place = 'top_left', wide = 300.0]]
+        page = column[[list, over]]
+        show[_still[], page]
+        _all_told[show[_frame_of[twice, '[]'], page]] eq ''
+    _all_told[show[_frame_of[twice, '[]'], column[[overlay[list, area['on', 300.0, 200.0], anchor = 'top_left']]]]] eq ''
+    show[_still[], button['x', 'X']]
 
 --- more choices than the page has room for scroll: the chosen one is in
 --- sight as they open, the last is reached by the wheel and the arrows
