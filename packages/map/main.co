@@ -145,11 +145,18 @@ fn keep[m]
     remember['map.`m.id`', m]
     m
 
---- the map of an id let go, with its layers and its tiles
+--- the map of an id let go, with its layers, the clusters made of them,
+--- its tiles and the page objects those were held in
 fn forget_map[id]
+    for name in layers_of[id].names
+        forget['map.`id`.tree.`name`']
     forget['map.`id`']
     forget['map.`id`.layers']
     forget['map.`id`.tiles']
+    o = recall['maps.objects', _no_objects[]]
+    if id in o.ranges
+        o.ranges = del[o.ranges, id]
+        remember['maps.objects', o]
 
 fn _no_layers[]
     Layers[slice[[''], 0, 0], slice[[''], 0, 0], [], features.no_features[], slice[[false], 0, 0]]
@@ -1415,6 +1422,15 @@ fn _hover_at[c, m, l]
 
 --- ---- drawing ----
 
+--- whether the page has drawn frames without the map since the map was
+--- last shown (another of a program's tabs was): what the page answered
+--- in them the map never heard. Lory tells the time from one frame to the
+--- next up to a tenth of a second, and nothing is made of a frame longer
+--- than that in coming
+fn _missed[c, m, when]
+    gap = lory.dt[c]
+    gap gt 0.0 and gap lt 0.1 and when - m.shown_at gt 1000.0 * gap + 1.0
+
 --- the map read, moved, drawn in the box (x, y, w, h) of the canvas and
 --- kept: its input inside the box taken, the move under way stepped, and
 --- its tiles, shapes, markers, the device's place, the tooltip and the
@@ -1424,6 +1440,7 @@ fn show[c, m, x, y, w, h]
     resized = m.box.w ne w or m.box.h ne h
     m.told = _no_told[]
     m.box = Box[x, y, w, h, lory.px[c]]
+    missed = _missed[c, m, when]
     m.shown_at = when
     if resized and m.motion.how eq ''
         m = _held_in[m]
@@ -1434,10 +1451,11 @@ fn show[c, m, x, y, w, h]
     m = _autopan[c, m, when]
     m = _hover_at[c, m, l]
     m = keep[m]
-    _drawn[c, m, l, when]
+    _drawn[c, m, l, when, missed]
 
---- the map drawn on the canvas as it stands (`when` the frame's time)
-fn _drawn[c, m, l, when]
+--- the map drawn on the canvas as it stands (`when` the frame's time,
+--- `missed` whether frames went by without it)
+fn _drawn[c, m, l, when, missed]
     s = m.box.s
     before = lory.clipped[c]
     c = lory.clip[c, m.box.x, m.box.y, m.box.w, m.box.h]
@@ -1445,7 +1463,7 @@ fn _drawn[c, m, l, when]
     spot = _shown[m, when]
     o = _origin[m, spot.lat, spot.lng, spot.zoom]
     if m.tiles.template ne ''
-        c = _draw_tiles[c, m, spot, o.x, o.y, when]
+        c = _draw_tiles[c, m, spot, o.x, o.y, when, missed]
     k = geo.world[spot.zoom] / 256.0
     c = _draw_layers[c, m, l, spot.zoom, k, o.x, o.y, false]
     c = _draw_layers[c, m, l, spot.zoom, k, o.x, o.y, true]
@@ -1487,16 +1505,60 @@ fn _placed[given, zoom, ox, oy]
         out = push[out, tile]
     out
 
+--- the page objects each map of the page holds its tiles in, by the map's
+--- id: the first of those its tile layer asks for, how many, and the
+--- first of those it was given
+struct Objects [ranges]
+
+fn _no_objects[]
+    Objects[map['' = [0, 0, 0]]]
+
+--- the first of `slots` page objects, from `base` on, that no map holds
+--- its tiles in
+fn _free_objects[ranges, base, slots]
+    at_object = base
+    looking = true
+    while looking
+        looking = false
+        for id in keys[ranges]
+            r = ranges[id]
+            if at_object lt r[2] + r[1] and r[2] lt at_object + slots
+                at_object = r[2] + r[1]
+                looking = true
+    at_object
+
+--- the page objects a map holds its tiles in kept for it: those its tile
+--- layer asks for, or the next free ones where another map has those
+--- (every layer asks for the same, unless a program says otherwise, and
+--- two maps in one place would draw each other's tiles). Where the map's
+--- layer asks for others than it did, the tiles held in those it had are
+--- let go
+fn _objects_kept[c, m]
+    t = m.tiles
+    o = recall['maps.objects', _no_objects[]]
+    if m.id in o.ranges
+        r = o.ranges[m.id]
+        if r[0] eq t.base and r[1] eq t.slots
+            return c
+        c = grid.let_go[c, recall['map.`m.id`.tiles', grid.held_none[1]], r[2]]
+        o.ranges = del[o.ranges, m.id]
+    forget['map.`m.id`.tiles']
+    o.ranges[m.id] = [t.base, t.slots, _free_objects[o.ranges, t.base, t.slots]]
+    remember['maps.objects', o]
+    c
+
 --- the tiles of the view drawn, those it lacks asked for, and what is
 --- held of them kept: while a zoom is drawn, the tiles of the zoom it
 --- goes to over the view it ends at (zooming out, the view it leaves),
 --- and while the view moves, new tiles asked for at most five times a
---- second, or as the tiles' zoom changes
-fn _draw_tiles[c, m, spot, ox, oy, when]
+--- second, or as the tiles' zoom changes (`missed`: frames went by
+--- without the map, and what the page said of its images in them)
+fn _draw_tiles[c, m, spot, ox, oy, when, missed]
+    c = _objects_kept[c, m]
     t = m.tiles
+    t.base = recall['maps.objects', _no_objects[]].ranges[m.id][2]
     held = recall['map.`m.id`.tiles', grid.held_none[t.slots]]
-    held = grid.heard[held, t, lory.said[c], when]
-    tz = grid.tile_zoom[t, m.zoom]
+    held = grid.heard[held, t, lory.said[c], when, missed]
     mo = m.motion
     lat = spot.lat
     lng = spot.lng
@@ -1505,6 +1567,7 @@ fn _draw_tiles[c, m, spot, ox, oy, when]
         lat = m.lat
         lng = m.lng
         zoom = max[m.zoom, mo.zoom0]
+    tz = grid.view_zoom[t, grid.tile_zoom[t, m.zoom], zoom, _css_w[m], _css_h[m]]
     needed = _placed[grid.tiles_at[t, tz, lat, lng, zoom, _css_w[m], _css_h[m], 0.0, 0.0], spot.zoom, ox, oy]
     calm = mo.how eq '' and not m.hand.moved and not m.hand.pinching
     if calm or when - held.asked_at gte 200.0 or tz ne held.asked_zoom
@@ -2239,6 +2302,87 @@ test the_tiles_a_view_lacks_are_asked_for_and_drawn_once_they_come[]
         else
             0
     sum[again] eq 0
+    forget_map['tiled']
+
+--- the images a frame asks the page for, each with the page object it is
+--- to be held in: `#40000 =t/1/0/0.png`
+fn _images_of[c]
+    out = slice[[''], 0, 0]
+    for a in c.asks
+        if len[a] gt 2 and a[1] eq '@image'
+            out = push[out, '`a[0]` `a[2]`']
+    out
+
+--- the page's answers for the images asked for: each has come
+fn _come[images]
+    out = slice[[''], 0, 0]
+    for one in images
+        parts = split[one, ' =']
+        n = replace[parts[0], '#', '']
+        out = push[out, '{"what": "image", "id": `n`, "url": "`parts[1]`", "width": 256, "height": 256}']
+    listed = join[out, ', ']
+    '[`listed`]'
+
+test two_maps_on_a_page_hold_their_tiles_in_objects_of_their_own[]
+    for id in ['left', 'right']
+        forget_map[id]
+        m = keep[tiles[at[of[id], 0.0, 0.0, 1.0], tile_layer['`id`/{z}/{x}/{y}.png', 'Tiles']]]
+    c = _frame[0.0, '[]', '[]']
+    c = show[c, of['left'], 0.0, 0.0, 450.0, 700.0]
+    c = show[c, of['right'], 450.0, 0.0, 450.0, 700.0]
+    asked = _images_of[c]
+    len[asked] eq 8
+    '#40000 =left/1/0/0.png' in asked
+    '#40160 =right/1/0/0.png' in asked
+    c = _frame[500.0, '[]', _come[asked]]
+    c = show[c, of['left'], 0.0, 0.0, 450.0, 700.0]
+    not (40160 in c.seg_image)
+    c = show[c, of['right'], 450.0, 0.0, 450.0, 700.0]
+    40000 in c.seg_image and 40160 in c.seg_image
+    --- (the objects of a map let go are another's to take)
+    forget_map['left']
+    forget_map['third']
+    m = keep[tiles[at[of['third'], 0.0, 0.0, 1.0], tile_layer['third/{z}/{x}/{y}.png', 'Tiles']]]
+    '#40000 =third/1/0/0.png' in _images_of[show[_frame[600.0, '[]', '[]'], of['third'], 0.0, 0.0, 900.0, 700.0]]
+    forget_map['right']
+    forget_map['third']
+
+test a_tile_layer_that_holds_more_images_takes_the_place_of_one_that_holds_fewer[]
+    forget_map['larger']
+    m = keep[tiles[at[of['larger'], 0.0, 0.0, 1.0], tile_layer['few/{z}/{x}/{y}.png', 'Tiles']]]
+    c = show[_frame[0.0, '[]', '[]'], m, 0.0, 0.0, 900.0, 700.0]
+    c = show[_frame[100.0, '[]', _come[_images_of[c]]], of['larger'], 0.0, 0.0, 900.0, 700.0]
+    many = tile_layer['many/{z}/{x}/{y}.png', 'Tiles']
+    many.slots = 400
+    m = keep[tiles[of['larger'], many]]
+    c = show[_frame[200.0, '[]', '[]'], m, 0.0, 0.0, 900.0, 700.0]
+    len[_images_of[c]] eq 4
+    --- (the textures of the four that came are let go, and no others)
+    let_go = for a in c.asks
+        if a[0] eq 'deleteTexture'
+            1
+        else
+            0
+    sum[let_go] eq 4
+    forget_map['larger']
+
+--- (the page's answers are handed to the frame after they come: where
+--- another of a program's tabs is shown in it, the map hears none)
+test a_map_shown_again_asks_again_for_the_tiles_it_never_heard_of[]
+    forget_map['tabbed']
+    m = keep[tiles[at[of['tabbed'], 0.0, 0.0, 1.0], tile_layer['tab/{z}/{x}/{y}.png', 'Tiles']]]
+    c = show[_frame[0.0, '[]', '[]'], m, 0.0, 0.0, 900.0, 700.0]
+    asked = _images_of[c]
+    len[asked] eq 4
+    drawn = lory.end[c]
+    c = show[_frame[16.0, '[]', '[]'], of['tabbed'], 0.0, 0.0, 900.0, 700.0]
+    len[_images_of[c]] eq 0
+    drawn = lory.end[c]
+    drawn = lory.end[_frame[32.0, '[]', _come[asked]]]
+    drawn = lory.end[_frame[48.0, '[]', '[]']]
+    c = show[_frame[64.0, '[]', '[]'], of['tabbed'], 0.0, 0.0, 900.0, 700.0]
+    len[_images_of[c]] eq 4
+    forget_map['tabbed']
 
 test the_device_s_place_the_page_says_is_shown_on_the_map[]
     forget_map['here']

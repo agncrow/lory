@@ -21,15 +21,18 @@ struct Tile [x, y, z, wx, key, url, left, top, size]
 --- one of `subdomains` by the tile, `{r}`, `{-y}`), the words that credit
 --- its makers, the zooms it is shown at, the zooms its server has (a
 --- view zoomed past them scales the nearest), and the first of the page
---- objects its images are held in (`slots` of them)
+--- objects its images are held in (`slots` of them; a map gives each map
+--- on the page objects of its own, the next free ones after these where
+--- another map holds its images in them)
 struct Layer [template, subdomains, credit, lowest, highest, native_low, native_high, base, slots]
 
 --- the images a layer has asked for, one a slot: each one's address, its
---- state (0 empty, 1 asked, 2 come, 3 failed), when it came or was
---- asked (milliseconds), and when it was last drawn; each address's
---- slot; the slots asked for in this frame, with whether each held an
---- image before (whose texture the page lets go); and when tiles were
---- last asked for, and at which of the layer's zooms
+--- state (0 empty, 1 asked, 2 come, 3 failed, 4 given up, though it may
+--- yet come), when it came, failed or was asked (milliseconds), and when
+--- it was last drawn; each address's slot; the slots asked for in this
+--- frame, with whether each held an image before (whose texture the page
+--- lets go); and when tiles were last asked for, and at which of the
+--- layer's zooms
 struct Held [urls, states, since, used, slot_of, fresh, dropped, asked_at, asked_zoom]
 
 --- the layer of tiles at a template, credited to its makers, with
@@ -71,6 +74,24 @@ fn tile_zoom[t, zoom]
         return t.native_high
     z
 
+--- whether a view `w` by `h` CSS pixels at `zoom` may touch more tiles of
+--- zoom `tz` than the layer holds images of, wherever its middle is
+fn _too_many[t, tz, zoom, w, h]
+    size = 256.0 * geo.zoom_scale[zoom, tz]
+    rows = min[geo.world[tz] / 256.0, geo.ceil_whole[h / size] + 1.0]
+    (geo.ceil_whole[w / size] + 1.0) * rows gt t.slots
+
+--- the zoom a view of `w` by `h` CSS pixels at `zoom` takes its tiles
+--- from, `tz` being the one nearest its own: that one, or where a view so
+--- large may touch more of its tiles than the layer holds images of (4K
+--- at a half zoom), the first zoom out whose tiles are few enough, or the
+--- last the server has
+fn view_zoom[t, tz, zoom, w, h]
+    low = max[0.0, max[t.lowest, t.native_low]]
+    while tz - 1.0 gte low and _too_many[t, tz, zoom, w, h]
+        tz = tz - 1.0
+    tz
+
 --- the address of a tile: the template filled in for its column (in the
 --- world), row and zoom
 fn address[t, wx, y, z]
@@ -90,11 +111,13 @@ fn address[t, wx, y, z]
 --- from a layer, nearest its middle first, each where it is drawn in a
 --- view whose top left is the world's point (ox, oy) at that zoom
 fn tiles_for[t, lat, lng, zoom, w, h, ox, oy]
-    tiles_at[t, tile_zoom[t, zoom], lat, lng, zoom, w, h, ox, oy]
+    tiles_at[t, view_zoom[t, tile_zoom[t, zoom], zoom, w, h], lat, lng, zoom, w, h, ox, oy]
 
 --- the tiles of zoom `tz` (a whole zoom, or -1 for none) a view of a
 --- place at `zoom` needs: as `tiles_for`, the tiles' zoom given (a view
---- moving to another zoom draws the tiles of the zoom it goes to)
+--- moving to another zoom draws the tiles of the zoom it goes to; a view
+--- far finer than its own, tiny there, is given those about its middle:
+--- no more than the layer holds images of are ever drawn)
 fn tiles_at[t, tz, lat, lng, zoom, w, h, ox, oy]
     out = slice[[Tile[0, 0, 0, 0, '', '', 0.0, 0.0, 0.0]], 0, 0]
     if tz lt 0.0
@@ -105,6 +128,10 @@ fn tiles_at[t, tz, lat, lng, zoom, w, h, ox, oy]
     cy = geo.floor_whole[centre.y]
     hw = w / (scale * 2.0)
     hh = h / (scale * 2.0)
+    if _too_many[t, tz, zoom, w, h]
+        reach = 256.0 * geo.ceil_whole[sqrt[0.0 + t.slots]]
+        hw = min[hw, reach]
+        hh = min[hh, reach]
     x0 = geo.floor_whole[(cx - hw) / 256.0]
     y0 = geo.floor_whole[(cy - hh) / 256.0]
     x1 = geo.ceil_whole[(cx + hw) / 256.0] - 1.0
@@ -154,23 +181,40 @@ fn slot_of[h, url]
         return h.slot_of[url]
     -1
 
+--- an image the page answered for: come or failed, and the one its
+--- address is drawn from — one given up that comes after all is, unless
+--- the one asked for in its place has come already
+fn _answered[h, k, failed, when]
+    url = h.urls[k]
+    other = slot_of[h, url]
+    h.states[k] = 2
+    if failed
+        h.states[k] = 3
+    h.since[k] = when
+    if other lt 0
+        h.slot_of[url] = k
+    else if not failed and h.states[other] ne 2
+        h.slot_of[url] = k
+    h
+
 --- the images answered since the last frame taken in: each that came or
---- failed, and each asked for so long ago (15 s) that it is given up
-fn heard[h, t, said, when]
+--- failed, and each given up: one asked for 15 s ago, or (`unheard`:
+--- frames went by without the map, another of a program's tabs shown) one
+--- whose answer may have come then and gone unheard. One given up is
+--- asked for again where it is needed, in another slot, and drawn all the
+--- same if it comes
+fn heard[h, t, said, when, unheard = false]
     for s in said
         if s.what eq 'image' and s.id.ok
             n = int[0.0 + s.id]
             k = n - t.base
             if k gte 0 and k lt t.slots
-                if h.states[k] eq 1 and '`s.url`' eq h.urls[k]
-                    h.states[k] = 2
-                    if s.failed.ok
-                        h.states[k] = 3
-                    h.since[k] = when
+                if (h.states[k] eq 1 or h.states[k] eq 4) and '`s.url`' eq h.urls[k]
+                    h = _answered[h, k, s.failed.ok, when]
     for k in range[t.slots]
-        if h.states[k] eq 1 and when - h.since[k] gt 15000.0
-            h.states[k] = 3
-            h.since[k] = when
+        if h.states[k] eq 1 and (unheard or when - h.since[k] gt 15000.0)
+            h.states[k] = 4
+            h.slot_of = del[h.slot_of, h.urls[k]]
     h
 
 --- the slot a new image may take: an empty one, or else the one drawn
@@ -191,24 +235,38 @@ fn _free_slot[h, t, when]
     best
 
 --- the tiles that are not held each given a free slot (the image that
---- slot held let go), written down as asked for at `when`
+--- slot held let go), and those that failed a minute ago or more asked
+--- for again in theirs, written down as asked for at `when`. The tiles
+--- that are held are marked as drawn first: none of a view's own gives
+--- way to another of them, or a view of more tiles than there are slots
+--- would ask for them all over again at every frame. A texture whose image
+--- may yet come is not one the page is told to delete: the page would
+--- write the image, once it came, over whatever texture it drew from last
 fn asked[h, t, tiles, when]
     h.fresh = slice[[0], 0, 0]
     h.dropped = slice[[false], 0, 0]
+    h = drawn_at[h, tiles, when]
+    room = true
     for tile in tiles
-        if slot_of[h, tile.url] lt 0
+        k = slot_of[h, tile.url]
+        ask = false
+        if k gte 0
+            ask = h.states[k] eq 3 and when - h.since[k] gte 60000.0
+        else if room
             k = _free_slot[h, t, when]
-            if k gte 0
-                had = h.states[k] eq 2 or h.states[k] eq 3
-                if h.urls[k] ne ''
-                    h.slot_of[h.urls[k]] = -1
-                h.urls[k] = tile.url
-                h.states[k] = 1
-                h.since[k] = when
-                h.used[k] = when
-                h.slot_of[tile.url] = k
-                h.fresh = push[h.fresh, k]
-                h.dropped = push[h.dropped, had]
+            room = k gte 0
+            ask = room
+        if ask
+            had = h.states[k] eq 2 or h.states[k] eq 3
+            if slot_of[h, h.urls[k]] eq k
+                h.slot_of = del[h.slot_of, h.urls[k]]
+            h.urls[k] = tile.url
+            h.states[k] = 1
+            h.since[k] = when
+            h.used[k] = when
+            h.slot_of[tile.url] = k
+            h.fresh = push[h.fresh, k]
+            h.dropped = push[h.dropped, had]
     h
 
 --- nothing asked for in this frame (a view on the move asks for its
@@ -226,6 +284,14 @@ fn asks_for[c, h, t]
         if h.dropped[i]
             c = lory.ask[c, ['deleteTexture', '#`t.base + k`']]
         c = lory.load_image[c, t.base + k, h.urls[k]]
+    c
+
+--- the images held let go, as a map does whose tiles are to be held in
+--- other page objects: the texture of each that came or failed deleted
+fn let_go[c, h, base]
+    for k in range[len[h.states]]
+        if h.states[k] eq 2 or h.states[k] eq 3
+            c = lory.ask[c, ['deleteTexture', '#`base + k`']]
     c
 
 --- how opaque a tile that came at `since` is drawn at `when`: it fades
@@ -360,3 +426,117 @@ test an_image_is_asked_for_once_and_held_when_it_comes[]
     h.states[k] eq 2
     _opacity[h.since[k], 250.0] eq 0.5
     _opacity[h.since[k], 500.0] eq 1.0
+
+--- a page's answer for the image `url` asked for as object `n`
+fn _come[n, url]
+    '{"what": "image", "id": `n`, "url": "`url`", "width": 256, "height": 256}'
+
+fn _failed[n, url]
+    '{"what": "image", "id": `n`, "url": "`url`", "failed": "the image did not load"}'
+
+--- what the page said, as a frame hands it
+fn _said[answers]
+    listed = join[answers, ', ']
+    json['[`listed`]']
+
+--- its answers for every image held in objects from 40000 on
+fn _all_come[h]
+    out = slice[[''], 0, 0]
+    for k in range[len[h.urls]]
+        out = push[out, _come[40000 + k, h.urls[k]]]
+    _said[out]
+
+test a_view_of_more_tiles_than_are_held_asks_for_each_only_once[]
+    t = layer['{z}/{x}/{y}', '']
+    t.slots = 4
+    h = held_none[t.slots]
+    --- (16 tiles, the four nearest the middle held)
+    tiles = tiles_at[t, 2.0, 0.0, 0.0, 2.0, 1024.0, 1024.0, 0.0, 0.0]
+    len[tiles] eq 16
+    h = asked[h, t, tiles, 100.0]
+    len[h.fresh] eq 4
+    for k in range[4]
+        slot_of[h, tiles[k].url] gte 0
+    h = heard[h, t, _all_come[h], 200.0]
+    for n in range[5]
+        again = asked[h, t, tiles, 300.0 + 16.0 * n]
+        len[again.fresh] eq 0
+
+test a_view_too_large_for_its_tiles_takes_those_of_the_zoom_out[]
+    t = openstreetmap[]
+    --- (4K at a whole zoom touches 160 tiles at most, as many as are held)
+    view_zoom[t, 10.0, 10.0, 3840.0, 2160.0] eq 10.0
+    --- (and at a half, 299 of the zoom in)
+    view_zoom[t, 10.0, 9.5, 3840.0, 2160.0] eq 9.0
+    len[tiles_for[t, 40.0, 0.0, 9.5, 3840.0, 2160.0, 0.0, 0.0]] lte t.slots
+    --- (never past the last the server has, nor where the layer has none)
+    t.native_low = 10.0
+    view_zoom[t, 10.0, 9.5, 3840.0, 2160.0] eq 10.0
+    view_zoom[t, -1.0, 20.0, 3840.0, 2160.0] eq -1.0
+
+test tiles_far_finer_than_the_view_are_counted_only_about_its_middle[]
+    t = layer['{z}/{x}/{y}', '']
+    t.native_low = 12.0
+    --- (a view of the world at zoom 2 would touch 16 million)
+    tiles = tiles_for[t, 0.0, 0.0, 2.0, 800.0, 600.0, 0.0, 0.0]
+    len[tiles] gte t.slots
+    len[tiles] lt 1000
+
+test an_image_that_failed_is_asked_for_again_a_minute_later[]
+    t = layer['{z}/{x}/{y}', '']
+    tiles = tiles_for[t, 0.0, 0.0, 0.0, 256.0, 256.0, 0.0, 0.0]
+    h = asked[held_none[t.slots], t, tiles, 100.0]
+    h = heard[h, t, _said[[_failed[40000, '0/0/0']]], 200.0]
+    h.states[0] eq 3
+    h = asked[h, t, tiles, 60000.0]
+    len[h.fresh] eq 0
+    h = asked[h, t, tiles, 60200.0]
+    len[h.fresh] eq 1
+    h.fresh[0] eq 0
+    h.dropped[0]
+    h.states[0] eq 1
+
+test an_image_given_up_is_asked_for_again_and_taken_if_it_comes_after_all[]
+    t = layer['{z}/{x}/{y}', '']
+    tiles = tiles_for[t, 0.0, 0.0, 0.0, 256.0, 256.0, 0.0, 0.0]
+    h = asked[held_none[t.slots], t, tiles, 100.0]
+    none = _said[slice[[''], 0, 0]]
+    h = asked[heard[h, t, none, 15000.0], t, tiles, 15000.0]
+    len[h.fresh] eq 0
+    h = asked[heard[h, t, none, 15200.0], t, tiles, 15200.0]
+    --- (in another slot: the page may yet write the first into its own)
+    len[h.fresh] eq 1
+    h.fresh[0] eq 1
+    slot_of[h, '0/0/0'] eq 1
+    one = _said[[_come[40000, '0/0/0']]]
+    two = _said[[_come[40001, '0/0/0']]]
+    first = heard[h, t, one, 15300.0]
+    slot_of[first, '0/0/0'] eq 0
+    first.states[0] eq 2
+    --- (the second, come after it, is not taken for it; come before, it is)
+    both = heard[first, t, two, 15400.0]
+    slot_of[both, '0/0/0'] eq 0
+    turned = heard[heard[h, t, two, 15300.0], t, one, 15400.0]
+    slot_of[turned, '0/0/0'] eq 1
+
+test an_answer_unheard_while_the_map_was_not_shown_is_asked_for_again[]
+    t = layer['{z}/{x}/{y}', '']
+    tiles = tiles_for[t, 0.0, 0.0, 0.0, 256.0, 256.0, 0.0, 0.0]
+    h = asked[held_none[t.slots], t, tiles, 100.0]
+    none = _said[slice[[''], 0, 0]]
+    len[asked[heard[h, t, none, 2000.0], t, tiles, 2000.0].fresh] eq 0
+    len[asked[heard[h, t, none, 2000.0, true], t, tiles, 2000.0].fresh] eq 1
+
+test an_address_whose_image_gave_way_is_forgotten[]
+    t = layer['{z}/{x}/{y}', '']
+    t.slots = 4
+    h = held_none[t.slots]
+    n = 0
+    while n lt 20
+        tiles = tiles_at[t, 8.0, 0.0, -170.0 + 10.0 * n, 8.0, 256.0, 256.0, 0.0, 0.0]
+        h = asked[h, t, tiles, 1000.0 * n]
+        h = heard[h, t, _all_come[h], 1000.0 * n + 500.0]
+        n = n + 1
+    --- (the addresses of the four images held, and the empty one a map
+    --- without any starts with)
+    len[keys[h.slot_of]] eq 5
