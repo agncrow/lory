@@ -94,8 +94,9 @@ struct Passed [at, verts, downs, let_go, dropped, was]
 --- a finger set down where windows scroll: the window it moves (none till
 --- it has gone far enough to say which: a tap trembles), the finger's id,
 --- how far down it was last (where it was set down, till then), whether it
---- moves the window, and how far across it was set down
-struct Pan [id, finger, y, going, x]
+--- moves the window, how far across it was set down, and whether it was on
+--- a control that goes across itself (`pans`)
+struct Pan [id, finger, y, going, x, across]
 
 --- a window that scrolls: its box on the canvas, how far it is scrolled
 --- and how far it scrolls (CSS pixels), and the boxes in which the pointer
@@ -2809,12 +2810,13 @@ fn _turned[p, id, x, y, w, h, most]
             at = max[0.0, min[most, at + e.dy * lory.px[p.c] / s]]
         if e.device eq 'touch'
             if e.on eq 'down' and most gt 0.0 and _inside[e.x, e.y, x, y, w, h]
-                held.pan = Pan['', e.id, e.y, false, e.x]
+                held.pan = Pan['', e.id, e.y, false, e.x, false]
             if e.on eq 'move' and held.pan.finger eq e.id
                 held = _set_out[held, id, e, x, y, w, h, 8.0 * s]
                 if held.pan.id eq id
                     at = max[0.0, min[most, at + (held.pan.y - e.y) / s]]
-                    held.pan = Pan[id, e.id, e.y, true, held.pan.x]
+                    held.pan.y = e.y
+                    held.pan.going = true
                     held.press = ''
     at = max[0.0, min[most, at]]
     --- (held only of a window that is not at its beginning)
@@ -2854,15 +2856,20 @@ fn _its_wheel[passed, id, e]
 --- a finger's pan taken by this window, where it is the one to answer it,
 --- once the finger has gone `least` up or down, and further so than
 --- across: a swipe across a carousel does not take the page along by its
---- few pixels down. (Each window asks for itself: given out to another, a
---- pan had gone to a list of the page before, and the finger moved nothing
---- until it was lifted)
+--- few pixels down, and one that began across is the carousel's to its
+--- end, wherever it turns. (Each window asks for itself: given out to
+--- another, a pan had gone to a list of the page before, and the finger
+--- moved nothing until it was lifted)
 fn _set_out[held, id, e, x, y, w, h, least]
     pan = held.pan
     by = pan.y - e.y
     if e.device ne 'touch' or e.on ne 'move' or pan.finger ne e.id or pan.id ne ''
         return held
-    if abs[by] lt least or abs[by] lte abs[e.x - pan.x]
+    over = abs[e.x - pan.x]
+    if over gte least and abs[by] lte over and pan.across
+        held.pan = _no_pan[]
+        return held
+    if abs[by] lt least or abs[by] lte over
         return held
     if _inside[pan.x, pan.y, x, y, w, h] and _whose_turn[held.passed, id, pan.x, pan.y, by] eq id
         held.pan.id = id
@@ -3660,7 +3667,9 @@ fn _drawn[p, n, x, y, w, h]
         for e in lory.events[p.c]
             if e.on eq 'down' and _inside[e.x, e.y, x, y, w, h]
                 held.focus = n.id
-                if _opt[n, 'pans', ''] ne 'y'
+                if _opt[n, 'pans', ''] eq 'y'
+                    held.pan.across = true
+                else
                     held.pan = _no_pan[]
         p.held = held
         p.order = push[p.order, n.id]
@@ -3719,7 +3728,7 @@ fn _fresh[]
     Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, ''], '', '', _no_pan[], '']
 
 fn _no_pan[]
-    Pan['', '', 0.0, false, 0.0]
+    Pan['', '', 0.0, false, 0.0, false]
 
 fn _no_areas[]
     slice[[Area['', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [[0.0, 0.0, 0.0, 0.0]]]], 0, 0]
@@ -3901,9 +3910,11 @@ fn _kept_touched[p, k, x, y]
                 return true
     if k.busy or _held_in[p.held, k.boxes]
         return true
-    --- (a finger set down on it: its moves say which window it draws along)
+    --- (a finger set down on it: its moves say which window it draws along,
+    --- and once that is said only the part that holds the window is laid
+    --- for it)
     pan = p.held.pan
-    if pan.finger ne '' and _inside[pan.x, pan.y, x, y, k.w, k.h]
+    if pan.finger ne '' and pan.id eq '' and _inside[pan.x, pan.y, x, y, k.w, k.h]
         return true
     for e in lory.events[p.c]
         if (e.on eq 'down' or e.on eq 'up' or e.on eq 'wheel') and _inside[e.x, e.y, x, y, k.w, k.h]
@@ -6314,6 +6325,47 @@ test a_finger_stays_with_the_list_it_moves[]
     for e in [_finger['move', x, y - 30.0], _finger['move', x, y - 45.0], _finger['up', x, y - 45.0]]
         show[_frame_of[_in_one[[e]], '[]'], ended]
     show[_still[], ended].boxes['in:round_own|rest_of_it'][4] eq 0.0
+
+--- a swipe that began across a carousel is its own to the end, wherever it
+--- turns: the page had taken the finger from it halfway, and leapt
+test a_swipe_that_turns_down_stays_the_carousels[]
+    strip = drawn['strip_of_it', 0.0, 300.0, 100.0, _listening]
+    strip.opts['pans'] = 'y'
+    tree = scroll['page_of_it', 200.0, [strip, area['under_strip', 100.0, 600.0]]]
+    b = show[_still[], tree].boxes['strip_of_it']
+    x = b[0] + 100.0
+    y = b[1] + 80.0
+    for e in [_finger['down', x, y], _finger['move', x - 40.0, y - 5.0], _finger['move', x - 42.0, y - 50.0], _finger['up', x - 42.0, y - 50.0]]
+        show[_frame_of[_in_one[[e]], '[]'], tree]
+    show[_frame_of['[]', '[]'], tree].boxes['in:page_of_it|under_strip'][4] eq 0.0
+    unfocus[]
+
+--- a painter that counts how often it is called
+fn _counting[d]
+    remember['test/laid', Told[_laid_times[] + 1.0, _no_told[]]]
+    d
+
+fn _laid_times[]
+    recall['test/laid', Told[0.0, _no_told[]]].num
+
+--- a finger that scrolls a page of kept parts lays none of them anew for
+--- passing over it
+test a_finger_that_scrolls_lays_no_kept_part_anew[]
+    parts = slice[[text['']], 0, 0]
+    for i in range[4]
+        parts = push[parts, kept_as[column[[drawn['', 0.0, 200.0, 100.0, _counting]]], 'counted `i`', '1']]
+    tree = scroll['page_of_parts', 200.0, parts]
+    x = 40.0
+    y = 160.0
+    for e in [_finger['down', x, y], _finger['move', x, y - 20.0]]
+        show[_frame_of[_in_one[[e]], '[]'], tree]
+    before = _laid_times[]
+    before gt 0.0
+    for i in range[5]
+        show[_frame_of[_in_one[[_finger['move', x, y - 30.0 - 10.0 * i]]], '[]'], tree]
+    _laid_times[] eq before
+    show[_frame_of[_in_one[[_finger['up', x, y - 70.0]]], '[]'], tree]
+    forget['test/laid']
 
 --- two controls a program gave one id do not hold the focus between them
 test shift_tab_leaves_two_controls_of_one_id[]
