@@ -235,6 +235,19 @@ elif [ -e "$work/broken_app/generated" ] || [ -e "$work/broken_app/myna.json" ];
 else
   grep -c '^fault:' "$work/refused.txt" | sed 's/^/   refused, faults said: /'
 fi
+
+echo "== a Build that cannot keep the manifest, or write a file, says so"
+mkdir -p "$work/shut/custom"
+cp tests/trial/custom/*.co "$work/shut/custom/"
+printf '{\n  "name": "sim",\n<<<<<<< ours\n' > "$work/shut/myna.json"
+cp "$work/shut/myna.json" "$work/half.json"
+if "$CROW" run -i generate.co tests/trial/design "$work/shut" "$KIT" > "$work/shut.txt" 2>&1 || ! grep -q '^fault: .*myna.json is not JSON' "$work/shut.txt" \
+  || ! cmp -s "$work/half.json" "$work/shut/myna.json" || [ -e "$work/shut/generated" ]; then
+  echo "   NOT refused over a myna.json with a merge left in it:"; cat "$work/shut.txt"; status=1
+else
+  echo "   refused over a myna.json with a merge left in it, which is left as it is"
+fi
+rm -f "$work/shut/myna.json"
 echo "== a new app, standing alone and hosted by Myna (new.co), each built"
 "$CROW" run -i new.co "$work/alone" --id shop --name Shop --port 3968 --host none --devices web,phone,vr --myna "$MYNA" --magpie "$MAGPIE" --kit "$KIT" > "$work/new.txt" 2>&1 || { echo "   NOT made:"; cat "$work/new.txt"; status=1; }
 "$CROW" run -i generate.co "$work/alone/design" "$work/alone" > "$work/built.txt" 2>&1 || { echo "   NOT built:"; cat "$work/built.txt"; status=1; }

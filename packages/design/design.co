@@ -10582,6 +10582,23 @@ fn manifest_read[t]
         return json['{}']
     return m
 
+--- why the manifest an app holds is not written over ('' where it may be,
+--- or there is none): what a reader saved in one that cannot be read, or
+--- is not JSON (half written, a merge left in it), would be lost with it
+fn manifest_fault[target]
+    path = '`target`/myna.json'
+    if not exists[path]
+        return ''
+    t = read[path]
+    if not t.ok
+        return '`path` cannot be read, and what a reader saved in it would be lost: `t.reason`'
+    if trim[t] eq ''
+        return ''
+    m = json[t]
+    if not m.ok
+        return '`path` is not JSON, and what a reader saved in it would be lost: mend it, or remove it to begin from app.yaml again'
+    return ''
+
 --- the place of a manifest's dashboard by its name, -1 for none
 fn board_place[m, name]
     xs = listed[m, 'dashboards']
@@ -10786,6 +10803,10 @@ fn manifest_over[described, before]
 fn manifest_kept[described, before, last]
     now_m = manifest_read[before]
     last_m = manifest_read[last]
+    --- (with no manifest there, none of what the last Build wrote was
+    --- taken out of one: app.yaml's settings and jobs, as at the first)
+    if trim[before] eq ''
+        last_m = now_m
     designed = designed_boards[described]
     boards = no_texts[]
     pages = listed[described, 'pages']
@@ -10834,7 +10855,7 @@ fn manifest_notes[described, before, last]
     found = no_texts[]
     now_m = manifest_read[before]
     last_m = manifest_read[last]
-    if before eq ''
+    if trim[before] eq ''
         return found
     designed = designed_boards[described]
     pages = listed[described, 'pages']
@@ -11750,6 +11771,10 @@ fn built[design, target, kit_said]
     app_made = made_of[described]
     if app_made.alone and port eq 0
         faults = push[faults, 'the app stands alone and names no port to be served on (serve: port)']
+    --- (where Build writes the manifest: one there that would be lost)
+    has_manifest = (port gt 0 or hosted_by_myna[described]) and app_made.myna
+    if has_manifest and manifest_fault[target] ne ''
+        faults = push[faults, manifest_fault[target]]
     hands = slice[[HandPage['', '', '']], 0, 0]
     i = 0
     while i lt n_of[described, 'pages']
@@ -11861,7 +11886,7 @@ fn built[design, target, kit_said]
         else
             w3 = write['`target`/main.co', main_code_at_start[tx[described, 'name'], port, routes, parts, urls, hands, timing, opening, start_lines[design, sources, samples, kept]]]
         wrote = push[wrote, '`target`/main.co']
-    if (port gt 0 or hosted_by_myna[described]) and app_made.myna
+    if has_manifest
         before = ''
         if exists['`target`/myna.json']
             was = read['`target`/myna.json']
@@ -12980,6 +13005,25 @@ test a_rebuild_changes_no_byte_of_the_manifest_and_keeps_saved_settings[]
     saved = replace[saved, '"span": "All"', '"pinned": "AAPL",\n    "span": "All"']
     manifest_over[app, saved] eq saved
     assert['        {"title": "Rows", "draw": "table", "query": {"verb": "run", "table": "t", "k": "5"}}\n      ]\n    }' in first, first]
+
+test a_manifest_that_is_not_there_or_not_json_loses_nothing[]
+    d = '.crow/manifest_test'
+    gone = rm[d]
+    made = mkdir[d]
+    assert[manifest_fault[d] eq '', 'none there: nothing to lose']
+    half = write['`d`/myna.json', '{"name": "a", "dashboards": [']
+    assert['`d`/myna.json is not JSON, and what a reader saved in it would be lost' in manifest_fault[d], manifest_fault[d]]
+    none = write['`d`/myna.json', '\n']
+    assert[manifest_fault[d] eq '', 'one of no words holds nothing']
+    --- (one removed since the last Build is written as at the first, its
+    --- settings and its schedules with it)
+    app = kept_app['    - id: p\n      label: P\n      route: /p\n']
+    first = manifest_code[app]
+    whole = write['`d`/myna.json', first]
+    assert[manifest_fault[d] eq '', 'one that Build wrote']
+    manifest_kept[app, '', first] eq first
+    assert[len[manifest_notes[app, '', first]] eq 0, 'and nothing is said of it']
+    gone2 = rm[d]
 
 --- the manifest of two pages, a schedule and a setting, as app.yaml says
 --- it, and as Myna saves into it while the app runs: the first page's
