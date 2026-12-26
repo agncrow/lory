@@ -1087,7 +1087,7 @@
   // a flow's file's lines: those up to `flow:`, then each part under it (a key at two spaces and
   // the lines under it)
   function file_parts(text) {
-    const lines = String(text || '').replace(/\n$/, '').split('\n'), head = [], parts = [];
+    const lines = String(text || '').replace(/^\uFEFF|\n$/g, '').split('\n'), head = [], parts = [];
     let i = 0;
     while (i < lines.length && lines[i] !== 'flow:') head.push(lines[i++]);
     if (i < lines.length) head.push(lines[i++]);

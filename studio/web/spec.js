@@ -63,17 +63,24 @@
   // so a file means the same to the page and to Build.
 
   // a line without its comment: a `#` at its start or after a space, outside quotes. A quote opens
-  // only where a value may start (after a space, [, { or a comma): the apostrophe of
-  // `Reader's choice # as asked` is a letter of its word. In "…" a \ takes the character after it along
+  // only where a value may begin (`begins`: at the line's start, after an item's dash or a key's
+  // colon, and in a value on one line, `depth` brackets in, after a bracket, a comma or a colon): the
+  // apostrophes of `Reader's choice # as asked` and `rock 'n roll # as asked` are letters of their
+  // words. In "…" a \ takes the character after it along
+  const gap = (c) => c === ' ' || c === '\t';
   function uncommented(s) {
-    let q = '', prev = ' ';
+    let q = '', prev = ' ', begins = true, depth = 0;
     for (let i = 0; i < s.length; i++) {
       const c = s[i];
       if (q) {
         if (q === '"' && c === '\\') i++;
         else if (c === q) { if (q === "'" && s[i + 1] === "'") i++; else q = ''; }
-      } else if ((c === '"' || c === "'") && ' \t[{,'.includes(prev)) q = c;
-      else if (c === '#' && (prev === ' ' || prev === '\t')) return s.slice(0, i);
+      } else if (begins && (c === '"' || c === "'")) { q = c; begins = false; }
+      else if (c === '#' && gap(prev)) return s.slice(0, i);
+      else if (begins && (c === '[' || c === '{')) depth++;
+      else if (depth && (c === ']' || c === '}')) { depth--; begins = false; }
+      else if (depth && (c === ',' || c === ':')) begins = true;
+      else if (!gap(c)) begins = gap(s[i + 1]) && (c === ':' || (c === '-' && begins));
       prev = c;
     }
     return s;
@@ -188,7 +195,8 @@
   // [from, to)}, and keep.flows, for each one on one line, how it is written: `flow`)
   function parse(text, keep) {
     const lines = [];
-    String(text).replace(/\r/g, '').split('\n').forEach((raw, i) => {
+    // (nor is a byte-order mark, which some editors write before the first line, a part of it)
+    String(text).replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n').forEach((raw, i) => {
       if (/\t/.test(raw.match(/^\s*/)[0])) fail(i + 1, 'a tab indents this line: use spaces');
       const s = uncommented(raw).replace(/\s+$/, '');
       if (s.trim() === '' || s.trim() === '---') return;
@@ -357,6 +365,7 @@
   // A file read and given back unchanged is the same text, byte for byte. A text that cannot be
   // read is not written over (it throws, as `parse`; null where the lines are written by `custom`).
   function rewrite(text, value, custom) {
+    if (String(text)[0] === '\uFEFF') { const made = rewrite(text.slice(1), value, custom); return made === null ? null : text[0] + made; }
     const keep = { spans: new Map(), flows: new Map(), lines: [] };
     let old;
     try { old = parse(text, keep); } catch (e) { if (custom) return null; throw e; }
@@ -376,14 +385,14 @@
     const tops = (spans, stays) => headed(spans.map((span, n) => (n ? above(span[0]) : [])), (n) => raw[line(spans[n][0])].search(/\S/), stays);
     // (a value that changed on line `i`: `head` what its line starts with, up to the value, `made` its
     // lines as the writer writes them, the value after `skip` characters. The comment at the end of
-    // the line stays; a word with a quote left open, which would take it in, is quoted)
+    // the line stays; a word with a quote inside it, after a space or a comma, is quoted before one)
     function changed(i, o, v, head, made, skip) {
       const l = raw[line(i)], rest = l.slice(uncommented(l).trimEnd().length), tail = rest.includes('#') ? rest : /\r$/.test(rest) ? '\r' : '';
       const lead = head.replace(/[:-]$/, '$& ');
       let first = made[0];
       if (alike(o, v) && flows.has(o)) { first = lead + over(o, v); made = [first]; }
       else if (made.length === 1) first = (lead + first.slice(skip).trim()).trimEnd();
-      if (tail && typeof v === 'string' && uncommented(first + tail).trimEnd() !== first) first = lead + quote(v);
+      if (tail && typeof v === 'string' && first === lead + v && /[\s,[{]["']/.test(v)) first = lead + quote(v);
       out.push(first + tail, ...made.slice(1));
     }
     // (a map or a list on one line written over the one it was)

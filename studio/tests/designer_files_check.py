@@ -9,7 +9,9 @@ reader (yaml.co, run interpreted by a small program made in FOLDER).
 
 1. READ: texts a person may write in a design's file (an apostrophe before a
    comment, `1e3`, `Null`, a \\ before a quote's end, a key that starts with a
-   digit or is named `constructor`) are read alike by both.
+   digit or is named `constructor`) are read alike by both. MEANT: others are
+   read by spec.js as they are meant: a quote inside a plain word, a list at
+   its key's own column, a byte-order mark.
 2. WORDS: words that YAML would take for something else (`1e3`, `Status:`,
    `a, b` in a list, two lines) are written in every place a file may hold
    one, and both read back the word that was given.
@@ -45,6 +47,17 @@ READ = [
     'm: { "a b": 1, \'c\': 2 }\n', 'm: {a:b, c:1}\n', 'm: { a: , b: 1 }\n', 'm: [a, b,]\n', 'a: 1\t# one\n', 'a: b\t#c\n',
     'a: [+5, .5, 5., 1e3, 1E-3, 007, -1.5e+3, 12:30, 2026-11-14, 0x1F, 1_000]\n', 'a: [True, TRUE, FALSE, Null, NULL, ~, yes, no]\n',
     'a: 1\r\nb:\r\n  - x\r\n  - y: 2\r\n', 'a: x\u2028y\n', 'l:\n  -\n    a: 1\n    b: 2\n  - c\n', 'a: http://x.y/z#w\n',
+]
+
+# (a text, and the value it holds: yaml.co's own tests hold it to the same)
+MEANT = [
+    ("a: rock 'n roll # a comment\n", {'a': "rock 'n roll"}), ('a: a "word # a comment\n', {'a': 'a "word'}),
+    ("a: it's 5 o'clock, 'twas # a comment\n", {'a': "it's 5 o'clock, 'twas"}),
+    ('a: {"k":"x # y", z: \'v # w\'} # a comment\n', {'a': {'k': 'x # y', 'z': 'v # w'}}),
+    ("a: ['x # y', it's, \"z # w\"] # a comment\n", {'a': ['x # y', "it's", 'z # w']}),
+    ('- \'a # b\' # c\n- k: "d # e" # f\n-   \'g # h\'\n', ['a # b', {'k': 'd # e'}, 'g # h']),
+    ('l:\n- id: a\n  t:\n  - x\n  u: 1\n- id: b\nm: 2\n', {'l': [{'id': 'a', 't': ['x'], 'u': 1}, {'id': 'b'}], 'm': 2}),
+    ('\ufeffa: x\nb:\t2\n', {'a': 'x', 'b': 2}),
 ]
 
 WORDS = [
@@ -95,6 +108,9 @@ KEPT = [
     ('a map and a list emptied', 'a: { x: 1 }\nm:\n  y: 1\nl:\n  - 1\nb: 2\n', 'v.a = {}; v.m = {}; v.l = []', 'a: {}\nm: {}\nl: []\nb: 2\n'),
     ('Windows line ends', 'a: 1\r\nl:\r\n  - id: a\r\n    n: 1\r\n# end\r\nb: 2\r\n', 'v.l[0].n = 5; v.c = 3', 'a: 1\r\nl:\r\n  - id: a\r\n    n: 5\r\n# end\r\nb: 2\r\nc: 3\r\n'),
     ('no line end at the end', 'a: 1\nb: 2', 'v.a = 3', 'a: 3\nb: 2'),
+    ('a byte-order mark', '\ufeffa: 1 # one\nb: 2\n', 'v.a = 3', '\ufeffa: 3 # one\nb: 2\n'),
+    ('a list at its key\'s own column', 'l:\n- id: a # one\n  n: 1\n# about b\n- id: b\nz: 1\n', "v.l[0].id = 'q'; v.l.push({ id: 'c' })", 'l:\n- id: q # one\n  n: 1\n# about b\n- id: b\n- id: c\nz: 1\n'),
+    ('the comment after a word with a quote inside', "a: rock 'n roll # one\nb: jazz # two\n", "v.a = 'jazz'; v.b = \"rock 'n roll\"", 'a: jazz # one\nb: "rock \'n roll" # two\n'),
     ('a file of comments alone', '# what this is for\n\n# and more\n', 'v.x = 1', '# what this is for\n\n# and more\nx: 1\n'),
 ]
 
@@ -102,6 +118,7 @@ RUN = r'''(async (given) => {
   const S = window.LorySpec, F = window.LoryFlow, cl = (v) => JSON.parse(JSON.stringify(v)), j = JSON.stringify, bad = [];
   const read = (t) => { try { return { v: S.parse(t) }; } catch (e) { return { refused: e.message }; } };
   const texts = given.read.map((t) => ({ t, mine: read(t) }));
+  for (const [t, want] of given.meant) { const got = read(t); if (j(got.v) !== j(want)) bad.push(j(t) + ' is read by the page as ' + (got.refused || j(got.v))); }
   const places = PLACES, words = [];
   for (const [place, [make, find]] of Object.entries(places)) for (const w of given.words) {
     let t = '', got;
@@ -197,7 +214,7 @@ def main():
             tab.evaluate('(0, eval)(%s); 1' % json.dumps(studio.read(os.path.join(STUDIO, 'web', name)).replace("'use strict';", '')))
             if name == 'spec.js':
                 tab.evaluate('window.S = window.LorySpec; 1')
-        given = {'read': READ, 'words': WORDS, 'kept': KEPT, 'files': files}
+        given = {'read': READ, 'meant': MEANT, 'words': WORDS, 'kept': KEPT, 'files': files}
         got = json.loads(tab.evaluate('(%s)(%s)' % (RUN.replace('PLACES', PLACES), json.dumps(given)), timeout=120))
     finally:
         chrome.close()
@@ -222,8 +239,8 @@ def main():
             bad.append('%s is read by the page as %s, by the design package as %s' % (f['name'], mine.get('refused') or 'a value', why or 'another'))
     for b in bad:
         print('FAIL: ' + b)
-    print('%s: %d texts read alike, %d words in %d places, %d files kept as wanted, %d files of %d designs (%d values changed), in %.0f s' % (
-        '%d wrong' % len(bad) if bad else 'PASS', len(READ), len(WORDS), len(find), len(KEPT), len(files), len(folders), got['changes'], time.time() - began))
+    print('%s: %d texts read alike, %d as meant, %d words in %d places, %d files kept as wanted, %d files of %d designs (%d values changed), in %.0f s' % (
+        '%d wrong' % len(bad) if bad else 'PASS', len(READ), len(MEANT), len(WORDS), len(find), len(KEPT), len(files), len(folders), got['changes'], time.time() - began))
     return 1 if bad else 0
 
 
