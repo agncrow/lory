@@ -3,7 +3,9 @@
 --- picks. A press on a legend item hides its dataset (in a pie, a
 --- doughnut or a polar area, its value) and a second press shows it
 --- again; the pointer over a mark shows its tooltip; data picked anew
---- moves the marks to their new places, animated. The
+--- moves the marks to their new places, animated. A page too short for
+--- its cards scrolls them under the header: by the wheel or a headset's
+--- thumbstick, a finger's drag, or the page keys. The
 --- line beside the select is a sparkline, a chart in gui's tree
 --- (`charts.drawn`); the gallery's charts are each read from a JSON
 --- configuration (`charts.of`) and drawn straight onto the canvas
@@ -16,13 +18,15 @@ use lory.icons
 use kite.charts
 use math as maths
 
---- what the reader has picked and done: the data the charts show, and
---- what the charts last told
-struct App [picked, said]
+--- what the reader has picked and done: the data the charts show, what
+--- the charts last told, how far the cards are scrolled (CSS pixels), the
+--- height a finger dragging them was last at (-1: none is), and the box
+--- the select's choices were last drawn in (left, top, width, height)
+struct App [picked, said, scroll, held, choices]
 
 --- the app as it opens: the sales, and what may be done
 fn fresh[]
-    App['Sales', 'A press on a legend item hides its dataset; the pointer over a mark shows its tooltip.']
+    App['Sales', 'A press on a legend item hides its dataset; the pointer over a mark shows its tooltip.', 0.0, -1.0, [0.0, 0.0, 0.0, 0.0]]
 
 --- ---- the data ----
 
@@ -240,6 +244,69 @@ fn card_box[wide, tall, n, i]
     row = floor[(0.0 + i) / (0.0 + columns)]
     [_margin[] + column * (w + _gap[]), top + row * (h + _gap[]), w, h]
 
+--- how far the `n` cards of such a page scroll: until the last one's
+--- foot is on it
+fn furthest[wide, tall, n]
+    if n eq 0
+        return 0.0
+    foot = card_box[wide, tall, n, n - 1]
+    max[0.0, foot[1] + foot[3] + _margin[] - tall]
+
+--- where the header ends, in CSS pixels from the page's top
+fn _under_head[]
+    _margin[] + _head[]
+
+--- the app after the frame's input has scrolled the cards, no further than
+--- `most`: the wheel (or a headset's thumbstick, which Lory turns into
+--- it), a finger dragged below the header, and the page keys while no
+--- control has the focus
+fn scrolled[a0, c, most]
+    a = a0
+    s = lory.px[c]
+    page = _css[lory.height[c], s] - _under_head[] - 2.0 * _gap[]
+    keyed = gui.focused_id[] eq ''
+    for ev in lory.events[c]
+        y = _css[ev.y, s]
+        if ev.on eq 'wheel'
+            a.scroll = a.scroll + ev.dy
+        if ev.on eq 'down' and ev.device eq 'touch' and y gt _under_head[]
+            a.held = y
+        if ev.on eq 'move' and a.held gte 0.0
+            a.scroll = a.scroll + a.held - y
+            a.held = y
+        if ev.on eq 'up' or ev.on eq 'leave'
+            a.held = -1.0
+        if ev.on eq 'key' and keyed
+            if ev.key eq 'PageDown' or ev.key eq ' '
+                a.scroll = a.scroll + page
+            if ev.key eq 'PageUp'
+                a.scroll = a.scroll - page
+            if ev.key eq 'Home'
+                a.scroll = 0.0
+            if ev.key eq 'End'
+                a.scroll = most
+    a.scroll = min[max[a.scroll, 0.0], most]
+    a
+
+--- whether a place on the page (canvas pixels) is the cards': below the
+--- header, and not under the select's choices, which stand over them
+fn _on_cards[a, x, y, s]
+    b = a.choices
+    under = x gte b[0] * s and x lt (b[0] + b[2]) * s and y gte b[1] * s and y lt (b[1] + b[3]) * s
+    y gt _under_head[] * s and not under
+
+--- the canvas as the cards are given it: the pointer where it is theirs,
+--- and what it did there
+fn _cards_canvas[c0, a, s]
+    c = c0
+    c.there = c.there and _on_cards[a, c.px, c.py, s]
+    out = slice[c.events, 0, 0]
+    for ev in c.events
+        if _on_cards[a, ev.x, ev.y, s]
+            out = push[out, ev]
+    c.events = out
+    c
+
 --- what drawing the page answers: the canvas, and the app after what the
 --- reader did
 struct Painted [canvas, app]
@@ -271,27 +338,37 @@ fn card_drawn[c0, a0, k, i, box, s, look]
         j = j + 1
     Painted[shown.canvas, a]
 
---- the page drawn: the gallery's cards, then the header over them (the
---- select's choices open over the cards); the app after the reader's
---- doings
+--- the page drawn: the gallery's cards that are on it, then the header
+--- over them (the select's choices open over the cards); the app after the
+--- reader's doings
 fn painted[c0, a0]
-    a = a0
     look = gui.light[]
     s = lory.px[c0]
     wide = _css[lory.width[c0], s]
     tall = _css[lory.height[c0], s]
-    c = lory.clear[c0, look.page]
-    r = rows_of[a.picked]
+    r = rows_of[a0.picked]
     cards = cards_of[r]
+    a = scrolled[a0, c0, furthest[wide, tall, len[cards]]]
+    c = lory.clear[_cards_canvas[c0, a, s], look.page]
     i = 0
     while i lt len[cards]
-        p = card_drawn[c, a, cards[i], i, card_box[wide, tall, len[cards], i], s, look]
-        c = p.canvas
-        a = p.app
+        box = card_box[wide, tall, len[cards], i]
+        box[1] = box[1] - a.scroll
+        if box[1] lt tall and box[1] + box[3] gt _under_head[]
+            p = card_drawn[c, a, cards[i], i, box, s, look]
+            c = p.canvas
+            a = p.app
         i = i + 1
+    c.there = c0.there
+    c.events = c0.events
+    if a.scroll gt 0.0
+        c = lory.rect[c, 0.0, 0.0, lory.width[c], _under_head[] * s, look.page]
     spark = charts.sparkline['spark', r.a, 'trend', true, true, look.accent]
     head = gui.row[[gui.select['data', data_names[], a.picked], charts.drawn[spark, 160.0, 36.0], gui.text[a.said, 13.0, 'muted']], gap = 16.0, align = 'center']
     shown = gui.show_at[c, head, _margin[], _margin[], wide - 2.0 * _margin[], look]
+    a.choices = [0.0, 0.0, 0.0, 0.0]
+    if 'choices:data' in shown.boxes
+        a.choices = shown.boxes['choices:data']
     told = shown.events
     i = 0
     while i lt len[told]
@@ -323,7 +400,11 @@ sys.frames[draw]
 --- a frame 1600 by 1100 as the page hands it, at `t` seconds, with the
 --- input given and the pointers standing (JSON lists)
 fn screen[t, given, pointers]
-    json['{"t": `t * 1000.0`, "width": 1600, "height": 1100, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1600, "height": 1100, "projection": [], "camera": []}], "input": `given`, "pointers": `pointers`, "controllers": [], "said": []}']
+    _sized[1600, 1100, t, given, pointers]
+
+--- such a frame of a page `w` by `h`
+fn _sized[w, h, t, given, pointers]
+    json['{"t": `t * 1000.0`, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": `pointers`, "controllers": [], "said": []}']
 
 fn _press_at[x, y]
     '[{"type": "down", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 0}, {"type": "up", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 0}]'
@@ -377,3 +458,26 @@ test a_frame_draws_every_card_and_the_select_picks_the_data[]
     first.app.picked eq 'Sales'
     later_on = painted[lory.begin[screen[2.0, '[]', '[]']], first.app]
     len[later_on.canvas.verts] gt len[first.canvas.verts]
+
+test a_page_too_short_for_its_cards_scrolls_them[]
+    furthest[1600.0, 1100.0, 16] eq 0.0
+    most = furthest[1600.0, 700.0, 16]
+    last = card_box[1600.0, 700.0, 16, 15]
+    last[1] + last[3] - most eq 700.0 - 24.0
+    a = painted[lory.begin[_sized[375, 700, 0.0, '[]', '[]']], fresh[]].app
+    down = scrolled[a, lory.begin[_sized[375, 700, 0.1, '[{"type": "wheel", "x": 100, "y": 300, "dx": 0, "dy": 500}]', '[]']], 3000.0]
+    down.scroll eq 500.0
+    scrolled[down, lory.begin[_sized[375, 700, 0.2, '[{"type": "wheel", "x": 100, "y": 300, "dx": 0, "dy": -900}]', '[]']], 3000.0].scroll eq 0.0
+    finger = '"device": "touch", "id": 1, "x": 100, "button": 0'
+    dragged = scrolled[a, lory.begin[_sized[375, 700, 0.3, '[{"type": "down", "y": 500, `finger`}, {"type": "move", "y": 300, `finger`}, {"type": "up", "y": 300, `finger`}]', '[]']], 3000.0]
+    dragged.scroll eq 200.0
+    dragged.held eq -1.0
+    scrolled[a, lory.begin[_sized[375, 700, 0.4, '[{"type": "key", "key": "End", "code": "End"}]', '[]']], 3000.0].scroll eq 3000.0
+
+test a_choice_of_the_select_is_not_a_press_on_the_card_under_it[]
+    a = _opened[].app
+    c = lory.begin[_sized[1600, 1100, 0.1, _press_at[100.0, 142.0], '[{"x": 100, "y": 142, "down": false}]']]
+    len[_cards_canvas[c, a, 1.0].events] eq 2
+    a.choices = [24.0, 66.0, 90.0, 104.0]
+    len[_cards_canvas[c, a, 1.0].events] eq 0
+    not _cards_canvas[c, a, 1.0].there

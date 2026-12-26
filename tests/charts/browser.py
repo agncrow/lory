@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Kite's charts example (examples/charts) in a browser: every card's chart
-drawn, its legend toggling a dataset, its tooltip under the pointer, and the
-select switching the data.
+drawn, its legend toggling a dataset, its marks on their way, its tooltip
+under the pointer, the select switching the data, and the cards scrolled by a
+finger on a phone.
 
     python3 -I tests/charts/browser.py [--built] [--shot FILE]
 
@@ -18,10 +19,14 @@ When the charts have settled it checks that:
 - the sparkline beside the select is drawn in gui's accent;
 - a click on the bar chart's first legend item hides its dataset (its bars'
   colour leaves the plot) and a second click shows it again;
+- the bars that stay move there: from one frame to the next a row of the
+  plot shows ever more of their colour, not once the whole of it;
 - the pointer over a bar shows a tooltip (its dark box, which was not there
   before);
 - a click on the select, then the down arrow, picks the next data: the bar
-  chart's bars change.
+  chart's bars change;
+- on a page the size of a phone's, a finger's drag moves the cards up under
+  the header by as much, and the End key brings the last one onto the page.
 
 `--shot FILE` keeps the first picture as a PNG. Nothing is installed or
 downloaded: the browser is this machine's Chrome, and the rest is Python's
@@ -392,6 +397,86 @@ def click(tab, x, y):
     tab.mouse('mouseReleased', x, y)
 
 
+# reads one row of the drawing after each frame of the program's (it asked
+# for its frame first), and keeps how many of its pixels were of a colour
+WATCH = '''(() => {
+  const canvas = document.querySelector('canvas'), gl = canvas.getContext('webgl2');
+  const [x, y, wide, color, ms] = %s, row = new Uint8Array(wide * 4), till = performance.now() + ms;
+  window.seen = [];
+  const look = () => {
+    gl.readPixels(x, canvas.height - 1 - y, wide, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+    let n = 0;
+    for (let i = 0; i < row.length; i += 4)
+      if (Math.abs(row[i] - color[0]) <= 3 && Math.abs(row[i + 1] - color[1]) <= 3 && Math.abs(row[i + 2] - color[2]) <= 3) n += 1;
+    window.seen.push(n);
+    if (performance.now() < till) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+})()'''
+
+
+def watched(tab, part, y, color, act, seconds=1.6):
+    """How many pixels of a colour a row of the drawing had in each frame
+    of the seconds after `act`."""
+    x0, x1 = int(part[0]), int(part[2])
+    tab.evaluate(WATCH % json.dumps([x0, int(y), x1 - x0, list(color), seconds * 1000]))
+    act()
+    time.sleep(seconds + 0.4)
+    return tab.evaluate('window.seen')
+
+
+def drag(tab, x, y0, y1, steps=8):
+    """A finger put down at (x, y0), moved to (x, y1) and lifted."""
+    tab.ask('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y0}]})
+    for i in range(1, steps + 1):
+        tab.ask('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': x, 'y': y0 + (y1 - y0) * i / steps}]})
+        time.sleep(0.05)
+    tab.ask('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+
+
+def opened(tab, server, wide, tall, phone=False):
+    """The gallery's page opened at that size, and its charts settled."""
+    tab.ask('Emulation.setDeviceMetricsOverride', {'width': wide, 'height': tall, 'deviceScaleFactor': 1, 'mobile': phone})
+    tab.ask('Emulation.setTouchEmulationEnabled', {'enabled': phone})
+    tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/index.html' % server.server_address[1]})
+    till = time.time() + 60
+    while not tab.evaluate('typeof window.crow === "object"'):
+        said = tab.evaluate('(document.getElementById("said") || {}).textContent || ""')
+        if said or time.time() > till:
+            raise Refused('the page did not start: %s' % (said or 'no answer in 60 s'))
+        time.sleep(0.2)
+    time.sleep(3.0)
+    size = tab.evaluate('[innerWidth, innerHeight, devicePixelRatio]')
+    if size[2] != 1:
+        raise Refused('the page is at %g pixels to a CSS pixel, not 1' % size[2])
+    return size
+
+
+def scrolled(tab, server, failed):
+    """The cards of a page the size of a phone's, dragged by a finger, then
+    taken to their end by the End key."""
+    wide, tall, _ = opened(tab, server, 375, 700, phone=True)
+    before = Picture(tab.picture())
+    x, y, w, h = chart_box(wide, tall, 1)
+    ground = before.at(x - INSET + 3, y + h / 2)
+    had = palette_pixels(before, (x, y, x + w, min(y + h, tall)), ground)
+    drag(tab, 180, 500, 340)
+    time.sleep(0.5)
+    now = Picture(tab.picture())
+    moved = palette_pixels(now, (x, y - 160, x + w, min(y + h, tall) - 160), ground)
+    dragged = had > 300 and abs(moved - had) < had * 0.05
+    print('a finger drags the cards of a small page up: %s (the second chart\'s marks: %d pixels, %d where they went)' % ('yes' if dragged else 'NO', had, moved))
+    if not dragged:
+        failed.append('a finger did not scroll the cards')
+    tab.key('End', 35)
+    time.sleep(1.8)
+    end = Picture(tab.picture())
+    last = palette_pixels(end, (x, tall - MARGIN - INSET - h, x + w, tall - MARGIN - INSET), ground)
+    print('the End key brings the last card onto the page: %s (%d pixels of its marks)' % ('yes' if last > 100 else 'NO', last))
+    if last <= 100:
+        failed.append('the last card was not reached on a small page')
+
+
 def check(args):
     if not args.built:
         print('building examples/charts for the web')
@@ -405,19 +490,8 @@ def check(args):
         tab = chrome.tab()
         tab.ask('Runtime.enable')
         tab.ask('Page.enable')
-        tab.ask('Emulation.setDeviceMetricsOverride', {'width': WIDE, 'height': TALL, 'deviceScaleFactor': 1, 'mobile': False})
-        tab.ask('Page.navigate', {'url': 'http://127.0.0.1:%d/index.html' % server.server_address[1]})
-        till = time.time() + 60
-        while not tab.evaluate('typeof window.crow === "object"'):
-            said = tab.evaluate('(document.getElementById("said") || {}).textContent || ""')
-            if said or time.time() > till:
-                raise Refused('the page did not start: %s' % (said or 'no answer in 60 s'))
-            time.sleep(0.2)
-        time.sleep(3.0)
-        size = tab.evaluate('[innerWidth, innerHeight, devicePixelRatio]')
-        wide, tall, ratio = size
-        if ratio != 1:
-            raise Refused('the page is at %g pixels to a CSS pixel, not 1' % ratio)
+        size = opened(tab, server, WIDE, TALL)
+        wide, tall, _ = size
         first = tab.picture()
         if args.shot:
             with open(args.shot, 'wb') as f:
@@ -454,8 +528,17 @@ def check(args):
             raise Refused('no legend item of the bar chart\'s first dataset was found')
         lx = (min(p[0] for p in legend) + max(p[0] for p in legend)) / 2.0
         ly = (min(p[1] for p in legend) + max(p[1] for p in legend)) / 2.0
-        click(tab, lx, ly)
-        time.sleep(1.6)
+        rows = {}
+        for p in found(shown, red, part):
+            rows[p[1]] = rows.get(p[1], 0) + 1
+        if not rows:
+            raise Refused('no bar of the second dataset was found')
+        low = max(y for y in rows if rows[y] > max(rows.values()) * 0.95)
+        seen = watched(tab, part, low, red, lambda: click(tab, lx, ly))
+        on_the_way = len(set(seen)) >= 5 and max(seen) > max(rows.values()) * 1.5
+        print('the bars that stay move to their new places: %s (%d frames, %d of them each with another number of their pixels)' % ('yes' if on_the_way else 'NO', len(seen), len(set(seen))))
+        if not on_the_way:
+            failed.append('the bars were at their new places at once')
         hidden = Picture(tab.picture())
         gone = len(found(hidden, blue, part))
         click(tab, lx, ly)
@@ -506,6 +589,8 @@ def check(args):
         print('the select picks the next data: %s (the first dataset\'s bars: %d pixels before, %d after, %d not in both)' % ('yes' if moved else 'NO', len(before_bars), len(after_bars), len(set(before_bars) ^ set(after_bars))))
         if not moved:
             failed.append('the select did not change the data')
+
+        scrolled(tab, server, failed)
 
         said = tab.evaluate('(document.getElementById("said") || {}).textContent || ""')
         faults = tab.faults() + (['the page said: ' + said] if said else [])
