@@ -239,14 +239,16 @@ fn _index_values[ch, scales, ki, s]
         if sc.form eq 'category'
             v = charts_model.limited[0.0 + i, 0.0, top]
         else if i lt len[sc.labels]
-            v = parse_value[sc, _number_of[sc.labels[i]]]
+            v = parse_value[sc, _label_number[sc, sc.labels[i]]]
         out = push[out, v]
         i = i + 1
     out
 
---- a label read as a number (a time in milliseconds), nan where it is
---- none
-fn _number_of[words]
+--- a label read as a number, on a time axis as a time (in milliseconds,
+--- or written as a date is); nan where it is none
+fn _label_number[sc, words]
+    if sc.form eq 'time' or sc.form eq 'timeseries'
+        return charts_time.time_read[words]
     v = float[words]
     if not v.ok
         return nan
@@ -264,7 +266,7 @@ fn _parsed_values[sc, vs]
 --- a value as the axis reads it: nan for none; a category's place kept
 --- among its labels; on a logarithmic axis a naught is -inf (drawn at
 --- the axis's least) and less than naught is none; a time brought down to
---- its axis's rounding unit
+--- its axis's rounding unit, one no date is being none
 fn parse_value[sc, v]
     if v ne v
         return v
@@ -278,8 +280,11 @@ fn parse_value[sc, v]
         return nan
     if sc.form eq 'category'
         return charts_model.limited[charts_model.js_round[v], 0.0, 0.0 + len[sc.labels] - 1]
-    if (sc.form eq 'time' or sc.form eq 'timeseries') and sc.round ne ''
-        return charts_time.start_of[v, sc.round, 0]
+    if sc.form eq 'time' or sc.form eq 'timeseries'
+        t = charts_time.dated[v]
+        if t ne t or sc.round eq ''
+            return t
+        return charts_time.start_of[t, sc.round, 0]
     v
 
 fn _floating_starts[scales, kv, s]
@@ -689,6 +694,8 @@ fn _met_naught[ch, ps, sc]
         i = i + 1
     false
 
+--- a time axis's range: from the first to the last of its datasets' times
+--- and its labels, but for the ends asked for
 fn _time_limits[ch, ps, scales, k, a]
     sc = scales[k]
     b = user_bounds[sc]
@@ -696,6 +703,10 @@ fn _time_limits[ch, ps, scales, k, a]
     hi = b[1]
     if not _min_defined[sc] or not _max_defined[sc]
         r = min_max[ch, ps, scales, k, false]
+        labelled = _label_times[sc]
+        if len[labelled] gt 0
+            r[0] = min[r[0], labelled[0]]
+            r[1] = max[r[1], labelled[len[labelled] - 1]]
         if not _min_defined[sc] and r[0] eq r[0]
             lo = min[lo, r[0]]
         if not _max_defined[sc] and r[1] eq r[1]
@@ -729,6 +740,7 @@ fn data_times[ch, ps, sc]
         i = i + 1
     _unique_sorted[all_times]
 
+--- the numbers in rising order, each once
 fn _unique_sorted[vs]
     s = sort[vs]
     out = charts_model.no_numbers[]
@@ -1057,7 +1069,7 @@ fn _label_times[sc]
     out = charts_model.no_numbers[]
     i = 0
     while i lt len[sc.labels]
-        t = _number_of[sc.labels[i]]
+        t = parse_value[sc, _label_number[sc, sc.labels[i]]]
         if t eq t
             out = push[out, t]
         i = i + 1
@@ -1100,20 +1112,18 @@ fn _major_flags[vals, major]
     while i lt len[vals]
         out = push[out, false]
         i = i + 1
-    if major eq '' or len[vals] eq 0
+    n = len[vals]
+    if major eq '' or n eq 0
         return out
-    first = charts_time.start_of[vals[0], major, 0]
-    last = vals[len[vals] - 1]
-    t = first
-    guard = 0
-    while t lte last and guard lt 100000
-        i = 0
-        while i lt len[vals]
-            if vals[i] eq t
-                out[i] = true
-            i = i + 1
-        t = charts_time.moved_by[t, 1, major]
-        guard = guard + 1
+    if vals[n - 1] lt vals[0]
+        --- (on a reversed axis the times fall: the last alone can be one,
+        --- where every time is within the one unit)
+        out[n - 1] = charts_time.start_of[vals[0], major, 0] eq vals[n - 1]
+        return out
+    i = 0
+    while i lt n
+        out[i] = charts_time.start_of[vals[i], major, 0] eq vals[i]
+        i = i + 1
     out
 
 --- how many labels of a time axis fit along it: an example label (the
@@ -1137,9 +1147,11 @@ fn _label_capacity[sc, a, pen, t]
         return 0.0 + capacity
     1.0
 
---- the times a time axis marks: each unit (by its step) from the start of
---- the unit its range starts in; where it takes them from its data, the
---- data's time at or after each
+--- the times a time axis marks: each unit (by its step: any number of
+--- units of one length, of months and longer a whole one) from the start
+--- of the unit its range starts in; where it takes them from its data, the
+--- data's time at or after each. A range of more than a hundred thousand
+--- steps is marked in a thousand
 fn _generated_times[sc, a, ch, ps, pen]
     if sc.form eq 'timeseries'
         return _series_times[sc, ch, ps]
@@ -1148,9 +1160,15 @@ fn _generated_times[sc, a, ch, ps, pen]
     minor = a.unit
     if minor eq ''
         minor = _auto_unit[a.min_unit, lo, hi, _label_capacity[sc, a, pen, lo]]
+    size = charts_time.unit_size[minor]
     step = 1.0
     if a.step eq a.step and a.step ne 0.0
-        step = a.step
+        step = min[abs[a.step], 8640000000000000.0 / size]
+    months = charts_time.unit_place[minor] gt charts_time.unit_place['week']
+    if months
+        step = 0.0 + max[int[step], 1]
+    if (hi - lo) / size / step gt 100000.0
+        step = 0.0 + ceil[(hi - lo) / size / 1000.0]
     first = charts_time.start_of[lo, minor, 0]
     from_data = a.source eq 'data'
     stamps = charts_model.no_numbers[]
@@ -1161,7 +1179,10 @@ fn _generated_times[sc, a, ch, ps, pen]
     count = 0
     while t lt hi and count lt 100000
         got = _tick_added[got, t, stamps, from_data]
-        t = charts_time.moved_by[t, int[step], minor]
+        if months
+            t = charts_time.moved_by[t, int[step], minor]
+        else
+            t = t + step * size
         count = count + 1
     if t eq hi or a.bounds eq 'ticks' or count eq 1
         got = _tick_added[got, t, stamps, from_data]
@@ -1367,6 +1388,9 @@ fn value_at_pixel[sc, p]
     if sc.form eq 'time'
         o = sc.offsets
         return sc.min + (d / o[2] - o[1]) * (sc.max - sc.min)
+    if sc.form eq 'timeseries'
+        o = sc.offsets
+        return _interpolated[sc.table_spots, sc.table_times, (d / o[2] - o[1]) * sc.table_range + sc.min_pos]
     sc.start_value + d * sc.value_range
 
 --- the pixel of the axis's `i`th tick
@@ -1448,6 +1472,23 @@ test labels_are_written_as_an_axis_writes_them[]
     numeric_label[[0.0, 20.0, 40.0], 2] eq '40'
     numeric_label[[1000.0, 2000.0], 0] eq '1,000'
 
+--- a line chart of those labels and values, its x axis of that kind
+fn _a_line[kind, labels, ys]
+    ch = charts_model.chart_of['t', 'line', labels]
+    ch.axes[0] = charts_model.axis_of['x', kind, 'x', 'bottom']
+    ch.sets = [charts_model.dataset['line', 'a', ys]]
+    ch
+
+test a_time_axis_reads_its_labels_as_dates_and_covers_them[]
+    ch = _a_line['time', ['2026-01-05T10:30:00Z', '2026-01-06', '2026-01-08'], [1.0, 2.0]]
+    ch.axes[0].round = 'day'
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    ps[0].ivs eq [1767571200000.0, 1767657600000.0]
+    sc = ranged[ch, ps, scales][0]
+    sc.min eq 1767571200000.0
+    sc.max eq 1767830400000.0
+
 test ticks_stay_few_and_finite_whatever_is_asked[]
     many = numeric_ticks['ticks', nan, nan, nan, nan, 1000000000.0, 11.0, 20.0, false, 0.0, true, 0.0, 90.0]
     len[many] eq 1000
@@ -1456,3 +1497,57 @@ test ticks_stay_few_and_finite_whatever_is_asked[]
     least = 5.0 / 10.0 ^ 300 / 10.0 ^ 24
     ends_alone = log_ticks[nan, nan, least, 1.0].values
     ends_alone eq [least, 1.0]
+
+test a_time_axis_steps_by_part_of_a_unit_and_marks_its_major_ones[]
+    ch = _a_line['time', slice[[''], 0, 0], [1.0, 2.0]]
+    day = 1767571200000.0
+    ch.sets[0].xs = [day, day + 7200000.0]
+    ch.axes[0].unit = 'hour'
+    ch.axes[0].step = 0.5
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    sc = ranged[ch, ps, scales][0]
+    halves = _generated_times[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]]
+    halves eq [day, day + 1800000.0, day + 3600000.0, day + 5400000.0, day + 7200000.0]
+    ch.axes[0].step = -1.0
+    len[_generated_times[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]]] eq 3
+    _major_flags[[day - 3600000.0, day, day + 3600000.0], 'day'] eq [false, true, false]
+    _major_flags[[day - 3600000.0, day], 'day'] eq [false, true]
+    _major_flags[[day + 7200000.0, day + 3600000.0, day], 'day'] eq [false, false, true]
+    _major_flags[[day + 3600000.0, day, day - 3600000.0], 'day'] eq [false, false, false]
+
+test a_time_no_date_is_stands_nowhere_and_a_very_long_axis_is_marked_all_along[]
+    ch = _a_line['time', slice[[''], 0, 0], [1.0, 2.0, 3.0]]
+    far = 10.0 ^ 300
+    ch.sets[0].xs = [0.0, 8640000000000000.0, far]
+    ch.axes[0].soft_max = far
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    ps[0].ivs[1] eq 8640000000000000.0
+    ps[0].ivs[2] ne ps[0].ivs[2]
+    sc = ranged[ch, ps, scales][0]
+    sc.min eq 0.0
+    sc.max eq 8640000000000000.0
+    ch.axes[0].unit = 'second'
+    ch.axes[0].major = true
+    marks = _time_ticked[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]].ticks
+    len[marks] gt 900
+    len[marks] lt 1100
+    marks[len[marks] - 1] gt sc.max * 0.99
+    ch.axes[0].unit = 'year'
+    ch.axes[0].step = far
+    len[_time_ticked[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]].ticks] eq 1
+
+test a_time_series_answers_the_time_at_a_pixel[]
+    ch = _a_line['timeseries', slice[[''], 0, 0], [1.0, 2.0, 3.0]]
+    day = 1767571200000.0
+    ch.sets[0].xs = [day, day + 1000.0, day + 9000.0]
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    sc = _time_ticked[ranged[ch, ps, scales][0], ch.axes[0], ch, ps, charts_model.plain_pen[]]
+    sc.left = 0.0
+    sc.right = 100.0
+    sc = configured[sc, ch.axes[0]]
+    pixel[sc, day + 1000.0] eq 50.0
+    value_at_pixel[sc, 50.0] eq day + 1000.0
+    value_at_pixel[sc, 75.0] eq day + 5000.0
