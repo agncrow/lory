@@ -324,6 +324,7 @@ class APreview(Scripts):
                 pass
         s = http.server.HTTPServer(('127.0.0.1', 0), App)
         threading.Thread(target=s.serve_forever, daemon=True).start()
+        self.addCleanup(s.server_close)
         self.addCleanup(s.shutdown)
         tools = self.tools('exit 0')
         for status, up in ((200, True), (401, True), (403, True), (404, True), (500, False), (503, False)):
@@ -332,18 +333,45 @@ class APreview(Scripts):
 
 
 class ACheck(Scripts):
-    def test_a_check_that_checked_nothing_does_not_say_the_page_holds(self):
-        self.put('studio/conform.py', '''import json, sys
-report = sys.argv[sys.argv.index('--json') + 1]
-print('app is made for web, not for vr')
-json.dump([{'page': 'home', 'faults': {}}], open(report, 'w'))
-''')
+    def beside(self, name, text):
+        """The Studio's folder with a program of this text in the place of its own."""
+        self.put('studio/' + name, 'import json, sys\nreport = sys.argv[sys.argv.index("--json") + 1]\n' + text)
         self.addCleanup(setattr, flowtools, 'HERE', flowtools.HERE)
         flowtools.HERE = os.path.join(self.folder, 'studio')
-        tools = self.tools('exit 0')
+        tools = self.tools('exit 0', drawn=os.path.join(self.folder, 'lory', 'packages', 'drawn', 'web'))
         tools.state = lambda design: {'running': True, 'port': 1}
-        with self.assertRaisesRegex(flowtools.Refused, 'on no display: app is made for web, not for vr'):
-            tools.conform(self.design, 'home', [self.design], ['vr'])
+        return tools
+
+    def test_a_check_that_checked_nothing_does_not_say_the_page_holds(self):
+        # (what the page is answered with no fault in it, it shows as "Held to its design")
+        for text, words in (('print("app is made for web, not for vr")\njson.dump([{"page": "home", "faults": {}}], open(report, "w"))', 'on no display: app is made for web, not for vr'),
+                            ('sys.exit("the design cannot be read")', 'the design cannot be read'),
+                            ('json.dump([], open(report, "w"))', 'nothing')):
+            tools = self.beside('conform.py', text)
+            with self.assertRaisesRegex(flowtools.Refused, words):
+                tools.conform(self.design, 'home', [self.design], ['vr'])
+
+    def test_a_play_holds_where_a_flow_is_not_on_every_display(self):
+        self.put('lory/tests/drawn/sweep.py', '')
+        self.put('lory/packages/kit/kit.yaml', '')
+        rows = [{'flow': 'a', 'surface': 'web', 'ok': True}, {'flow': 'a', 'surface': 'vr', 'ok': False, 'off': True}, {'flow': 'b', 'surface': 'web', 'ok': False, 'not_played': True}]
+        for left, held in ((0, True), (1, False)):
+            tools = self.beside('play.py', 'json.dump({"results": %r}, open(report, "w"))\nsys.exit(%d)' % (rows, left))
+            self.assertEqual(tools.play(self.design, [], [])['ok'], held)
+        # (and it is over with those, while the rest is played)
+        go = os.path.join(self.folder, 'go')
+        tools = self.beside('play.py', 'import os, time\nprint("ok    a on Web (2 steps, 1.0 s)\\nOFF   a on VR: not on this display (on: web)\\nNOT   b on Web, not played: it has no steps", flush=True)\n'
+                                       'till = time.time() + 20\nwhile not os.path.exists(%r) and time.time() < till: time.sleep(0.05)\njson.dump({"results": %r}, open(report, "w"))' % (go, rows))
+        playing = threading.Thread(target=tools.play, args=(self.design, [], []))
+        playing.start()
+        till = time.time() + 15
+        while len((tools.playing.get(self.app) or {}).get('done', [])) < 3 and time.time() < till:
+            time.sleep(0.05)
+        done = list((tools.playing.get(self.app) or {}).get('done', []))
+        self.put('go', '')
+        playing.join()
+        self.assertEqual([(x['flow'], x['surface'], x['ok'], x.get('off'), x.get('not_played')) for x in done],
+                         [('a', 'web', True, None, None), ('a', 'vr', False, True, None), ('b', 'web', False, None, True)])
 
 
 if __name__ == '__main__':

@@ -626,8 +626,11 @@ class Tools:
                     said.append(line.rstrip('\n'))
                     m = PLAYED.match(line)
                     if m:
+                        one = {'flow': m.group(2), 'surface': SURFACE_OF[m.group(3)], 'ok': m.group(1) == 'ok', 'line': line.strip()[6:]}
+                        if m.group(1) in LEFT:
+                            one[LEFT[m.group(1)]] = True
                         with self.lock:
-                            self.playing[app]['done'].append({'flow': m.group(2), 'surface': SURFACE_OF[m.group(3)], 'ok': m.group(1) == 'ok', 'line': line.strip()[6:]})
+                            self.playing[app]['done'].append(one)
                 p.wait()
             finally:
                 killer.cancel()
@@ -640,7 +643,8 @@ class Tools:
             except (OSError, ValueError):
                 return {'ok': False, 'results': [], 'says': _tail('\n'.join(said), 8) or 'the player answered nothing', 'seconds': round(time.time() - began, 1)}
             results = got.get('results', [])
-            return {'ok': p.returncode == 0 and all(r.get('ok') for r in results), 'results': results,
+            # (what is not on a display, or is not to be played there, is no failure: the player says which are)
+            return {'ok': p.returncode == 0 and bool(results), 'results': results,
                     'says': '' if results else _tail('\n'.join(said), 8), 'last': said[-1] if said else '', 'seconds': round(time.time() - began, 1)}
         finally:
             with self.lock:
@@ -744,7 +748,7 @@ class Tools:
                 with open(report, encoding='utf-8') as f:
                     got = json.load(f)
             except (OSError, ValueError):
-                return {'ok': False, 'faults': [], 'checked': [], 'says': _tail(said, 6) or 'the checker answered nothing', 'seconds': round(time.time() - began, 1)}
+                raise Refused(_tail(said, 6) or 'the checker answered nothing')
             rows = [r for r in got if r.get('page') == page]
             faults, checked = [], []
             for r in rows:
@@ -755,11 +759,14 @@ class Tools:
                         kind, at, words = (list(f) + ['', '', ''])[:3]
                         faults.append({'surface': s, 'kind': kind, 'at': at, 'says': words})
             skipped = [l.strip() for l in said.splitlines() if ' is made for ' in l]
-            if rows and not checked:
+            # (an answer with no fault in it is a page that holds: one that was not looked at is none)
+            if not rows:
+                raise Refused('the checker said nothing of the page %s' % page)
+            if not checked:
                 raise Refused('the page was checked on no display' + (': ' + '; '.join(skipped) if skipped else ''))
-            return {'ok': not faults and bool(rows), 'faults': faults, 'checked': [s for s in ('web', 'mobile', 'vr', 'ar') if s in checked],
+            return {'ok': not faults, 'faults': faults, 'checked': [s for s in ('web', 'mobile', 'vr', 'ar') if s in checked],
                     'not_shown': [x for r in rows for x in r.get('not_shown') or []], 'skipped': skipped,
-                    'says': '' if rows else _tail(said, 6), 'seconds': round(time.time() - began, 1)}
+                    'says': '', 'seconds': round(time.time() - began, 1)}
         finally:
             self._give()
             try:
@@ -767,7 +774,9 @@ class Tools:
             except OSError:
                 pass
 
-PLAYED = re.compile(r'^(ok|FAIL)\s+(\S+) on (Web|Phone|VR|AR)\b')
+PLAYED = re.compile(r'^(ok|FAIL|OFF|NOT)\s+(\S+) on (Web|Phone|VR|AR)\b')
+# (the player's words for a flow it leaves on a display, as its report marks one)
+LEFT = {'OFF': 'off', 'NOT': 'not_played'}
 SURFACE_OF = {'Web': 'web', 'Phone': 'mobile', 'VR': 'vr', 'AR': 'ar'}
 # (play.py beside the Studio finds tests/drawn beside its folder when installed; a staged copy
 # is handed the installed one's)
