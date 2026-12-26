@@ -2571,6 +2571,13 @@ fn _corners_of[g, vertices]
         i = i + 3
     out
 
+--- the ends of a part's segments, two to a segment: its indices, or its
+--- vertices in order
+fn _ends_of[g, vertices]
+    if len[g.indices] gt 0
+        return g.indices
+    range[vertices]
+
 --- an index of a part's (not a number past its end)
 fn _index_at[xs, place]
     if place lt 0 or place gte len[xs]
@@ -3294,9 +3301,15 @@ fn _number_or_zero[x]
         return x
     0.0
 
+--- whether three numbers are a place (a cloud's point that saw nothing is
+--- three that are not numbers, as is a face's corner past the vertices)
+fn _is_place[v]
+    _finite[v[0]] and _finite[v[1]] and _finite[v[2]]
+
 --- the triangles of a mesh part to draw: a group's in its material's
 --- colour (and its corners' colours, averaged), facing as its normals say
---- or, where it has none, as the triangle faces
+--- or, where it has none, as the triangle faces. A triangle with a corner
+--- that is no place is not drawn
 fn _mesh_drawn[p]
     g = p.geometry
     vertices = _vertices_of[p]
@@ -3317,10 +3330,12 @@ fn _mesh_drawn[p]
             at = []
             facing = []
             uv = []
+            placed = true
             shade = _triple[0.0, 0.0, 0.0]
             for j in range[3]
                 i = corners[t + j]
                 v = _triple_at[g.positions, i]
+                placed = placed and _is_place[v]
                 for x in v
                     at = push[at, _number_or_zero[x]]
                 s = _corner_shade[p, mat, i]
@@ -3339,7 +3354,8 @@ fn _mesh_drawn[p]
                         n = _unit3[given[0], given[1], given[2]]
                 for x in n
                     facing = push[facing, x]
-            out = push[out, _Drawn[at, facing, uv, _shade_key[shade]]]
+            if placed
+                out = push[out, _Drawn[at, facing, uv, _shade_key[shade]]]
             t = t + 3
         k = k + 3
     out
@@ -3348,9 +3364,9 @@ fn _mesh_drawn[p]
 --- across about it, in its colour
 fn _point_drawn[p, mat, i, size]
     v = _triple_at[p.geometry.positions, i]
-    x = _number_or_zero[v[0]]
-    y = _number_or_zero[v[1]]
-    z = _number_or_zero[v[2]]
+    x = v[0]
+    y = v[1]
+    z = v[2]
     r = size / 2.0
     tips = [[x + r, y, z], [x, y + r, z], [x - r, y, z], [x, y - r, z]]
     key = _shade_key[_corner_shade[p, mat, i]]
@@ -3382,41 +3398,64 @@ fn _point_drawn[p, mat, i, size]
 --- `space.draw`: a mesh's triangles gathered by colour (its materials',
 --- times its corners' own where it has colours, to a 16th of each part),
 --- facing as its normals say or as each triangle faces where it has none;
---- each of its points a small diamond `size` across (a 60th of the
---- model's size where `size` is 0) in its colour. Its lines are
---- `strands_of`
+--- each of its points that is a place a small diamond `size` across (a
+--- 60th of the model's size where `size` is 0) in its colour. Its lines
+--- are `strands_of`
 fn pieces_of[m, size = 0.0]
     across = size
     if across lte 0.0
         across = size_of[m] / 60.0
-    drawn = slice[[_Drawn[[], [], [], '']], 0, 0]
+    triangles = slice[[_Drawn[[], [], [], '']], 0, 0]
     for p in m.parts
         if p.form eq 'mesh'
-            drawn = concat[drawn, _mesh_drawn[p]]
+            triangles = concat[triangles, _mesh_drawn[p]]
         else if p.form eq 'points'
             mat = plain_material['']
             if len[p.materials] gt 0
                 mat = p.materials[0]
             for i in range[_vertices_of[p]]
-                drawn = concat[drawn, _point_drawn[p, mat, i, across]]
+                if _is_place[_triple_at[p.geometry.positions, i]]
+                    triangles = concat[triangles, _point_drawn[p, mat, i, across]]
+    --- each colour in the order it first comes, and how many triangles are
+    --- drawn in it; then the places of them all in that order, so each
+    --- colour's are gathered without looking through them all
     shades = slice[[''], 0, 0]
-    for d in drawn
-        if not (d.key in shades)
+    counts = slice[[0], 0, 0]
+    place_of = map[none = 0]
+    for d in triangles
+        if not (d.key in place_of)
+            place_of[d.key] = len[shades]
             shades = push[shades, d.key]
+            counts = push[counts, 0]
+        k = place_of[d.key]
+        counts[k] = counts[k] + 1
+    upto = slice[[0], 0, 0]
+    total = 0
+    for n in counts
+        upto = push[upto, total]
+        total = total + n
+    order = slice[[0], 0, 0]
+    for d in triangles
+        order = push[order, 0]
+    for i in range[len[triangles]]
+        k = place_of[triangles[i].key]
+        order[upto[k]] = i
+        upto[k] = upto[k] + 1
     out = slice[[Piece[space.Shape[[], [], []], lory.white[]]], 0, 0]
-    for key in shades
+    for k in range[len[shades]]
         at = []
         facing = []
         uv = []
-        for d in drawn
-            if d.key eq key
-                at = concat[at, d.at]
-                facing = concat[facing, d.facing]
-                uv = concat[uv, d.uv]
-        out = push[out, Piece[space.Shape[at, facing, uv], _keyed_color[key]]]
+        for j in range[upto[k] - counts[k], upto[k]]
+            d = triangles[order[j]]
+            at = concat[at, d.at]
+            facing = concat[facing, d.facing]
+            uv = concat[uv, d.uv]
+        out = push[out, Piece[space.Shape[at, facing, uv], _keyed_color[shades[k]]]]
     out
 
---- a model's lines, a strand a part, in its first material's colour
+--- a model's lines, a strand a part, in its first material's colour (a
+--- segment with an end that is no place is not drawn)
 fn strands_of[m]
     out = slice[[Strand[geometry.Geometry[[], [], [], [], []], lory.white[]]], 0, 0]
     for p in m.parts
@@ -3426,15 +3465,16 @@ fn strands_of[m]
                 mat = p.materials[0]
             g = p.geometry
             segments = []
-            if len[g.indices] gt 0
-                for k in g.indices
-                    v = _triple_at[g.positions, k]
-                    for x in v
-                        segments = push[segments, _number_or_zero[x]]
-            else
-                for x in g.positions
-                    segments = push[segments, _number_or_zero[x]]
-            out = push[out, Strand[geometry.Geometry[segments, [], [], [], []], shown_color[mat.color]]]
+            at = _ends_of[g, _vertices_of[p]]
+            k = 0
+            while k + 1 lt len[at]
+                a = _triple_at[g.positions, at[k]]
+                b = _triple_at[g.positions, at[k + 1]]
+                if _is_place[a] and _is_place[b]
+                    segments = concat[concat[segments, a], b]
+                k = k + 2
+            if len[segments] gt 0
+                out = push[out, Strand[geometry.Geometry[segments, [], [], [], []], shown_color[mat.color]]]
     out
 
 --- a model's pieces held on the page, as `name` 0, `name` 1 and on
@@ -3782,6 +3822,19 @@ test a_box_is_written_as_obj_stl_ply_and_gltf[]
     '`g.nodes[0].name`' eq 'box'
     starts['`g.buffers[0].uri`', 'data:application/octet-stream;base64,']
 
+test what_has_no_place_is_not_drawn[]
+    --- (a cloud's points that saw nothing, a face and a line past the
+    --- vertices: none is drawn to the middle of the scene)
+    cloud = read_pcd[sys.bytes['VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH 3\nHEIGHT 1\nPOINTS 3\nDATA ascii\n5 5 5\nnan nan nan\n6 5 5\n']]
+    dots = pieces_of[cloud, 0.1]
+    len[dots[0].shape.at] eq 2 * 8 * 9
+    for x in dots[0].shape.at
+        assert[x gt 4.0]
+    faces = pieces_of[read_obj['v 5 5 5\nv 6 5 5\nv 5 6 5\nf 1 2 3\nf 1 2 9\nf 0 2 3\n']]
+    len[faces[0].shape.at] eq 9
+    line = strands_of[read_obj['v 5 5 5\nv 6 5 5\nl 1 2 9\n']]
+    line[0].lines.positions eq concat[_triple[5.0, 5.0, 5.0], _triple[6.0, 5.0, 5.0]]
+
 test a_model_is_drawn_in_pieces_by_colour_its_points_as_diamonds_its_lines_apart[]
     two = read_obj['v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl red\nf 1 2 3\nusemtl blue\nf 2 4 3\n', 'newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n']
     pieces = pieces_of[two]
@@ -3801,3 +3854,11 @@ test a_model_is_drawn_in_pieces_by_colour_its_points_as_diamonds_its_lines_apart
     b = bounds_of[line]
     b[1] eq [1.0, 1.0, 0.0]
     size_of[line] eq sqrt[2.0]
+    --- (the colours in the order they first come, each with all its own
+    --- triangles in theirs)
+    striped = read_obj['v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nusemtl red\nf 1 2 3\nusemtl blue\nf 2 4 3\nusemtl red\nf 3 2 4\n', 'newmtl red\nKd 1 0 0\nnewmtl blue\nKd 0 0 1\n']
+    stripes = pieces_of[striped]
+    len[stripes] eq 2
+    len[stripes[0].shape.at] eq 18
+    slice[stripes[0].shape.at, 9, 12] eq _triple[0.0, 1.0, 0.0]
+    len[stripes[1].shape.uv] eq 6
