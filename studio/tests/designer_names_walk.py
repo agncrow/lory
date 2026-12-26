@@ -32,7 +32,8 @@ kind of thing, leaves nothing behind that names or says the old one.
 8. IN THE PAGE: a flow's form of an element is read again once Details has
    changed it. A name that makes no id, or one in use, is said where it was
    asked for, and what is typed there outlives a drawing. A button pressed by
-   the keyboard keeps the focus once the page is drawn. A tab is not taken
+   the keyboard keeps the focus once the page is drawn. Drawn light, the
+   structure's line of the page open can be read. A tab is not taken
    off with what is on it. What the browser checker finds of a page is kept
    for that page. A flow opened from the Data page is that app's. A key's
    column taken out of a copied table leaves its import's key too. A new
@@ -381,6 +382,8 @@ def by_the_keyboard(me, ck):
     me.wait('(document.activeElement.dataset || {}).k === "tree.ask"', 10, 'the name of a tab asked for, in hand')
     me.key('Escape', 'Escape', 27)
     me.settle()
+    behind = me.js('(() => { const b = document.body, was = b.dataset.theme, of = (e) => getComputedStyle(e).backgroundColor; b.dataset.theme = "light"; const got = [of(document.querySelector("#tree li.page.on")), of(b)]; if (was) b.dataset.theme = was; else delete b.dataset.theme; return got; })()')
+    ck.that(behind[0] == behind[1], 'drawn light, the line of the page open is light as the rest (%s on %s)' % tuple(behind))
     ck.that(me.js('document.activeElement.getAttribute("role")') == 'treeitem', 'a name let go by Escape leaves the focus in the structure (%s)' % me.js('document.activeElement.tagName'))
     me.flow('add-thing')
     got = pressed('document.querySelector(\'[data-k="card.in:things-name"]\')', 'a card')
