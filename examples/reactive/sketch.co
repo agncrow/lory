@@ -3,7 +3,9 @@
 --- from 0 to 100; a field holding no number shows none and a word
 --- instead). The pointer entering a cell paints it a random colour, and
 --- 500 ms later that cell is cleared again. In a headset the ray is the
---- pointer: drawn across the grid, it paints each cell it enters.
+--- pointer: drawn across the grid, it paints each cell it enters. On a
+--- page narrower than the grid (a phone's) the whole of it is drawn
+--- smaller, to fit.
 ---
 --- The random colour is `#` and a random number below 16777215 written in
 --- hexadecimal, not padded, so one of five digits is no colour and paints
@@ -276,6 +278,11 @@ fn before[s, at]
         s.paints = kept
     s
 
+--- how large the grid is drawn in a box `wide` across: 1, or smaller where
+--- its 500 px are more than the box has
+fn _fitted[wide]
+    min[1.0, wide / 500.0]
+
 --- the pointer's way across the grid this frame: each cell it enters is
 --- painted
 fn _crossed[s, shown, at]
@@ -283,6 +290,7 @@ fn _crossed[s, shown, at]
         s.inside = -1
         return s
     b = shown.boxes['sketch.grid']
+    fit = _fitted[b[2]]
     c = shown.canvas
     k = lory.px[c]
     xs = slice[[0.0], 0, 0]
@@ -301,7 +309,7 @@ fn _crossed[s, shown, at]
     while i lt len[xs]
         cell = -1
         if xs[i] gte b[0] and ys[i] gte b[1] and xs[i] lt b[0] + b[2] and ys[i] lt b[1] + b[3]
-            cell = cell_at[s, xs[i] - b[0], ys[i] - b[1]]
+            cell = cell_at[s, (xs[i] - b[0]) / fit, (ys[i] - b[1]) / fit]
         if cell ne s.inside
             s.inside = cell
             if cell gte 0
@@ -339,7 +347,7 @@ fn _no_grid[]
 fn gridded[d]
     g = recall['reactive sketch', _no_grid[]]
     n = g.across
-    size = g.size * d.s
+    size = g.size * _fitted[d.w / d.s] * d.s
     edge = lory.rgb[0.0 + g.edge[0], 0.0 + g.edge[1], 0.0 + g.edge[2]]
     if n gt 0
         for p in g.paints
@@ -355,7 +363,7 @@ fn gridded[d]
 fn tree[s, at, dark]
     field = gui.row[[gui.label['Grid side length'], gui.sized[gui.field['sketch.side', s.words, kind = 'number'], 120.0]]]
     remember['reactive sketch', _grid_of[s]]
-    grid = gui.drawn['sketch.grid', 0.0, 500.0, 500.0, gridded]
+    grid = gui.drawn['sketch.grid', 0.0, 0.0, 500.0, gridded]
     if count_of[s] eq 0
         grid = gui.text['Input a grid side length.']
     gui.column[[field, grid], gap = 12.0]
@@ -397,9 +405,10 @@ fn seen[s, at]
         outline = 'rgb(`e[0]`, `e[1]`, `e[2]`)'
     '{"t": `encode[at]`, "side": `encode[s.words]`, "cells": `n`, "size": `encode[size]`, "wide": `encode[wide]`, "colored": [`colored`], "fallback": `encode[fallback]`, "outline": `encode[outline]`}'
 
---- a page 1000 by 900 at `t` ms with no input, as the page hands a frame
-fn _page[t]
-    json['{"t": `t`, "width": 1000, "height": 900, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1000, "height": 900, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']
+--- a page `wide` by 900 at `t` ms, the pointer moved to (x, y), as the
+--- page hands a frame
+fn _page[t, wide, x, y]
+    json['{"t": `t`, "width": `wide`, "height": 900, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `wide`, "height": 900, "projection": [], "camera": []}], "input": [{"type": "move", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 0}], "pointers": [{"x": `x`, "y": `y`, "down": false}], "controllers": [], "said": []}']
 
 test a_cell_is_laid_to_a_64th_of_a_pixel[]
     s = fresh[0.0]
@@ -433,12 +442,24 @@ test a_cells_clearing_clears_the_cell_it_was_set_for[]
     len[s.paints] eq 0
     len[s.clearings] eq 1
 
-test its_grid_is_drawn[]
-    shown = gui.show[lory.begin[_page[0.0]], tree[fresh[0.0], 0.0, false]]
-    shown.boxes['sketch.grid'][2] eq 500.0
-
 test the_pointer_paints_a_cell_it_enters[]
     s = seeded[fresh[0.0], 777]
-    shown = gui.show[lory.begin[_page[0.0]], tree[s, 0.0, false]]
+    shown = gui.show[lory.begin[_page[0.0, 1000, 1.0, 1.0]], tree[s, 0.0, false]]
     s = after[s, shown, 0.0]
     s.inside eq -1
+    len[s.clearings] eq 0
+    b = shown.boxes['sketch.grid']
+    at = spot[s, 34]
+    shown = gui.show[lory.begin[_page[16.0, 1000, b[0] + at[0], b[1] + at[1]]], tree[s, 16.0, false]]
+    s = after[s, shown, 16.0]
+    s.inside eq 34
+    s.clearings[0].cell eq 34
+
+test on_a_narrow_page_the_whole_grid_is_drawn_and_painted[]
+    s = seeded[fresh[0.0], 777]
+    shown = gui.show[lory.begin[_page[0.0, 390, 1.0, 1.0]], tree[s, 0.0, false]]
+    b = shown.boxes['sketch.grid']
+    b[0] + b[2] lte 390.0
+    --- (a point near the box's right edge is in the last cell of its row)
+    shown = gui.show[lory.begin[_page[16.0, 390, b[0] + b[2] - 5.0, b[1] + 5.0]], tree[s, 16.0, false]]
+    after[s, shown, 16.0].inside eq 9
