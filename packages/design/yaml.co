@@ -54,10 +54,6 @@ fn _skip[cs, p]
         q = q + 1
     return q
 
---- whether a quote after this character opens a quoted scalar
-fn _opens[prev]
-    return prev eq ' ' or prev eq '\t' or prev eq '[' or prev eq '{' or prev eq ','
-
 --- ---- JSON ----
 
 fn _hex_digit[n]
@@ -183,13 +179,19 @@ fn _plain_fault[w]
 --- ---- lines ----
 
 --- a line without its comment: a `#` at its start or after a space,
---- outside quotes
+--- outside quotes. A quote opens a quoted value only where a value may
+--- begin (`begins`: at the line's start, after an item's dash or a key's
+--- colon, and in a flow value, `depth` brackets in, after a bracket, a
+--- comma or a colon); inside a plain value it is a character like any
+--- other (`rock 'n roll # a comment`)
 fn _decommented[row]
     if not ('#' in row)
         return row
     cs = split[row, '']
     q = ''
     prev = ' '
+    begins = true
+    depth = 0
     i = 0
     while i lt len[cs]
         c = cs[i]
@@ -204,10 +206,23 @@ fn _decommented[row]
                 i = i + 1
             else if c eq '"'
                 q = ''
-        else if (c eq '\'' or c eq '"') and _opens[prev]
+        else if begins and (c eq '\'' or c eq '"')
             q = c
+            begins = false
         else if c eq '#' and (prev eq ' ' or prev eq '\t')
             return slice[row, 0, i]
+        else if begins and (c eq '[' or c eq '{')
+            depth = depth + 1
+        else if depth gt 0 and (c eq ']' or c eq '}')
+            depth = depth - 1
+            begins = false
+        else if depth gt 0 and (c eq ',' or c eq ':')
+            begins = true
+        else if not _blank_at[cs, i]
+            --- (in a block, an item's dash and a key's colon are followed
+            --- by a blank)
+            parted = i + 1 lt len[cs] and _blank_at[cs, i + 1]
+            begins = parted and (c eq ':' or (c eq '-' and begins))
         prev = c
         i = i + 1
     return row
@@ -750,6 +765,29 @@ test empty_values_and_comments[]
     out = to_json[src]
     assert[out.ok, out.reason]
     out eq '{"a":null,"b":"x","c":"x#y","d":null,"e":[null,"z"],"f":"1 (a) / 2 = .5 & · more"}'
+
+test a_quote_inside_a_plain_value_opens_nothing[]
+    src = join[[
+        'a: rock \'n roll # a comment',
+        'b: a "word # a comment',
+        'c: it\'s 5 o\'clock, \'twas # a comment',
+        'd: {"k":"x # y", z: \'v # w\'} # a comment',
+        'e: [\'x # y\', it\'s, "z # w"] # a comment'], '\n']
+    out = to_json[src]
+    assert[out.ok, out.reason]
+    j = json[out]
+    j.a eq 'rock \'n roll'
+    j.b eq 'a "word'
+    j.c eq 'it\'s 5 o\'clock, \'twas'
+    j.d.k eq 'x # y'
+    j.d.z eq 'v # w'
+    len[j.e] eq 3
+    j.e[0] eq 'x # y'
+    j.e[1] eq 'it\'s'
+    j.e[2] eq 'z # w'
+    items = to_json['- \'a # b\' # c\n- k: "d # e" # f\n-   \'g # h\'']
+    assert[items.ok, items.reason]
+    items eq '["a # b",{"k":"d # e"},"g # h"]'
 
 test nothing_is_null[]
     to_json['# only a comment\n\n'] eq 'null'
