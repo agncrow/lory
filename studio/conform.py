@@ -21,8 +21,15 @@ For every element of the design, on every display it is on, it checks:
              a flow reaches: not a fault here)
   kind       it is the control its type names: a datepicker a date field (in
              the headset, a field with its calendar), a select a select, a
-             table a table, a chart a chart, and so on
-  label      its words hold the design's label
+             table a table (or a short line that says there are no rows), a
+             chart a chart, and so on. What no control tells of, a notice, a
+             toolbar, a grid of tiles, is told by the class the kit draws it
+             under, which the drawn page does not carry: not asked there
+  asked      none of it says that its question could not be asked (what the
+             kit writes where the answer would be)
+  label      its words hold the design's label, or the heading of its group
+             does and it is no control that writes its own (a button always
+             does, a field unless the heading is its label)
   look       the look the design picks (`look: { shows: icon, icon: play }`
              on a button): for an icon alone, an icon drawn in it, no words
              shown, and its name (its `title` or `aria-label`; in the
@@ -35,10 +42,14 @@ For every element of the design, on every display it is on, it checks:
   reach      (web, mobile) it does not run past the screen's right edge, and
              the page does not scroll sideways
   press      (vr, ar) a control that is pressed has something to press
-  surfaces   an element the design leaves off a display is not on it
+  surfaces   an element the design leaves off a display is not on it, no id
+             of the design's stands on two places of the page, and none of
+             the page's own ids is one the design does not have
 
 and of the frame: its own elements, the navigation's groups and entries in
-the design's order, the page's title; and that VR and AR draw the same.
+the design's order, the page's title; and that VR and AR draw the same. A
+page the app does not give (an answer of 400 or more), and one with nothing
+of its design on it, are faults of the page.
 
     python3 -I studio/conform.py ../myna/design ../finchdash/design --at http://127.0.0.1:3940
     … --page simulation            one page (its id); may be given again
@@ -56,7 +67,7 @@ of that table of another page picked and that button pressed (with no
 
 It presses nothing but a page's own tabs, the rows and button a `reach`
 names (and, with --readers, the sign-in form's button once, first). It
-exits 1 where a fault is found.
+exits 1 where a fault is found, and where no page was held.
 """
 import argparse
 import json
@@ -135,7 +146,8 @@ HTML = r"""((ids, groups) => {
       has: {date: has('input[type=date]'), time: has('input[type=time]'), number: has('input[type=number]'), check: has('input[type=checkbox]'), range: has('input[type=range]'),
             field: has('input:not([type=checkbox]):not([type=range]):not([type=hidden]):not([type=radio]), textarea, [contenteditable], [data-crow-widget], canvas'),
             select: has('select'), button: has('button, a.button, summary, [role=button], a[href]'), table: has('table, [role=grid], [data-crow-widget], canvas'),
-            chart: has('canvas, svg, [data-crow-widget]'), disabled: has('[disabled]')},
+            chart: has('canvas, svg:not(.icon), [data-crow-widget]'), tabs: has('.crow-tabs'), radio: has('.crow-radio'), disabled: has('[disabled]')},
+      parts: %s.filter((k) => has('.kit-' + k)),
     };
     // (how it looks, as the kit draws its kind: a field's label over its box, a figure
     // boxed with its value large, a card's heading in the case it is written)
@@ -166,6 +178,22 @@ def tokens(words):
     return re.findall(r'[0-9a-z]+', (words or '').lower())
 
 
+def asked_in_vain(words):
+    """What a part says of its question where it could not be asked (the kit writes it where the
+    answer would be); '' where it says no such thing."""
+    m = re.search(r'[^.:]*could not be asked.{0,60}', words or '')
+    return m.group(0).strip() if m else ''
+
+
+# the kinds known by the class the kit draws them under (`kit-notice`; its manifests' `known-by`): no
+# control tells of them, and the drawn tree carries no class, so the headset's side is not asked
+PARTS = ('notice', 'toolbar', 'tiles', 'spans', 'code-cells', 'code-editor')
+# the kinds that show rows, each drawn as a short line where it has none
+ROWS = ('table', 'chart', 'tiles', 'spans', 'code-cells')
+# the kinds that write their own label wherever they stand
+LABELLED = ('button', 'textfield', 'number', 'select', 'checkbox', 'toggle', 'radio', 'tabs', 'datepicker', 'timepicker', 'slider')
+
+
 class Held(sweep.Swept):
     """The browser the app is held in: the sweep's, with a phone's screen when asked."""
 
@@ -181,6 +209,12 @@ class Held(sweep.Swept):
 
     def html(self, url):
         self.go(url)
+        # (what the app does not give is no page of its design: said so, not looked for)
+        kind, status = self.js("[location.protocol, (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0]")
+        if kind == 'chrome-error:':
+            raise studio.Refused('%s could not be opened' % url)
+        if status >= 400:
+            raise studio.Refused('the app answered %d at %s' % (status, url))
         till = time.time() + 20
         while time.time() < till:
             if self.js("!!document.querySelector('.mainbody, .pagetitle, main, .shell')"):
@@ -189,7 +223,7 @@ class Held(sweep.Swept):
         time.sleep(self.args.settle)
 
     def html_facts(self, ids, groups):
-        return json.loads(self.js('%s(%s, %s)' % (HTML, json.dumps(ids), json.dumps(groups))))
+        return json.loads(self.js('%s(%s, %s)' % (HTML % json.dumps(PARTS), json.dumps(ids), json.dumps(groups))))
 
     def html_tab(self, label):
         """A page's own tab pressed by its words; whether one was found."""
@@ -275,6 +309,14 @@ def readers_of(path):
     return got
 
 
+def surfaces_of(words):
+    """The displays `--surface` names; a word that is none of the four is refused, not left out."""
+    asked = [s.strip() for s in words.split(',') if s.strip()]
+    if not asked or any(s not in SURFACES for s in asked):
+        raise SystemExit('--surface “%s”: the displays are %s' % (words, ', '.join(SURFACES)))
+    return list(dict.fromkeys(asked))
+
+
 # (a device type of app.yaml's `devices` as a display: phone is the mobile theme)
 DISPLAY_OF = {'web': 'web', 'phone': 'mobile', 'vr': 'vr', 'ar': 'ar'}
 
@@ -296,11 +338,8 @@ def new_form(folder):
     """Whether a design is in the new form: data.yaml, or a flow of flows/ (`flow:`)."""
     if os.path.isfile(os.path.join(folder, 'data.yaml')):
         return True
-    for root, _dirs, names in os.walk(os.path.join(folder, 'flows')):
-        for n in names:
-            if n.endswith('.yaml') and re.search(r'^flow:', studio.read(os.path.join(root, n)), re.M):
-                return True
-    return False
+    flows = os.path.join(folder, 'flows')
+    return any(re.search(r'^flow:', studio.read(os.path.join(flows, n)), re.M) for n in studio.yaml_files(flows))
 
 
 def described(args, folder, among=()):
@@ -375,12 +414,7 @@ def read_design(sw, folders, args=None):
         print('read by the Studio\'s reader (web/spec.js): %s not in the new form' % ', '.join(f for f in folders if not new_form(f)))
     files = []
     for i, folder in enumerate(folders):
-        got = {}
-        for root, _dirs, names in os.walk(folder):
-            for n in names:
-                if n.endswith('.yaml'):
-                    path = os.path.join(root, n)
-                    got[os.path.relpath(path, folder).replace(os.sep, '/')] = studio.read(path)
+        got = {n.replace(os.sep, '/'): studio.read(os.path.join(folder, n)) for n in studio.yaml_files(folder)}
         if 'app.yaml' not in got:
             raise studio.Refused('no app.yaml in ' + folder)
         # (and the kit beside it, whose manifests say what each kind of element is and its looks)
@@ -405,8 +439,9 @@ def html_seen(f):
             'look': g.get('look'),
             'kinds': {'datepicker': h['date'] > 0, 'timepicker': h['time'] > 0, 'number': h['number'] > 0 or h['field'] > 0, 'checkbox': h['check'] > 0,
                       'slider': h['range'] > 0, 'select': h['select'] > 0, 'textfield': h['field'] > 0, 'button': h['button'] > 0,
-                      'table': h['table'] > 0, 'chart': h['chart'] > 0},
-            'found': ', '.join(k for k in ('date', 'time', 'number', 'check', 'range', 'select', 'field', 'button', 'table', 'chart') if h[k]) or g['tag'],
+                      'table': h['table'] > 0, 'chart': h['chart'] > 0, 'toggle': h['check'] > 0, 'radio': h['radio'] > 0,
+                      'tabs': h['tabs'] > 0, 'pagination': h['tabs'] > 0, **{k: k in g['parts'] for k in PARTS}},
+            'found': ', '.join([k for k in ('date', 'time', 'number', 'check', 'range', 'radio', 'tabs', 'select', 'field', 'button', 'table', 'chart') if h[k]] + g['parts']) or g['tag'],
             'presses': True, 'disabled': h['disabled'] > 0,
             'face': g.get('face'),
         }
@@ -461,6 +496,7 @@ def drawn_seen(a, ids, groups):
         icon = any(str(t.get('id', '')).endswith(':icon') for t in ts)
         is_table = any(s['node'] == 'rows' or 'cells' in s for s in subs)
         is_chart = any(s['node'] == 'widget' and 'cells' not in s for s in subs) or any(str(t.get('id', '')).startswith(('c:', 'h:')) for t in ts)
+        tabs = any(s['node'] == 'control' and s['tag'] == 'tabs' for s in subs)
         kinds = {
             'datepicker': any(s.get('type') == 'date' for s in fields) and icon,
             'timepicker': any(s.get('type') == 'time' for s in fields),
@@ -469,7 +505,9 @@ def drawn_seen(a, ids, groups):
             'slider': any(s['node'] == 'control' and s['tag'] == 'slider' for s in subs),
             'select': any(s['node'] == 'control' and s['tag'] == 'select' for s in subs),
             'button': any(s['node'] == 'element' and s['tag'] in ('button', 'a', 'summary') for s in subs),
-            'table': is_table, 'chart': is_chart,
+            'table': is_table, 'chart': is_chart, 'tabs': tabs, 'pagination': tabs,
+            'toggle': any(s['node'] == 'control' and s['tag'] in ('checkbox', 'toggle') for s in subs),
+            'radio': any(s['node'] == 'control' and s['tag'] == 'radio' for s in subs),
         }
         found = sorted({(s['tag'] + (' ' + s['type'] if s.get('type') else '')) for s in subs if s['node'] in ('control', 'rows', 'widget') or s['tag'] in ('button', 'a')})
         box = None
@@ -520,14 +558,22 @@ def held(page, surface, seen, said, state, drawn):
                 notes.append(eid)
             continue
         want = e['type']
-        # (a table or a chart with nothing to show may be a short line that says so: no control in it)
-        bare = want in ('table', 'chart') and not any(s['kinds'].values()) and len(tokens(s['words'])) <= 20
-        if want in s['kinds'] and not s['kinds'][want] and not bare:
+        # (a question that failed: no empty state, and nothing of the design's)
+        failed = asked_in_vain(s['words'])
+        if failed:
+            faults.append(('asked', eid, 'its question failed: “%s”' % failed))
+        # (rows there are none of may be a short line that says so: no control in it)
+        bare = want in ROWS and not any(s['kinds'].values()) and len(tokens(s['words'])) <= 20
+        if want in s['kinds'] and not s['kinds'][want] and not bare and not failed:
             faults.append(('kind', eid, 'the design says %s; here it is %s' % (want, s['found'] or 'none of the controls')))
         need = tokens(e['label'])
         have = set(tokens(s['words']))
-        # (an element named as its group is: the card's heading over it is its label)
-        headed = e['group'] and s['group'] == e['group'] and set(need) <= set(tokens(groups.get(e['group'], {}).get('label', '')))
+        # (an element named as its group is: the card's heading over it is its label. A button writes its
+        # own words under any heading; a field, a choice or a tick unless the heading is its label)
+        heading = set(tokens(groups.get(e['group'], {}).get('label', '')))
+        headed = e['group'] and s['group'] == e['group'] and set(need) <= heading
+        if want in LABELLED and (want == 'button' or not heading <= set(need)):
+            headed = False
         # (`caption: false`: the label names what the element shows, a value; the page does not write it)
         if e['caption'] and need and not headed and sum(1 for t in need if t in have) < max(1, int(len(need) * 0.6 + 0.999)):
             faults.append(('label', eid, 'the design labels it “%s”; here it reads “%s”' % (e['label'], s['words'][:70])))
@@ -564,6 +610,11 @@ def held(page, surface, seen, said, state, drawn):
             faults.append(('look', g['id'], 'the card\'s heading is drawn in capitals; the design writes “%s”' % g['label']))
         elif s and tokens(g['label']) and not set(tokens(g['label'])) <= set(tokens(s['words'])):
             faults.append(('label', g['id'], 'the group is headed “%s” in the design; its card does not say so' % g['label']))
+    # (an id on two tags: the first is what was held, and the second is a part nothing looked at)
+    for eid in dict.fromkeys([e['id'] for e in listed] + list(groups)):
+        n = list(said.get('ids') or []).count(eid)
+        if n > 1:
+            faults.append(('surfaces', eid, 'stands on %d places of the page; the design has it once' % n))
     return faults, notes
 
 
@@ -932,7 +983,7 @@ def main():
     readers = readers_of(args.readers) if args.readers else {}
     if readers and args.reader not in readers:
         raise SystemExit('%s holds no reader %s (it holds %s)' % (args.readers, args.reader, ', '.join(readers)))
-    surfaces = [s for s in args.surface.split(',') if s in SURFACES]
+    surfaces = surfaces_of(args.surface)
     base = args.at.rstrip('/')
     # (each app checked on the device types it is made for alone: its app.yaml's devices)
     made_for = {}
@@ -947,6 +998,9 @@ def main():
     report, bad, t0 = [], 0, time.time()
     try:
         model = read_design(sw, [os.path.abspath(d) for d in args.design], args)
+        pages = [p['id'] for a in model['apps'] for p in a['pages']]
+        if any(p not in pages for p in args.page):
+            raise SystemExit('the design has no page %s (it has %s)' % (', '.join(p for p in args.page if p not in pages), ', '.join(pages) or 'none'))
         if readers:
             # (once: the cookie stands for every page and display of this browser)
             first = next(p for a in model['apps'] for p in a['pages'] if not p['from'])
@@ -961,15 +1015,21 @@ def main():
                 if args.page and page['id'] not in args.page:
                     continue
                 row = {'app': app['id'], 'page': page['id'], 'route': page['route'], 'faults': {}, 'not_shown': []}
-                got, kept = {}, {}
+                got, kept, route = {}, {}, ''
+                if page['designed'] and page['from']:
+                    why = 'no link in `%s` leads to it (%s)' % (page['from'], page['route'])
+                    try:
+                        route = reached(sw, model, page, base, args)
+                    except studio.Refused as e:
+                        why = 'the page with `%s` could not be opened: %s' % (page['from'], e)
                 if not page['designed']:
                     row['faults'] = {s: [('shown', page['id'], 'the design has no elements for this page yet')] for s in surfaces}
-                elif page['from'] and not reached(sw, model, page, base, args):
-                    row['faults'] = {s: [('reach', page['id'], 'no link in `%s` leads to it (%s)' % (page['from'], page['route']))] for s in surfaces}
+                elif page['from'] and not route:
+                    row['faults'] = {s: [('reach', page['id'], why)] for s in surfaces}
                 else:
-                    if page['from']:
-                        page = dict(page, route=reached(sw, model, page, base, args))
-                        row['route'] = page['route']
+                    if route:
+                        page = dict(page, route=route)
+                        row['route'] = route
                     for s in surfaces:
                         if s not in page['on'] or s not in made_for.get(app['id'], SURFACES):
                             continue
@@ -990,6 +1050,11 @@ def main():
                             row['faults'][s] = [('shown', page['id'], 'the page could not be held: %s' % e)]
                     for s, fs in across(page, got, [x for x in surfaces if x in got]).items():
                         row['faults'][s].extend(fs)
+                    for s in got:
+                        # (what a flow brings may be absent as a page opens, never all there is of it)
+                        n = sum(1 for e in page['elements'] if s in e['on'])
+                        if n and not any(st['seen'] for st in got[s].values()):
+                            row['faults'][s].append(('shown', page['id'], 'nothing of the design is on the page, none of its %d element%s and no card' % (n, '' if n == 1 else 's')))
                     everywhere = None
                     for s in got:
                         shown = {eid for st in got[s].values() for eid in st['seen']}
@@ -1010,12 +1075,17 @@ def main():
                 report.append(row)
     finally:
         sw.close()
-    print('-- held %d page%s on %s in %.0f s: %s' % (len(report), '' if len(report) == 1 else 's', ', '.join(NAMES[s] for s in surfaces if any(s in v for v in made_for.values())), time.time() - t0,
-                                                   'the app is its design' if not bad else '%d fault%s' % (bad, '' if bad == 1 else 's')))
+    held_on = [s for s in surfaces if any(s in row['faults'] for row in report)]
+    n = sum(1 for row in report if row['faults'])
+    if n:
+        print('-- held %d page%s on %s in %.0f s: %s' % (n, '' if n == 1 else 's', ', '.join(NAMES[s] for s in held_on), time.time() - t0,
+                                                       'the app is its design' if not bad else '%d fault%s' % (bad, '' if bad == 1 else 's')))
+    else:
+        print('-- held no page: none of these is on %s in the design' % ', '.join(NAMES[s] for s in surfaces))
     if args.json:
         with open(args.json, 'w', encoding='utf-8') as f:
             json.dump(report, f, indent=1)
-    return 1 if bad else 0
+    return 1 if bad or not n else 0
 
 
 if __name__ == '__main__':
