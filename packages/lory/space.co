@@ -219,6 +219,10 @@ fn bounds[name]
         return [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     [m.lo, m.hi]
 
+--- (a corner's facing goes through the matrix whose columns are the
+--- model's crossed two by two: across the surface whatever each axis is
+--- scaled by, and turned inward by a model that mirrors it, whose front
+--- faces the page sees as backs and so turns out again)
 fn _shaders[]
     vs = '#version 300 es
 layout(location = 0) in vec3 at;
@@ -236,7 +240,8 @@ out vec4 v_color;
 void main() {
   vec4 w = model * vec4(at, 1.0);
   v_at = w.xyz;
-  v_facing = mat3(model) * facing;
+  mat3 m = mat3(model);
+  v_facing = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])) * facing;
   v_uv = uv;
   v_color = color;
   gl_Position = eye * w;
@@ -3469,6 +3474,11 @@ fn _draw_material[c, m, matrix, look]
             shaded = '1'
         deep = push[deep, ['uniform4f', _u['points'], str[look.size * ratio], str[point_scale], copies, shaded]]
         culled = not lined and look.side ne 'double'
+        --- (a matrix that mirrors a part turns its faces' corners the
+        --- other way round: the page is told which way its fronts go)
+        mirrored = not lined and determinant[world] lt 0.0
+        if mirrored
+            deep = push[deep, ['frontFace', 'CW']]
         if culled
             deep = push[deep, ['enable', 'CULL_FACE']]
             if look.side eq 'back'
@@ -3490,9 +3500,13 @@ fn _draw_material[c, m, matrix, look]
         deep = push[deep, drawn]
         if culled
             deep = push[deep, ['disable', 'CULL_FACE']]
+        if mirrored
+            deep = push[deep, ['frontFace', 'CCW']]
         --- (into the lamp's depth: a surface's back faces where its front
         --- is drawn, a copy-less part alone)
         if casting and not lined and not look.blending and part.copies eq 0
+            if mirrored
+                early = push[early, ['frontFace', 'CW']]
             if look.side ne 'double'
                 early = push[early, ['enable', 'CULL_FACE']]
                 if look.side eq 'back'
@@ -3504,6 +3518,8 @@ fn _draw_material[c, m, matrix, look]
             early = push[early, drawn]
             if look.side ne 'double'
                 early = push[early, ['disable', 'CULL_FACE']]
+            if mirrored
+                early = push[early, ['frontFace', 'CCW']]
     if look.pushed
         deep = push[deep, ['disable', 'POLYGON_OFFSET_FILL']]
     if look.blending
@@ -4179,6 +4195,19 @@ test no_copies_draw_nothing[]
     c = move_copies[c, 'none.yet', [], []]
     before = len[c.deep]
     len[draw[c, 'none.yet', lory.identity[], matte[lory.white[]]].deep] eq before
+
+test a_part_a_matrix_mirrors_tells_the_page_which_way_its_fronts_go[]
+    c = lory.begin[_frame_saying['']]
+    c = scene[c, orbit[c, 'mirrors', [0.0, 0.0, 0.0], 5.0], daylight[]]
+    c = lamps[c, [casting[directional[lory.white[], 1.0, [3.0, 5.0, 2.0], [0.0, 0.0, 0.0]], 4.0, 1.0, 20.0, 0.0]]]
+    c = mesh[c, 'mirrored', box[1.0, 1.0, 1.0]]
+    front = matte[lory.white[]]
+    plainly = draw[c, 'mirrored', lory.scaling[-1.0, 2.0, -1.0], front]
+    len[_naming[plainly.deep, 'frontFace']] eq 0
+    turned = draw[c, 'mirrored', lory.scaling[-1.0, 1.0, 1.0], front]
+    _naming[turned.deep, 'frontFace'] eq ['frontFace CW', 'frontFace CCW']
+    --- (and in the shadow it throws, whose faces are drawn by side too)
+    _naming[turned.early, 'frontFace'] eq ['frontFace CW', 'frontFace CCW']
 
 test a_shape_that_faces_no_way_said_is_held_with_zeros[]
     c = lory.begin[_frame_saying['']]

@@ -10,6 +10,13 @@ far each stage's picture is from the last, and how many of the box's pixels
 are the edges' near-white. It says what it found in its title, which this
 script reads.
 
+Then tests/geometry/scaled.co, which this script builds (CROW names the crow
+to build with, else the one on PATH): a knot drawn through matrices that
+scale each axis by its own number, or mirror one, on the left, and the same
+solid made of its own corners and normals on the right. The two halves of
+each picture are held to each other: a surface is lit the same however it
+came to its shape.
+
     python3 -I tests/geometry/browser.py      (from the repository's root)
 
 Nothing is installed: the browser is this Mac's Chrome (LORY_CHROME names
@@ -79,22 +86,52 @@ Crow.start({ canvas, module: 'main.wasm', manual: true, keep: true }).then((page
 """
 
 
+SCALED = os.path.join(ROOT, 'tests', 'geometry', 'scaled.co')
+PAIRS = ['stretched', 'mirrored', 'physical', 'matte', 'front', 'back']
+
+# Each pair is a frame at its own second (tests/geometry/scaled.co); its left
+# half is held to its right, over the dots either one's shape covers.
+HALVES = """<!DOCTYPE html><html><head><title>waiting</title>
+<style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style>
+</head><body><canvas id="c"></canvas><script src="crow.js"></script><script>
+const canvas = document.getElementById('c');
+Crow.start({ canvas, module: 'scaled.wasm', manual: true, keep: true }).then((page) => {
+  const found = [];
+  for (let k = 0; k < PAIRS; k++) {
+    page.step(k * 1000 + 16); page.step(k * 1000 + 32);
+    const c2 = document.createElement('canvas'); c2.width = canvas.width; c2.height = canvas.height;
+    const x2 = c2.getContext('2d'); x2.drawImage(canvas, 0, 0);
+    const a = x2.getImageData(0, 0, c2.width, c2.height).data, w = c2.width, half = Math.floor(w / 2);
+    const off = (i) => Math.max(Math.abs(a[i] - 0x20), Math.abs(a[i + 1] - 0x24), Math.abs(a[i + 2] - 0x2c));
+    let covered = 0, apart = 0, far = 0;
+    for (let y = 0; y < c2.height; y++) for (let x = 0; x < half; x++) {
+      const i = (y * w + x) * 4, j = i + half * 4;
+      if (off(i) < 8 && off(j) < 8) continue;
+      const d = Math.max(Math.abs(a[i] - a[j]), Math.abs(a[i + 1] - a[j + 1]), Math.abs(a[i + 2] - a[j + 2]));
+      covered++; apart += d; if (d > 24) far++;
+    }
+    found.push({ covered: covered / (half * c2.height), apart: covered ? apart / covered : 0, far: covered ? far / covered : 0 });
+  }
+  document.title = JSON.stringify({ stopped: page.stopped, found });
+});
+</script></body></html>
+""".replace('PAIRS', str(len(PAIRS)))
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
 
-def main():
-    if not os.path.exists(os.path.join(BUILD, 'main.wasm')):
-        print('no build: run `crow build --target web main.co` in examples/geometry first')
-        return 1
+def page_said(build, module, driver):
+    """What the driver page says it found, driving a web build's module."""
     folder = tempfile.mkdtemp(prefix='lory-geometry-browser-')
     try:
-        shutil.copy(os.path.join(BUILD, 'crow.js'), folder)
-        shutil.copy(os.path.join(BUILD, 'main.wasm'), folder)
+        shutil.copy(os.path.join(build, 'crow.js'), folder)
+        shutil.copy(os.path.join(build, module), folder)
         with open(os.path.join(folder, 'drive.html'), 'w') as f:
-            f.write(DRIVER)
+            f.write(driver)
         port = free_port()
         quiet = type('Quiet', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *a: None})
         quiet.extensions_map = dict(quiet.extensions_map, **{'.wasm': 'application/wasm'})
@@ -110,35 +147,71 @@ def main():
         said = html.unescape(title.group(1)) if title else ''
         if not said.startswith('{'):
             print('✗ the page said nothing of what it found:', said[:200] or dom[:200])
-            return 1
-        got = json.loads(said)
-        print(f"at {got['size'][0]}x{got['size'][1]}: the knot covers {got['covered'] * 100:.1f}% of the scene; "
-              f"turned, the scene moves {got['turned']:.1f} a pixel; the next shape, {got['chosen']:.1f}; "
-              f"{got['pale_with_edges']} pixels are its edges' white, {got['pale_without']} once they are taken away")
-        failures = []
-        if got['stopped']:
-            failures.append(f"the program stopped: {got['stopped']}")
-        if got['covered'] < 0.03:
-            failures.append('the scene shows no shape')
-        if got['turned'] < 1.0:
-            failures.append('a drag across the scene did not turn it')
-        if got['chosen'] < 1.0:
-            failures.append('Tab and ArrowDown did not choose another shape')
-        if got['pale_with_edges'] < 200:
-            failures.append('no edges are drawn over the shape')
-        if got['pale_without'] > got['pale_with_edges'] * 0.2:
-            failures.append('the Edges toggle did not take the edges away')
-        if got['covered_without'] < 0.03:
-            failures.append('the shape went with its edges')
-        for f in failures:
-            print('✗', f)
-        if not failures:
-            print('✓ geometry in a browser: the knot is drawn with its edges, turned by a drag, '
-                  'the next shape chosen by keys, and its edges taken away by the toggle')
-        return 1 if failures else 0
+            return None
+        return json.loads(said)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def scales():
+    """The knot scaled and mirrored by matrices, held to the same solids."""
+    crow = os.environ.get('CROW') or shutil.which('crow')
+    built = subprocess.run([crow, 'build', '--target', 'web', SCALED], cwd=ROOT, capture_output=True, text=True)
+    if built.returncode != 0:
+        print('✗ tests/geometry/scaled.co does not build:\n' + (built.stderr or built.stdout)[-2000:])
+        return 1
+    got = page_said(os.path.join(ROOT, 'tests', 'geometry', 'scaled_web'), 'scaled.wasm', HALVES)
+    if got is None:
+        return 1
+    failures = []
+    if got['stopped']:
+        failures.append(f"the program stopped: {got['stopped']}")
+    for name, pair in zip(PAIRS, got['found']):
+        print(f"{name}: {pair['covered'] * 100:.1f}% of the half covered, {pair['apart']:.2f} apart a dot, "
+              f"{pair['far'] * 100:.2f}% of them far apart")
+        if pair['covered'] < 0.03:
+            failures.append(f'the {name} knot is not drawn')
+        if pair['apart'] > 2.0 or pair['far'] > 0.01:
+            failures.append(f'the {name} knot is not lit as the same solid is')
+    for f in failures:
+        print('✗', f)
+    if not failures:
+        print('✓ a knot scaled and mirrored by its matrix is lit as the same solid of its own corners')
+    return 1 if failures else 0
+
+
+def main():
+    if not os.path.exists(os.path.join(BUILD, 'main.wasm')):
+        print('no build: run `crow build --target web main.co` in examples/geometry first')
+        return 1
+    got = page_said(BUILD, 'main.wasm', DRIVER)
+    if got is None:
+        return 1
+    print(f"at {got['size'][0]}x{got['size'][1]}: the knot covers {got['covered'] * 100:.1f}% of the scene; "
+          f"turned, the scene moves {got['turned']:.1f} a pixel; the next shape, {got['chosen']:.1f}; "
+          f"{got['pale_with_edges']} pixels are its edges' white, {got['pale_without']} once they are taken away")
+    failures = []
+    if got['stopped']:
+        failures.append(f"the program stopped: {got['stopped']}")
+    if got['covered'] < 0.03:
+        failures.append('the scene shows no shape')
+    if got['turned'] < 1.0:
+        failures.append('a drag across the scene did not turn it')
+    if got['chosen'] < 1.0:
+        failures.append('Tab and ArrowDown did not choose another shape')
+    if got['pale_with_edges'] < 200:
+        failures.append('no edges are drawn over the shape')
+    if got['pale_without'] > got['pale_with_edges'] * 0.2:
+        failures.append('the Edges toggle did not take the edges away')
+    if got['covered_without'] < 0.03:
+        failures.append('the shape went with its edges')
+    for f in failures:
+        print('✗', f)
+    if not failures:
+        print('✓ geometry in a browser: the knot is drawn with its edges, turned by a drag, '
+              'the next shape chosen by keys, and its edges taken away by the toggle')
+    return 1 if failures else 0
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(max(main(), scales()))
