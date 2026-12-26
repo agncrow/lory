@@ -100,11 +100,11 @@ fn add_weeks[t, n]
 
 --- `n` months on: the same day of the month, or the month's last where it
 --- is shorter (January 31 and a month is February 29 in a leap year), the
---- clock's time kept
+--- clock's time and its offset kept, as `add_days` keeps them
 fn add_months[t, n]
     at = t.year * 12 + (t.month - 1) + n
     year = _floor_div[at, 12]
-    day[year, at - year * 12 + 1, t.day] + seconds_into[t]
+    t + (day[year, at - year * 12 + 1, t.day] - day_of[t])
 
 fn add_quarters[t, n]
     add_months[t, 3 * n]
@@ -960,11 +960,12 @@ fn hours_in_day[d, zone]
 
 --- the moment a zone's clock shows `seconds` past the day's midnight; a
 --- time the clocks skip is the instant that many seconds after the day
---- began, the clock moved on past the gap
+--- began, the clock moved on past the gap (2:30 on the morning New York
+--- goes from 2:00 to 3:00 is 3:30)
 fn at_clock[d, seconds, zone]
     t = moment[d.year, d.month, d.day, hour = seconds / 3600, minute = seconds / 60 % 60, second = seconds % 60, tz = zone]
     if not t.ok
-        return day_start[d, zone] + seconds
+        return in_zone[day_start[d, zone] + seconds, zone]
     t
 
 --- ---- which days may be chosen ----
@@ -2232,6 +2233,15 @@ test months_added_keep_the_day_or_take_the_months_last[]
     days_between[day[2024, 3, 1], day[2024, 2, 1]] eq 29
     months_between[day[2024, 3, 1], day[2023, 1, 1]] eq 14
 
+test months_added_to_a_moment_keep_its_clock_and_its_offset[]
+    t = in_zone[day[2024, 1, 31] + 14 * 3600 + 1800, 'America/New_York']
+    on = add_months[t, 1]
+    on eq moment['2024-02-29T09:30:00-05:00']
+    [on.hour, on.minute, on.offset] eq [9, 30, -300]
+    back = add_years[t + 0.25, -1]
+    back - moment['2023-01-31T09:30:00-05:00'] eq 0.25
+    back.offset eq -300
+
 test weeks_begin_on_the_day_given_and_are_numbered_two_ways[]
     start_of_week[day[2024, 3, 6], 0] eq day[2024, 3, 3]
     start_of_week[day[2024, 3, 6], 1] eq day[2024, 3, 4]
@@ -2342,6 +2352,16 @@ test a_day_in_a_zone_begins_where_its_clocks_say[]
     hours_in_day[day[2024, 3, 10], 'UTC'] eq 24
     day_start[day[2024, 7, 1], 'Europe/Paris'] eq moment[2024, 6, 30, 22, 0, 0]
     at_clock[day[2024, 7, 1], 9 * 3600, 'Asia/Kolkata'] eq moment[2024, 7, 1, 3, 30, 0]
+
+test a_time_the_clocks_skip_is_shown_past_the_gap[]
+    en = locale['en-US']
+    skipped = at_clock[day[2024, 3, 10], 9000, 'America/New_York']
+    skipped eq moment['2024-03-10T03:30:00-04:00']
+    format[skipped, 'h:mm a xxx', en] eq '3:30 AM -04:00'
+    typed = parse['03/10/2024 2:30 AM', 'MM/dd/yyyy h:mm a', en, day[2024, 1, 1], 'America/New_York']
+    format[typed, 'h:mm a', en] eq '3:30 AM'
+    --- (Cairo's April 26 of 2024 begins at one)
+    format[at_clock[day[2024, 4, 26], 1800, 'Africa/Cairo'], 'HH:mm', en] eq '01:30'
 
 fn _weekends[t]
     weekday[t] ne 0 and weekday[t] ne 6
