@@ -1163,7 +1163,7 @@
     if (a.items.length !== was.length || b.items.length !== now.length || !/^ {2}[a-z-]+:\s*(#|$)/.test(old_lines[0])) return null;
     // (an item changed where it stood: written over its own lines, so only its changed key's lines
     // change, as `rewrite` writes a page's element: a map the file wrote on one line stays on one)
-    const from = S.found(was, now, () => false), { ups, under } = above_each(a.items), top = S.headed(ups, () => 4, (n) => from.includes(n));
+    const from = found_in(was, now), { ups, under } = above_each(a.items), top = S.headed(ups, () => 4, (n) => from.includes(n));
     const out = a.head.slice();
     now.forEach((item, j) => {
       const n = from[j];
@@ -1172,6 +1172,8 @@
     });
     return out.concat(top.left, under);
   }
+  // (which of the items `was` each one `now` is, as `S.found` tells it, whatever the order of their keys)
+  const found_in = (was, now) => S.found(JSON.parse(canon(was)), JSON.parse(canon(now)), () => false);
   // (an item's lines, `- ` at four spaces, written over for its value now; null where they cannot be,
   // or where what they say read back is not the value. A key the file says that the flow's model
   // does not hold, as a candle's `every: 1` at its default, is said again where it was)
@@ -1188,16 +1190,24 @@
     const ls = made.replace(/\n$/, '').split('\n');
     return ['    - ' + ls[0]].concat(ls.slice(1).map((l) => (l ? pad + l : l)));
   }
-  // (the value now, with what the file says (`old`) that the model as read (`was`) did not hold)
+  // (the value now, with what the file says (`old`) that the model as read (`was`) did not hold. What
+  // is as it was read stays as the file has it, in the file's own words and order, or left out, as a
+  // question's `runs: live` may be; a list's items are held each to the one it was)
   function said_kept(old, was, now) {
     const map = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const as_read = (x, y) => x !== undefined && canon(x) === canon(y);
+    if (old !== undefined && as_read(was, now)) return old;
+    if ([old, was, now].every(Array.isArray) && old.length === was.length) {
+      const from = found_in(was, now);
+      return now.map((x, i) => (from[i] < 0 ? x : said_kept(old[from[i]], was[from[i]], x)));
+    }
     if (!map(old) || !map(now)) return now;
     const out = {};
     for (const k of Object.keys(old)) {
       if (now[k] !== undefined) out[k] = said_kept(old[k], map(was) ? was[k] : undefined, now[k]);
       else if (!map(was) || was[k] === undefined) out[k] = old[k];
     }
-    for (const k of Object.keys(now)) if (now[k] !== undefined && !(k in out)) out[k] = now[k];
+    for (const k of Object.keys(now)) if (now[k] !== undefined && !(k in out) && !(map(was) && as_read(was[k], now[k]))) out[k] = now[k];
     return out;
   }
   // (a page's file with nothing empty in it)

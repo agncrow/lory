@@ -9,8 +9,8 @@ kind of thing, leaves nothing behind that names or says the old one.
    another id beside it; a helper of its own is started on both and the
    Design page opened in a headless Chrome.
 2. COMMENTS: one thing of a flow changed, taken out or moved changes its own
-   lines and no other's, and so does one value the tests enter; a comment
-   stands with what is under it.
+   lines and no other's, and so does each value of each flow, changed in
+   turn, and one the tests enter; a comment stands with what is under it.
 3. ELEMENTS: a dialog, a switch a timer runs on, a table whose row is picked
    and an input are each given another id in Details. The flows, their steps
    and what the tests enter follow, the numbered parts of the dialog with it;
@@ -92,6 +92,8 @@ def made_ready(copy, other):
            ('  asks:\n    - id: prices\n', '  # what is asked: the prices first\n  asks:\n    # (the shop typed)\n    - id: prices\n'),
            ('      runs: live\n    - id: priced\n', '      runs: live\n\n    # the two of them together\n    - id: priced\n'),
            ('    - { id: prices, shape: rows, reach: flow }\n    - { id: priced, shape: rows, reach: flow }\n', '    - { id: prices, shape: rows, reach: flow }   # for priced alone\n    # shown\n    - { id: priced, shape: rows, reach: flow }\n'))
+    # (a column written the other way round, as a hand may)
+    change(os.path.join(at, 'flows', 'list-things.yaml'), ('{ column: day, label: Day }', '{ label: Day, column: day }'))
     change(os.path.join(at, 'samples', 'inputs.yaml'), ("  things-recount-dialog-1: 2\n", "  # (what is left, asked in a dialog)\n  things-recount-dialog-1: 2   # of the row picked\n"))
     change(os.path.join(other, 'design', 'app.yaml'), ('  id: kit-sample\n', '  id: %s\n' % OTHER))
 
@@ -145,6 +147,30 @@ def differs(want, got):
     return ': ' + ' | '.join(x[:90] for x in d[:6]) if d else ''
 
 
+# (each value of each flow of the app APP changed in turn, and put back: how many, and those after
+# which more than one line of the flow's file is another)
+EACH = r'''((id) => {
+  const app = design.model.apps.find((a) => a.id === id), bad = [];
+  const others = (a, b) => { const left = new Map(); for (const l of a) left.set(l, (left.get(l) || 0) + 1); return b.filter((l) => { const k = left.get(l) || 0; if (k) left.set(l, k - 1); return !k; }); };
+  let n = 0;
+  for (const fl of LoryFlow.state.apps[id].flows.filter((f) => !f.kept)) {
+    const was = text_of(app, fl.file).split('\n');
+    (function each(x, path) {
+      for (const k of Object.keys(x)) {
+        const v = x[k];
+        if (v !== null && typeof v === 'object') { each(v, path.concat(k)); continue; }
+        if (!path.length && (k === 'id' || k === 'page')) continue;
+        x[k] = typeof v === 'number' ? v + 1 : typeof v === 'boolean' ? !v : 'another';
+        const now = text_of(app, fl.file).split('\n');
+        if (others(was, now).length > 1 || others(now, was).length > 1) bad.push(fl.file + ' ' + path.concat(k).join('.'));
+        x[k] = v; n++;
+      }
+    })(fl.o, []);
+  }
+  return { n, bad };
+})'''
+
+
 def comments(me, ck):
     file, was = 'flows/price-things.yaml', me.on_disk('flows/price-things.yaml')
     ck.that(me.text(file) == was, 'a flow not changed is written as it was%s' % differs(was, me.text(file)))
@@ -171,6 +197,8 @@ def comments(me, ck):
     top = '    # (the shop typed)\n'
     after('the questions in another order', 'o.asks.reverse()', (prices + '\n    # the two of them together\n' + priced, top + '\n    # the two of them together\n' + priced + prices[len(top):]))
     after('a part taken out', 'o.asks = []', ('  # what is asked: the prices first\n  asks:\n' + prices + '\n    # the two of them together\n' + priced, ''))
+    each = me.js('%s(%s)' % (EACH, json.dumps(APP)))
+    ck.that(each['n'] > 400 and not each['bad'], 'each of %d values of the flows, changed in turn, changes its own line alone (%s)' % (each['n'], '; '.join(each['bad'][:4]) or 'none another'))
     entered = me.on_disk('samples/inputs.yaml')
     got = me.js('''(() => { const A = LoryFlow.state.apps[%s], was = A.inputs["things-recount-dialog-1"]; A.inputs["things-recount-dialog-1"] = 3;
       try { return text_of(design.model.apps.find((a) => a.id === %s), "samples/inputs.yaml"); } finally { A.inputs["things-recount-dialog-1"] = was; } })()''' % (json.dumps(APP), json.dumps(APP)))
