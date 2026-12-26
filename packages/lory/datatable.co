@@ -417,6 +417,18 @@ fn same_value[a, b]
         return true
     strictly_same[a, b]
 
+--- The text that values the same (as `same_value` holds them) share, so
+--- that a map finds one among many at once; '' for a value the same as no
+--- other (a list, a date that is none).
+fn _same_key[v]
+    if v.is eq 'text'
+        return 'text `v.words`'
+    if _blank[v]
+        return v.is
+    if v.is eq 'list' or (v.is ne 'number' and _is_nan[v.num])
+        return ''
+    '`v.is` `number_text[v.num]`'
+
 --- Whether two values are equal as JavaScript's == finds them: null and
 --- undefined equal each other only, a number equals text that reads as it,
 --- a truth counts as 1 or 0, and a list compares as its text.
@@ -1998,21 +2010,18 @@ fn _no_facets[]
 fn faceted_values[t, core, id]
     columns = _facet_columns[t, core, id]
     out = _no_facets[]
+    places = map['' = 0]
+    places = del[places, '']
     for r in faceted_rows[t, core, id].flat
         for c in columns
             v = value_of[r, c]
-            k = 0
-            found = false
-            while k lt len[out] and not found
-                if same_value[out[k].value, v]
-                    found = true
-                else
-                    k = k + 1
-            if found
-                f = out[k]
-                f.count = f.count + 1
-                out[k] = f
+            key = _same_key[v]
+            if key in places
+                at = places[key]
+                out[at].count = out[at].count + 1
             else
+                if key ne ''
+                    places = set[places, key, len[out]]
                 out = push[out, Facet[v, 1]]
     out
 
@@ -2105,8 +2114,12 @@ fn aggregated[name, vs]
         return number[(held[mid - 1] + held[mid]) / 2.0]
     if name eq 'unique' or name eq 'uniqueCount'
         seen = _no_values[]
+        known = _no_flags[]
         for v in vs
-            if not _holds[listed[seen], v]
+            key = _same_key[v]
+            if not (key in known)
+                if key ne ''
+                    known = set[known, key, true]
                 seen = push[seen, v]
         if name eq 'unique'
             return listed[seen]
@@ -2230,19 +2243,42 @@ fn _grouped_up[t, core, rows, depth, parent, grouping, leaves, names]
     if depth gte len[grouping]
         return _deepened[rows, depth]
     by = column_of[t, grouping[depth]]
+    --- (each group's rows are found in one pass over them all: a pass for
+    --- each group would be as many as there are rows where few are alike)
     keys_seen = _no_words[]
+    groups = map['' = 0]
+    groups = del[groups, '']
+    group_of = []
+    most = []
     for r in rows
         key = shown[value_of[r, by]]
-        if not (key in keys_seen)
+        if not (key in groups)
+            groups = set[groups, key, len[keys_seen]]
             keys_seen = push[keys_seen, key]
+            most = push[most, 0]
+        at = groups[key]
+        group_of = push[group_of, at]
+        most[at] = most[at] + 1
+    --- (the rows' places, those of the first group first: where each
+    --- group's go on)
+    next_at = []
+    total = 0
+    for n in most
+        next_at = push[next_at, total]
+        total = total + n
+    placed = range[len[rows]]
+    i = 0
+    for at in group_of
+        placed[next_at[at]] = i
+        next_at[at] = next_at[at] + 1
+        i = i + 1
     out = _no_rows[]
     gi = 0
     while gi lt len[keys_seen]
         key = keys_seen[gi]
         members = _no_rows[]
-        for r in rows
-            if shown[value_of[r, by]] eq key
-                members = push[members, r]
+        for at in slice[placed, next_at[gi] - most[gi], next_at[gi]]
+            members = push[members, rows[at]]
         id = '`by.id`:`key`'
         if parent ne ''
             id = '`parent`>`id`'
@@ -4046,6 +4082,20 @@ test facets_count_each_value_the_other_filters_leave[]
     len[teams] eq 2 and teams[0].value.words eq 'blue' and teams[0].count eq 1
     ages = faceted_range[t, core, 'age']
     ages.found and ages.least eq 17.0 and ages.greatest eq 52.0
+
+test values_are_counted_apart_by_kind_and_grouped_by_their_words[]
+    nan = number[0.0 / 0.0]
+    vs = [number[1], words['1'], truth[true], nan, missing[], nothing[], number[0], number[0.0 * -1.0], nan, words['missing'], number[1]]
+    aggregated['uniqueCount', vs].num eq 8.0
+    aggregated['uniqueCount', [listed[[number[1]]], listed[[number[1]]], date[1], date[1]]].num eq 3.0
+    t = _one_column[vs, 'auto']
+    counts = for f in faceted_values[t, core_model[t], 'v']
+        '`f.value.is` `f.count`'
+    counts eq ['number 2', 'text 1', 'bool 1', 'number 2', 'missing 1', 'null 1', 'number 2', 'text 1']
+    sep = ' '
+    groups = for r in models[grouping_set[t, ['v']]].grouped.rows
+        '`r.id` `join[r.leaves, sep]`'
+    groups eq ['v:1 r0 r1 r10', 'v:true r2', 'v:NaN r3 r8', 'v:undefined r4', 'v:null r5', 'v:0 r6 r7', 'v:missing r9']
 
 test a_grid_search_ignores_case_and_the_spaces_around_it[]
     rows = [[words['Ada'], number[36]], [words['bob'], number[17]], [words['Cy B'], number[52]]]
