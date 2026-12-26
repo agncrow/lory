@@ -24,7 +24,7 @@ const at = {
   last: null,          // where the pointer is in an eye's picture, and whose hand it aims
   turning: null, ruling: false, rule: null, pressing: '', pressed: 0, letting: '',
   keys: new Set(), wheel: null, gripping: '', ticked: 0, then: 0, told: 0,
-  recording: null, keeping: false, things: [], walking: false,
+  recording: null, keeping: false, things: [], walking: false, opening: false, holding: false,
   helper: null, following: null, mirroring: null, mirroring_now: false,
 };
 const inside = () => !!(at.sim && at.sim.inside);
@@ -54,39 +54,82 @@ function of_this_site(where) {
   } catch (e) { return false; }
 }
 
-async function open(where) {
-  if (!of_this_site(where)) return status('that page is not of this site: the Studio holds pages of the site it is served from');
-  if (inside()) await leave();
+// the page held let go of: what was being kept of it is the recording held
+function dropped() {
+  if (at.keeping) kept();
   at.sim = null;
   at.win = null;
   at.last = null;
   at.rule = null;
   at.things = [];
+  at.letting = '';
+  at.gripping = '';
+  view.classList.remove('inside');
   enable();
+}
+// (the frame may show another page than the one it was given: a link pressed in it)
+function shown(where) {
+  try { return page.contentWindow.location.href === new URL(where, location.href).href; } catch (e) { return false; }
+}
+
+async function open(where) {
+  if (!of_this_site(where)) return status('that page is not of this site: the Studio holds pages of the site it is served from');
+  if (inside()) await leave();
+  dropped();
   status('opening ' + where + ' …');
+  at.opening = true;
+  at.holding = false;
   const loaded = new Promise((ok) => page.addEventListener('load', ok, { once: true }));
-  if (page.getAttribute('src') === where) page.contentWindow.location.reload();
+  if (page.getAttribute('src') === where && shown(where)) page.contentWindow.location.reload();
   else page.setAttribute('src', where);
   await loaded;
+  at.opening = false;
+  await given(where);
+}
+
+// the page in the frame, loaded, given its headset (the last to come, where one came as another was waited for)
+let came = 0;
+async function given(where) {
+  const nth = ++came;
+  at.holding = true;
   let w = null;
   try { w = page.contentWindow; void w.document.body; } catch (e) { w = null; }
   if (!w) return status('that page is not of this site: the Studio holds pages of the site it is served from');
-  try { await put_in(w, 'headset.js'); } catch (e) { return status(String(e.message || e)); }
+  try { await put_in(w, 'headset.js'); } catch (e) { return nth === came ? status(String(e.message || e)) : undefined; }
   const till = Date.now() + 30000;
-  while (!(w.crow && w.crow.gl) && Date.now() < till) await sleep(100);
+  while (nth === came && !(w.crow && w.crow.gl) && Date.now() < till) await sleep(100);
+  if (nth !== came) return;
   if (!(w.crow && w.crow.gl)) return status('the page started no Crow program (it keeps none as `window.crow`)');
   at.win = w;
   at.sim = w.LoryHeadset.now || w.LoryHeadset.simulate({ canvas: w.crow.gl.canvas });
+  if ($('calls').checked) at.sim.count(true);
   try { await w.crow.vr_supported(); } catch (e) { /* the page says so itself */ }
   status('open, not in the headset yet: ' + where);
   enable();
 }
 
+// A page that goes to another by itself (a link pressed in it, its own
+// reload) leaves its headset with it, as in a real one: the page that comes
+// is held in its place, out of the headset.
+const gone = () => { try { return !at.win.LoryHeadset || at.win.LoryHeadset.now !== at.sim; } catch (e) { return true; } };
+page.addEventListener('load', () => {
+  if (at.opening || !at.holding) return;
+  dropped();
+  let where = 'the page it went to';
+  try { where = page.contentWindow.location.pathname + page.contentWindow.location.search; $('at').value = where; } catch (e) { /* of another site: `given` says so */ }
+  // (the view alone, `?plain=1`, has no button to enter it again with)
+  given(where).then(() => { if (query.get('plain') === '1') as_asked(); });
+});
+// into the headset where the Studio's own address says so: `&enter=vr`, or `ar`
+function as_asked() {
+  if (query.get('enter') !== null && at.sim) return enter(query.get('enter') === 'ar' ? 'ar' : 'vr');
+}
+
 async function enter(kind = 'vr') {
   if (!at.sim || inside()) return;
   try { await at.sim.enter(at.win.crow, kind); } catch (e) { return status('the page did not enter its headset: ' + (e.message || e)); }
-  view.classList.add('inside');
-  view.classList.toggle('ar', at.sim.state.mode === 'immersive-ar');
+  if (!inside()) return status('the page did not enter its headset');
+  worn();
   at.then = 0;
   fit();
   view.focus();
@@ -94,9 +137,16 @@ async function enter(kind = 'vr') {
   enable();
 }
 
+// the view as it is in the headset: the eye's picture over the page, the room behind it where it is seen through
+function worn() {
+  view.classList.add('inside');
+  view.classList.toggle('ar', at.sim.state.mode === 'immersive-ar');
+}
+
 async function leave() {
   if (!inside()) return;
   await at.sim.exit();
+  if (at.keeping) kept();
   view.classList.remove('inside');
   fit();
   status('out of the headset');
@@ -230,15 +280,30 @@ pad.addEventListener('wheel', (e) => {
 
 const HELD = ['w', 'a', 's', 'd', 'q', 'e', 'g', '1', '2', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 const typing = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+// every key let go of, and what they held in the hands
+function let_go() {
+  if (inside()) {
+    if (at.gripping) at.sim.squeeze(at.gripping, false);
+    at.sim.state.hands.right.a = 0;
+    at.sim.state.hands.right.b = 0;
+  }
+  at.gripping = '';
+  at.keys.clear();
+}
 function key(e, down) {
-  if (!inside() || typing(e.target) || e.metaKey || e.ctrlKey) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  // (a key held is let go of wherever it is let go: in a field, out of the
+  // headset; and with Cmd or Ctrl down a browser may never say it was)
+  if (e.metaKey || e.ctrlKey) return let_go();
+  if (down ? !inside() || typing(e.target) : !at.keys.has(k)) return;
+  if (!inside()) { at.keys.delete(k); return; }
   if (down && k === 'r') { mine(); at.sim.reset(); return e.preventDefault(); }
   if (down && k === ' ') { paused(!at.paused); return e.preventDefault(); }
   if (down && k === 'Escape') { at.rule = null; $('ruler').textContent = 'Alt-drag across the picture to measure an angle.'; return; }
   if (!HELD.includes(k)) return;
   e.preventDefault();
   if (down === at.keys.has(k)) return;
+  if (down) mine();
   if (down) at.keys.add(k); else at.keys.delete(k);
   const hand = e.shiftKey ? 'left' : 'right';
   if (k === 'g') {
@@ -247,11 +312,10 @@ function key(e, down) {
   }
   if (k === '1') at.sim.state.hands.right.a = down ? 1 : 0;
   if (k === '2') at.sim.state.hands.right.b = down ? 1 : 0;
-  if (down) mine();
 }
 window.addEventListener('keydown', (e) => key(e, true));
 window.addEventListener('keyup', (e) => key(e, false));
-window.addEventListener('blur', () => { at.keys.clear(); released(); });
+window.addEventListener('blur', () => { let_go(); released(); });
 
 // a tick's worth of walking and of thumbstick, and the hand kept under the pointer
 function moved(dt) {
@@ -404,6 +468,7 @@ function told_ruler() {
 
 function tell() {
   const s = at.sim, st = s.state;
+  if (at.win.crow.stopped) status('the page\'s program stopped (what it said is in the browser\'s console)');
   if (!inside()) {
     $('pose').textContent = 'not in the headset';
     $('cost').textContent = '';
@@ -442,8 +507,10 @@ function tell() {
 function tick(now) {
   at.ticked = performance.now();
   if (!at.sim) return;
+  if (gone()) { dropped(); return status('the page went to another by itself …'); }
   fit();
   if (inside()) {
+    if (!view.classList.contains('inside')) { worn(); enable(); }
     const gap = at.then ? Math.max(4, Math.min(50, now - at.then)) : 1000 / at.sim.device.hz;
     moved(gap / 1000);
     if (at.sim.state.playing && at.sim.played) { at.sim.stop(); told_kept(); }
@@ -452,15 +519,17 @@ function tick(now) {
     marked();
   } else if (view.classList.contains('inside')) {
     // (the page left its headset by itself)
+    if (at.keeping) kept();
     view.classList.remove('inside');
     enable();
   }
   at.then = now;
   if (now - at.told > 200) { at.told = now; tell(); }
 }
+// (the next is asked for first: a frame the page threw in does not end them)
 function frames(now) {
-  tick(now);
   requestAnimationFrame(frames);
+  tick(now);
 }
 requestAnimationFrame(frames);
 // (a window its browser gives no frames to, one not shown, is kept going by a timer)
@@ -511,7 +580,7 @@ $('run').onclick = async () => {
   enable();
   try {
     const recordings = at.recording ? { held: at.recording } : {};
-    const out = await W.run(walk, { win: at.win, sim: at.sim, recordings, seen: () => { fit(); show(); marked(); }, on: listed });
+    const out = await W.run(walk, { win: at.win, sim: at.sim, recordings, seen: () => { if (inside()) { fit(); show(); marked(); } }, on: listed });
     $('walked').textContent = out.ok ? 'walked: every step held' : 'walked: a step did not hold';
   } catch (e) {
     $('walked').textContent = String(e.message || e);
@@ -530,14 +599,20 @@ function told_kept() {
   $('kept').textContent = (rec.device || 'a headset').slice(0, 60) + '\n' + t.frames + ' frames over ' + t.seconds + ' s · ' + t.events + ' presses' +
     (t.frames_a_second ? '\n' + t.frames_a_second + ' frames a second · a frame cost ' + t.cost_median_ms + ' ms there (95 in 100 under ' + t.cost_p95_ms + ')' + '\nthe longest waits between frames: ' + t.frame_gap_p95_ms + ' ms (95 in 100 under it)' : '');
 }
-$('keep').onclick = () => {
-  if (!inside()) return;
-  if (!at.keeping) { at.sim.keep(true); at.keeping = true; $('keep').textContent = 'Stop keeping'; told_kept(); return; }
+function kept() {
   at.recording = at.sim.keep(false);
   at.keeping = false;
   $('keep').textContent = 'Keep what I do';
   told_kept();
   enable();
+}
+$('keep').onclick = () => {
+  if (!inside()) return;
+  if (at.keeping) return kept();
+  at.sim.keep(true);
+  at.keeping = true;
+  $('keep').textContent = 'Stop keeping';
+  told_kept();
 };
 $('play').onclick = async () => {
   if (!at.recording || !at.sim) return;
@@ -578,7 +653,11 @@ async function helper(path, body) {
   if (!r.ok) throw new Error((await r.text()) || String(r.status));
   return r;
 }
+// (asked after one at a time: a cable that answers slowly would have a queue of them before anything else asked)
+let asking = false;
 async function device() {
+  if (asking) return;
+  asking = true;
   try {
     at.helper = await (await helper('/device/state')).json();
     const h = at.helper;
@@ -592,6 +671,7 @@ async function device() {
     if (at.following) follow(false);
     if (at.mirroring) mirror(false);
   }
+  asking = false;
   enable();
 }
 setInterval(() => { if ($('device').open && !at.mirroring_now) device(); }, 3000);
@@ -624,6 +704,8 @@ function follow(on) {
     if (at.sim) at.sim.stop();
     return;
   }
+  // (pressed again while the first press still asked the headset to record: it is followed once)
+  if (at.following) return;
   const f = { since: 0, busy: false, timer: 0 };
   f.timer = setInterval(async () => {
     if (f.busy || !inside()) return;
@@ -695,5 +777,5 @@ window.addEventListener('resize', fit);
 window.studio = { at, open, enter, leave, tick, show, fit };
 if (query.get('at')) {
   $('at').value = query.get('at');
-  open(query.get('at')).then(() => { if (query.get('enter') !== null && at.sim) enter(query.get('enter') === 'ar' ? 'ar' : 'vr'); });
+  open(query.get('at')).then(as_asked);
 }

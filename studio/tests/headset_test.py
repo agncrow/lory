@@ -57,8 +57,10 @@ class InChrome(unittest.TestCase):
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.chrome = studio.Chrome(size=(1100, 800))
         cls.tab = cls.chrome.tab()
-        for domain in ('Page', 'Runtime'):
+        for domain in ('Page', 'Runtime', 'Network'):
             cls.tab.ask(domain + '.enable')
+        # (the helper somebody has running on its usual port is asked nothing)
+        cls.tab.ask('Network.setBlockedURLs', {'urls': ['*://127.0.0.1:%d/*' % studio.PORT, '*://localhost:%d/*' % studio.PORT]})
 
     @classmethod
     def tearDownClass(cls):
@@ -89,18 +91,142 @@ class ThePage(InChrome):
     """studio.js: a page of the site opened, entered, left."""
 
     def opened(self, at='/page.html', more=''):
-        self.go('/studio/index.html?at=' + at + more)
+        self.go('/studio/index.html?helper=http://127.0.0.1:1&at=' + at + more)
         self.till('!!(window.studio && studio.at.sim)')
 
     def test_only_a_page_of_this_site_is_opened(self):
         for at in ('javascript:parent.slipped%3D1', '%20JavaScript:parent.slipped%3D1', 'java%0Ascript:parent.slipped%3D1', 'data:text/html,<script>parent.slipped%3D1</script>', 'http://example.invalid/', 'https:', 'http://['):
-            self.go('/studio/index.html?at=' + at)
+            self.go('/studio/index.html?helper=http://127.0.0.1:1&at=' + at)
             time.sleep(0.3)
             self.assertIsNone(self.js('window.slipped || null'), 'a script in the address ran in the Studio\'s page: ' + at)
             self.assertIsNone(self.js('document.getElementById("page").getAttribute("src")'), at)
             self.assertIn('that page is not of this site', self.js('document.getElementById("status").textContent'), at)
         for at in ('/page.html', '../page.html', self.at + '/page.html'):
             self.opened(at)
+
+    def entered(self, more=''):
+        self.opened(more='&enter=vr' + more)
+        self.till('studio.at.sim.inside && page.contentWindow.drawn > 3')
+
+    def key(self, type, key, target='window', more=''):
+        self.js('%s.dispatchEvent(new KeyboardEvent("%s", { key: "%s", bubbles: true, %s })), 1' % (target, type, key, more))
+
+    def words(self, id):
+        return self.js('document.getElementById("%s").textContent' % id)
+
+    def test_a_page_that_goes_to_another_by_itself_is_held_as_it_comes(self):
+        self.entered()
+        self.js('page.contentWindow.document.getElementById("away").click(), 1')
+        self.till('page.contentWindow.location.pathname === "/other.html" && studio.at.win && studio.at.sim && !studio.at.sim.inside')
+        self.assertEqual(self.js('document.getElementById("at").value'), '/other.html')
+        self.assertFalse(self.js('view.classList.contains("inside")'))
+        self.assertEqual(self.js('[document.getElementById("enter").disabled, document.getElementById("leave").disabled]'), [False, True])
+        self.js('studio.enter(), 1')
+        self.till('studio.at.sim.inside && page.contentWindow.drawn > 3')
+        self.assertEqual(self.tab.said(), [])
+        # (and one that has no Crow program in it is said to have none, the last page let go of)
+        self.js('page.contentWindow.location.href = "/plain.html", 1')
+        self.till('page.contentWindow.location.pathname === "/plain.html" && !studio.at.sim')
+        self.assertTrue(self.js('document.getElementById("enter").disabled'))
+
+    def test_the_view_alone_enters_the_page_that_came_again(self):
+        self.entered('&plain=1')
+        self.js('page.contentWindow.location.href = "/other.html", 1')
+        self.till('page.contentWindow.location.pathname === "/other.html" && !!studio.at.sim && studio.at.sim.inside && page.contentWindow.drawn > 3')
+
+    def test_a_page_opened_while_another_was_waited_for_is_the_one_held(self):
+        self.opened()
+        self.js('window.both = Promise.all([studio.open("/plain.html"), new Promise((ok) => setTimeout(ok, 400)).then(() => studio.open("/other.html"))]), 1')
+        self.js('both.then(() => 1)', 40)
+        self.assertEqual(self.js('[page.contentWindow.location.pathname, !!studio.at.sim, document.getElementById("status").textContent]'), ['/other.html', True, 'open, not in the headset yet: /other.html'])
+        self.assertEqual(self.tab.said(), [])
+
+    def test_a_headset_is_followed_once_however_often_that_is_pressed(self):
+        self.entered()
+        self.js('window.asked = [], window.fetch = (at) => { asked.push(at); return new Promise((ok) => setTimeout(() => ok(new Response(/latest/.test(at) ? "null" : "{}")), 200)); }, 1')
+        self.js('(() => { const b = document.getElementById("d-follow"); b.disabled = false; b.click(); b.click(); })(), 1')
+        self.till('asked.some((at) => /latest/.test(at))')
+        self.js('document.getElementById("d-follow").click(), 1')
+        time.sleep(0.5)
+        self.js('asked.length = 0, 1')
+        time.sleep(1)
+        self.assertEqual(self.js('asked'), [])
+
+    def test_the_page_named_is_the_one_opened_though_the_last_went_elsewhere(self):
+        self.opened()
+        self.js('page.contentWindow.location.href = "/other.html", 1')
+        self.till('page.contentWindow.location.pathname === "/other.html" && !!studio.at.sim')
+        self.js('studio.open("/page.html").then(() => 1)')
+        self.assertEqual(self.js('page.contentWindow.location.pathname'), '/page.html')
+        self.assertTrue(self.js('!!studio.at.sim'))
+
+    def test_keys_held_as_the_window_is_left_are_let_go(self):
+        for leave in ('window.dispatchEvent(new Event("blur"))', 'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", metaKey: true }))'):
+            self.entered()
+            for k in ('g', '1', '2', 'w'):
+                self.key('keydown', k)
+            self.assertEqual(self.js('(({ grip, a, b }) => [grip, a, b])(studio.at.sim.state.hands.right)'), [1, 1, 1])
+            self.js(leave + ', 1')
+            self.assertEqual(self.js('(({ grip, a, b }) => [grip, a, b])(studio.at.sim.state.hands.right)'), [0, 0, 0], leave)
+            self.assertEqual(self.js('studio.at.keys.size'), 0)
+            self.assertEqual(self.js('page.contentWindow.heard'), ['squeezestart right', 'squeezeend right', 'squeeze right'])
+
+    def test_a_key_let_go_anywhere_is_let_go(self):
+        self.entered()
+        self.key('keydown', 'w')
+        self.key('keyup', 'w', 'document.getElementById("at")')
+        self.assertEqual(self.js('studio.at.keys.size'), 0, 'let go of in a field')
+        self.key('keydown', 'w')
+        self.js('studio.leave()')
+        self.key('keyup', 'w')
+        self.assertEqual(self.js('studio.at.keys.size'), 0, 'let go of out of the headset')
+        self.js('studio.enter()')
+        self.key('keydown', 'w', 'document.getElementById("at")')
+        self.assertEqual(self.js('studio.at.keys.size'), 0, 'typed in a field, it walks nobody')
+
+    def test_what_is_kept_is_held_when_its_page_is_left_or_another_opened(self):
+        for leave in ('studio.leave()', 'studio.open("/other.html")', 'page.contentWindow.location.href = "/other.html", 1'):
+            self.entered()
+            self.js('document.getElementById("keep").click(), 1')
+            self.till('studio.at.sim.state.keeping.samples.length > 5')
+            self.js(leave)
+            self.till('!!studio.at.recording')
+            self.assertGreater(self.js('studio.at.recording.samples.length'), 5, leave)
+            self.assertEqual(self.words('keep'), 'Keep what I do', leave)
+            self.assertFalse(self.js('document.getElementById("save").disabled'), leave)
+
+    def test_the_frames_go_on_after_one_that_threw_and_a_stopped_program_is_said(self):
+        self.entered()
+        self.js('(() => { const gl = page.contentWindow.crow.gl, real = gl.clear; let n = 0; gl.clear = function () { if (++n === 1) throw new Error("once"); return real.apply(this, arguments); }; page.contentWindow.asked = 0; const ask = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { page.contentWindow.asked++; return ask(f); }; })(), 1')
+        self.till('page.contentWindow.asked > 20', 5)
+        self.js('page.contentWindow.crow.stopped = true, 1')
+        self.till('document.getElementById("status").textContent.includes("program stopped")', 5)
+
+    def test_calls_are_counted_in_each_page_opened_while_that_is_ticked(self):
+        self.entered()
+        self.js('document.getElementById("calls").click(), 1')
+        self.till('document.getElementById("cost").textContent.includes("a frame: ")')
+        self.js('studio.open("/other.html").then(() => studio.enter())')
+        self.till('document.getElementById("cost").textContent.includes("a frame: ")', 5)
+
+    def test_a_walk_into_a_room_seen_through_is_shown_as_one(self):
+        self.opened()
+        self.js('document.getElementById("walk").value = %s, document.getElementById("run").click(), 1' % json.dumps(json.dumps({'steps': [{'do': 'enter', 'ar': True}, {'do': 'wait', 'frames': 30, 'pause': 20}]})))
+        self.till('document.getElementById("walked").textContent === "walked: every step held"')
+        self.till('view.classList.contains("inside") && view.classList.contains("ar")', 3)
+
+    def test_the_headset_is_asked_after_once_at_a_time(self):
+        # (a cable that does not answer: each asking takes longer than the time to the next)
+        self.opened()
+        self.js('window.asked = 0, window.fetch = () => { asked++; return new Promise(() => {}); }, document.getElementById("device").open = true, 1')
+        time.sleep(7)
+        self.assertEqual(self.js('asked'), 1)
+
+    def test_every_control_is_reached_from_the_keyboard(self):
+        self.entered()
+        self.js('document.querySelectorAll("details").forEach((d) => { d.open = true; }), 1')
+        missed = self.js('[...document.querySelectorAll("button, input, select, textarea")].filter((e) => !e.disabled).filter((e) => { e.focus(); return document.activeElement !== e; }).map((e) => e.id || e.textContent)')
+        self.assertEqual(missed, [])
 
 
 class TheHeadset(InChrome):
