@@ -987,7 +987,7 @@ fn _flowed[p, n, x, y, w, h]
                     ky = ly
                 if align eq 'end'
                     ky = ly + lh - kh
-                p = _place[p, k, cx, ky, kw]
+                p = _place[p, k, cx, ky, kw, mw = km.w, mh = km.h]
             cx = cx + kw + between
         ly = ly + lh + gap
     for k in n.kids
@@ -1191,16 +1191,20 @@ fn _focus_ring[p, id, x, y, w, h, r]
 --- the control drawn with its top left at (x, y), `w` wide (in drawing
 --- pixels), its events answered: moved, faded, scaled or set aside where
 --- it was asked to be, and its tip shown while the pointer rests on it
-fn _place[p, n, x, y, w]
+--- (`mw`, `mh`: how big it is, where what holds it has measured it: a page
+--- ten deep had measured each control twenty times a frame)
+fn _place[p, n, x, y, w, mw = -1.0, mh = 0.0]
     if 'opens' in n.opts and n.id ne ''
         p.openers[n.opts['opens']] = n.id
     if 'dx' in n.nums
         x = x + n.nums['dx'] * p.s
         y = y + n.nums['dy'] * p.s
+    if n.tag eq 'layer'
+        return _met_layer[p, n, x, y, w]
     if 'alpha' in n.nums or 'scale' in n.nums or 'off' in n.nums
-        p = _changed[p, n, x, y, w]
+        p = _changed[p, n, x, y, w, mw, mh]
     else
-        p = _drawn_at[p, n, x, y, w]
+        p = _drawn_at[p, n, x, y, w, mw, mh]
     if 'tip' in n.opts and n.id ne ''
         p = _tipped[p, n]
     p
@@ -1208,34 +1212,38 @@ fn _place[p, n, x, y, w]
 --- a control faded, scaled or set aside: drawn as it is, then the
 --- vertices it drew changed (set aside, it is given no input, the pointer
 --- does not reach it, Tab passes it, and it is dimmed)
-fn _changed[p, n, x, y, w]
-    c = p.c
-    from = len[c.verts]
-    outer = lory.clipped[c]
+fn _changed[p, n, x, y, w, mw, mh]
+    from = _verts_n[p.c]
+    outer = lory.clipped[p.c]
     off = _on[n, 'off']
-    given = c.events
+    given = lory.events[p.c]
     covered = p.covered
     order_from = len[p.order]
     if off
-        c.events = slice[given, 0, 0]
-        p.c = c
+        p.c = _given[p.c, slice[given, 0, 0]]
         p.covered = push[p.covered, _whole[]]
-    p = _drawn_at[p, n, x, y, w]
-    c = p.c
+    p = _drawn_at[p, n, x, y, w, mw, mh]
     if off
-        c.events = given
+        p.c = _given[p.c, given]
         p.covered = covered
         p.order = slice[p.order, 0, order_from]
     alpha = _num[n, 'alpha', 1.0]
     if off
         alpha = alpha * 0.45
     if alpha lt 1.0
-        c = _faded_from[c, from, alpha]
+        p.c = _faded_from[p.c, from, alpha]
     if 'scale' in n.nums
         m = _measure[p, n, w / p.s]
-        c = _scaled_from[c, from, x + w / 2.0, y + m.h * p.s / 2.0, n.nums['scale'], outer]
-    p.c = c
+        p.c = _scaled_from[p.c, from, x + w / 2.0, y + m.h * p.s / 2.0, n.nums['scale'], outer]
     p
+
+--- the canvas given other input (what a control set aside or under a layer
+--- is given, and then the frame's own again). The canvas is changed where
+--- it lies, by a function handed it: one taken out of the pass and put
+--- back is copied whole, every vertex drawn so far
+fn _given[c, events]
+    c.events = events
+    c
 
 --- a box no pointer reaches past: the whole page
 fn _whole[]
@@ -1243,31 +1251,35 @@ fn _whole[]
 
 --- the vertices from `from` on at `alpha` of their opacity
 fn _faded_from[c, from, alpha]
-    vs = c.verts
     i = from + 7
-    while i lt len[vs]
-        vs[i] = vs[i] * alpha
+    while i lt len[c.verts]
+        c.verts[i] = c.verts[i] * alpha
         i = i + 16
-    c.verts = vs
     c
 
 --- the vertices from `from` on `k` times as far from (cx, cy): a rounded
 --- box's own numbers with them (its shape is drawn from its half sizes and
---- radius), a letter's softness against it, and the clips set inside
+--- radius, an outline's width a part of its mode), a letter's softness
+--- against it, and the clips set inside
 --- (the clip around them, `outer`, is the page's, and stays)
 fn _scaled_from[c, from, cx, cy, k, outer]
-    vs = c.verts
+    c.verts = _scaled_verts[c.verts, from, cx, cy, k, outer]
+    c
+
+fn _scaled_verts[vs, from, cx, cy, k, outer]
     i = from
     while i lt len[vs]
         vs[i] = cx + (vs[i] - cx) * k
         vs[i + 1] = cy + (vs[i + 1] - cy) * k
         mode = vs[i + 8]
-        if mode eq 1.0 or mode gte 4.0
+        if mode eq 1.0 or (mode gte 4.0 and mode lt 4.5)
             vs[i + 2] = vs[i + 2] * k
             vs[i + 3] = vs[i + 3] * k
             vs[i + 9] = vs[i + 9] * k
             vs[i + 10] = vs[i + 10] * k
             vs[i + 11] = vs[i + 11] * k
+        if mode gt 4.0 and mode lt 4.5
+            vs[i + 8] = 4.0 + min[0.49, (mode - 4.0) * k]
         if mode eq 3.0 and k gt 0.0
             vs[i + 9] = vs[i + 9] / k
         if vs[i + 12] ne outer[0] or vs[i + 13] ne outer[1] or vs[i + 14] ne outer[2] or vs[i + 15] ne outer[3]
@@ -1276,23 +1288,22 @@ fn _scaled_from[c, from, cx, cy, k, outer]
             vs[i + 14] = cx + (vs[i + 14] - cx) * k
             vs[i + 15] = cy + (vs[i + 15] - cy) * k
         i = i + 16
-    c.verts = vs
-    c
+    vs
 
 --- the control drawn where it stands (a part kept, put back where it
 --- can be: `kept_as`)
-fn _drawn_at[p, n, x, y, w]
+fn _drawn_at[p, n, x, y, w, mw, mh]
     if 'kept' in n.opts
         return _kept_at[p, n, x, y, w]
-    _drawn_bare[p, n, x, y, w]
+    _drawn_bare[p, n, x, y, w, mw, mh]
 
-fn _drawn_bare[p, n, x, y, w]
+fn _drawn_bare[p, n, x, y, w, mw, mh]
     t = n.tag
     s = p.s
     look = p.look
-    if t eq 'layer'
-        return _met_layer[p, n, x, y, w]
-    m = _measure[p, n, w / s]
+    m = Size[mw, mh]
+    if mw lt 0.0
+        m = _measure[p, n, w / s]
     h = m.h * s
     p = _box[p, n.id, x, y, w, h]
     if not _shows[p, x, y - 2000.0 * s, w, h + 4000.0 * s]
@@ -1415,7 +1426,6 @@ fn _drawn_bare[p, n, x, y, w]
         p = _roved[p, n, from]
     p
 
---- a tone of the look by name
 --- words in a colour, made readable on what is behind them: a colour
 --- whose contrast with it is under 4.5 to 1 (the least for words) is
 --- moved toward black on a light ground, toward white on a dark one, until
@@ -1451,6 +1461,7 @@ fn _contrast[a, b]
     lb = _luminance[b]
     (max[la, lb] + 0.05) / (min[la, lb] + 0.05)
 
+--- a tone of the look by name
 fn _tone[look, tone]
     if tone eq 'muted'
         return look.muted
@@ -1518,26 +1529,29 @@ fn _stacked[p, n, x, y, w, h]
         iy = y - _scroll_of[p, n.id] * s
         p.c = lory.clip[p.c, x, y, w, h]
     align = _opt[n, 'align', '']
-    i = 0
-    while i lt len[n.kids]
-        k = n.kids[i]
+    --- (a control is taken out of its column only where it is changed:
+    --- one taken out is copied, and all it holds with it)
+    for k in n.kids
         if k.tag eq 'layer'
             p = _place[p, k, ix, iy, iw]
         else
             if align eq 'stretch'
-                k = _widened[k, iw / s]
-            km = _measure[p, k, iw / s]
-            kw = km.w * s
-            kx = ix
-            if align eq 'stretch' or (align eq '' and _stretches[k])
-                kw = iw
-            if align eq 'center'
-                kx = ix + (iw - kw) / 2.0
-            if align eq 'end'
-                kx = ix + iw - kw
-            p = _place[p, k, kx, iy, kw]
-            iy = iy + km.h * s + gap
-        i = i + 1
+                wide = _widened[k, iw / s]
+                km = _measure[p, wide, iw / s]
+                p = _place[p, wide, ix, iy, iw, mw = km.w, mh = km.h]
+                iy = iy + km.h * s + gap
+            else
+                km = _measure[p, k, iw / s]
+                kw = km.w * s
+                kx = ix
+                if align eq '' and _stretches[k]
+                    kw = iw
+                if align eq 'center'
+                    kx = ix + (iw - kw) / 2.0
+                if align eq 'end'
+                    kx = ix + iw - kw
+                p = _place[p, k, kx, iy, kw, mw = km.w, mh = km.h]
+                iy = iy + km.h * s + gap
     if t eq 'scroll'
         p.c = lory.unclip[p.c, kept]
         inner = (iy - gap - (y - _scroll_of[p, n.id] * s)) / s
@@ -1598,9 +1612,14 @@ fn _lined[p, n, x, y, w, h]
     --- (the room left along it, given to the gaps as `justify` says)
     used = 0.0
     count = 0
+    ws = slice[[0.0], 0, 0]
+    hs = slice[[0.0], 0, 0]
     for k in n.kids
         if k.tag ne 'layer'
-            used = used + _measure[p, k, 0.0].w * s
+            km = _measure[p, k, 0.0]
+            ws = push[ws, km.w]
+            hs = push[hs, km.h]
+            used = used + km.w * s
             count = count + 1
     free = iw - used - gap * max[0, count - 1]
     lead = 0.0
@@ -1617,14 +1636,12 @@ fn _lined[p, n, x, y, w, h]
             between = gap + free / (0.0 + count)
     cx = ix + lead
     i = 0
-    while i lt len[n.kids]
-        k = n.kids[i]
+    for k in n.kids
         if k.tag eq 'layer'
             p = _place[p, k, cx, iy, 0.0]
         else
-            km = _measure[p, k, 0.0]
-            kw = km.w * s
-            kh = km.h * s
+            kw = ws[i] * s
+            kh = hs[i] * s
             if k.tag eq 'divider'
                 p.c = lory.rect[p.c, cx, iy, 1.0 * s, ih, look.edge]
             else
@@ -1635,9 +1652,9 @@ fn _lined[p, n, x, y, w, h]
                     ky = iy
                 if align eq 'end'
                     ky = iy + ih - kh
-                p = _place[p, k, cx, ky, kw]
+                p = _place[p, k, cx, ky, kw, mw = ws[i], mh = hs[i]]
             cx = cx + kw + between
-        i = i + 1
+            i = i + 1
     p
 
 --- a grid's cells, left to right and top to bottom
@@ -1657,7 +1674,7 @@ fn _gridded[p, n, x, y, w]
             kw = km.w * s
             if _stretches[k]
                 kw = cell * s
-            p = _place[p, k, x + (cell + gap) * (i - r * cols) * s, cy, kw]
+            p = _place[p, k, x + (cell + gap) * (i - r * cols) * s, cy, kw, mw = km.w, mh = km.h]
             i = i + 1
         cy = cy + (heights[r] + gap) * s
         r = r + 1
@@ -1688,16 +1705,12 @@ fn _overlaid[p, n, x, y, w]
         ty = y
     if anchor eq 'bottom_left' or anchor eq 'bottom' or anchor eq 'bottom_right'
         ty = y + bh - th
-    given = p.c.events
+    given = lory.events[p.c]
     covered = p.covered
-    c = p.c
-    c.events = _outside[given, tx, ty, tw, th]
-    p.c = c
+    p.c = _given[p.c, _outside[given, tx, ty, tw, th]]
     p.covered = push[p.covered, [tx, ty, tw, th]]
     p = _place[p, base, x, y, bw]
-    c = p.c
-    c.events = given
-    p.c = c
+    p.c = _given[p.c, given]
     p.covered = covered
     _place[p, top, tx, ty, tw]
 
@@ -1762,7 +1775,7 @@ fn _item[p, n, x, y, w, h]
         --- (its one control wider than the entry: given the entry's room)
         if len[n.kids] eq 1 and km.w * s gt w - 20.0 * s
             km = _measure[p, k, max[1.0, w / s - 20.0]]
-        p = _place[p, k, cx, y + (h - km.h * s) / 2.0, km.w * s]
+        p = _place[p, k, cx, y + (h - km.h * s) / 2.0, km.w * s, mw = km.w, mh = km.h]
         cx = cx + (km.w + 8.0) * s
         i = i + 1
     if hot
@@ -1962,10 +1975,8 @@ fn _lay[p, i]
         alpha = max[0.0, min[1.0, (at_ms - held.since[n.id]) / fade]]
     --- (what reaches it: nothing a layer over it last frame covers)
     over = _above[p, n.id]
-    given = p.c.events
-    c = p.c
-    c.events = _under[given, over]
-    p.c = c
+    given = lory.events[p.c]
+    p.c = _given[p.c, _under[given, over]]
     covered = p.covered
     p.covered = _blocked[over]
     if _on[n, 'modal']
@@ -1982,9 +1993,7 @@ fn _lay[p, i]
             body.nums['alpha'] = alpha
             body.nums['scale'] = 0.96 + 0.04 * alpha
         p = _place[p, body, lx * s, ly * s, lw * s]
-    c = p.c
-    c.events = given
-    p.c = c
+    p.c = _given[p.c, given]
     p.covered = covered
     p = _box[p, n.id, lx * s, ly * s, lw * s, lh * s]
     p.laid = push[p.laid, Layered[n.id, lx * s, ly * s, lw * s, lh * s, _on[n, 'modal'], a[0] * s, a[1] * s, a[2] * s, a[3] * s, _on[n, 'dismiss'], not tipped]]
@@ -3241,24 +3250,37 @@ fn _drawn[p, n, x, y, w, h]
             at_y = e.y
         if focused and e.on eq 'key' and e.key ne 'Tab'
             typed = push[typed, e.key]
-    kept = lory.clipped[p.c]
-    d = Drawn[p.c, n.id, n.num, n.lo, n.hi, n.words, x, y, w, h, s, p.look, hot, holding, pressed, focused, at_x - x, at_y - y, typed, _no_told[]]
+    p.c = _painted[p.c, n, x, y, w, h, s, p.look, hot, holding, pressed, focused, at_x - x, at_y - y, typed]
+    if live
+        got = recall['lory.gui/told', Told[n.num, _no_told[]]]
+        if got.num ne n.num
+            p = _event[p, n.id, 'change', '', got.num]
+        for e in got.events
+            p.events = push[p.events, e]
+    if focused
+        p = _focus_ring[p, n.id, x, y, w, h, 8.0 * s]
+    p
+
+--- what a drawn control's painter told: its value, and its events
+struct Told [num, events]
+
+--- the canvas with a drawn control painted on it, what its painter told
+--- (`Told`) left in memory for `_drawn`: the canvas is handed over and
+--- handed back whole, not copied, however much is drawn on it
+fn _painted[c, n, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, typed]
+    kept = lory.clipped[c]
+    d = Drawn[c, n.id, n.num, n.lo, n.hi, n.words, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, typed, _no_told[]]
     --- (only a drawn control's painter is called; Lory's own is called by
     --- its name here so that Crow knows what a painter takes)
     if n.tag eq 'drawn'
         d = n.painter[d]
     else
         d = _undrawn[d]
-    if live
-        if d.num ne n.num
-            p = _event[p, n.id, 'change', '', d.num]
-        for e in d.told
-            p.events = push[p.events, e]
+    if n.id ne ''
+        remember['lory.gui/told', Told[d.num, d.told]]
     --- (a clip the painter left set is put back)
-    p.c = lory.unclip[d.c, kept]
-    if focused
-        p = _focus_ring[p, n.id, x, y, w, h, 8.0 * s]
-    p
+    d.c = lory.unclip[d.c, kept]
+    d.c
 
 fn _fresh[]
     Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0]]
@@ -3439,7 +3461,7 @@ fn _kept_at[p, n, x, y, w]
     --- (what the reader did may change its size: an opened disclosure)
     if k.sig eq sig
         remember['lory.gui.size/`name`', _no_sizes[]]
-    p = _drawn_bare[p, n, x, y, w]
+    p = _drawn_bare[p, n, x, y, w, -1.0, 0.0]
     --- (kept where it laid all it holds: none of its letters missing from
     --- the atlas, no layer met in it to be drawn over the rest)
     if _lacking[p.c] eq lacking and len[p.layers] eq layers_from and _images_n[p.c] eq images and len[p.openers] eq openers
@@ -3704,14 +3726,11 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
         present = push[present, 'choices:`held.open`']
     p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least]
     under = _above[p, '']
-    given = c.events
-    c.events = _under[given, under]
-    p.c = c
+    given = lory.events[c]
+    p.c = _given[p.c, _under[given, under]]
     p.covered = _blocked[under]
     p = _place[p, tree, x * px, y * px, w * px]
-    c = p.c
-    c.events = given
-    p.c = c
+    p.c = _given[p.c, given]
     p.covered = slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]
     p = _lay_all[p]
     p = _dismissals[p]
@@ -4676,6 +4695,36 @@ test words_in_the_monospace_face_are_its_own[]
     early.boxes['b'][0] eq 24.0 + 20.0 + _gap[]
     _mono_laid[early.canvas] eq 0
     early.canvas.held.mono
+
+--- a layer moved stands as far from its place as it was moved
+test a_layer_moved_stands_beside_its_place[]
+    one = layer['at_place', [label['Here']]]
+    stood = show[_still[], column[[one]]].boxes['at_place']
+    beside = show[_still[], column[[moved[one, 40.0, 10.0]]]].boxes['at_place']
+    beside[0] eq stood[0] + 40.0
+    beside[1] eq stood[1] + 10.0
+
+--- a picture drawn in a control scaled is the whole picture still, and an
+--- edge is as much thinner as the box it goes round
+fn _pictured[d]
+    d.c = lory.image[d.c, 1000, d.x, d.y, d.w, d.h]
+    d.c = lory.round_outline[d.c, d.x, d.y, d.w, d.h, 4.0, 4.0, d.look.ink]
+    d
+
+test a_picture_and_an_edge_scale_with_their_control[]
+    shown = show[_still[], column[[scaled[drawn['p', 0.0, 100.0, 40.0, _pictured], 0.5]]]]
+    widest = 0.0
+    edge = 0.0
+    i = 0
+    while i lt len[shown.canvas.verts]
+        mode = shown.canvas.verts[i + 8]
+        if mode eq 5.0
+            widest = max[widest, shown.canvas.verts[i + 2]]
+        if mode gt 4.0 and mode lt 4.5
+            edge = mode - 4.0
+        i = i + 16
+    widest eq 1.0
+    abs[edge * lory._line_of_mode[] - 2.0] lt 0.001
 
 --- a frame `ratio` pixels a CSS pixel, whose atlas has the small letters,
 --- each as wide as no other near it
