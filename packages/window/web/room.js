@@ -103,6 +103,7 @@ let version = 0;
 let spill = 0;              // how much taller than its frame the page stands, where it grows with it (`picture`)
 let looked_again = false;   // the last picture was one more of what was on its way in the one before
 let unpictured = false;     // the last picture could not be made, and the reader was told
+let pointed = null;         // where the pointer is on the page, while it is: { x, y }
 let over = '';              // what the pointer is over, as last told
 let down = null;            // the element a press began on
 let sliding = null;         // a slider that follows the pointer while it is held
@@ -848,6 +849,9 @@ async function picture() {
     tell({ t: 'menu', names: side.map((s) => s.name), current: side.findIndex((s) => s.current) });
     told_widgets = '';
     tell_widgets(found.widgets);
+    // (what lies under a pointer that stands still may be another thing now)
+    if (pointed) hover(pointed.x, pointed.y);
+    question();
     pictured = performance.now();
     // (what was on its way is pictured once more, further on: a notice that
     // fades in and stands for some seconds is faint as it begins)
@@ -876,6 +880,32 @@ function widgets(left) {
   return list;
 }
 
+// A question the page asks over itself — `Delete the file?`, a box held at
+// the middle of the page's window — is at the middle of the page here, for
+// the frame is as tall as the page is: of a page taller than the room's
+// window, out of its reader's sight. The window is scrolled to it once, as
+// it is first pictured, and back when it is gone, where the reader has not
+// scrolled since
+let asked_over = null;      // the question scrolled to: { el, to, by }
+
+function question() {
+  if (asked_over && !(asked_over.el.isConnected && seen(asked_over.el) && asked_over.el.getClientRects().length)) {
+    if (Math.abs(view.top - asked_over.to) < 4) tell({ t: 'more', dy: -asked_over.by });
+    asked_over = null;
+  }
+  const all = [...doc.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')].filter((el) => el.getClientRects().length && seen(el));
+  const el = all.pop();
+  if (!el || (asked_over && asked_over.el === el)) return;
+  // (its box: the largest about its first control that the window shows whole; the dimmed ground about it is as tall as the page)
+  let box = el.querySelector(PRESSED) || el;
+  while (box !== el && box.parentElement.getBoundingClientRect().height <= view.tall) box = box.parentElement;
+  const r = box.getBoundingClientRect();
+  const to = Math.max(0, Math.min(laid.tall - view.tall, Math.round((r.top + r.bottom - view.tall) / 2)));
+  const by = r.top < view.top || r.bottom > view.top + view.tall ? to - view.top : 0;
+  asked_over = { el, to: view.top + by, by };
+  if (by) tell({ t: 'more', dy: by });
+}
+
 // ---- what can be pressed ----
 
 const seen = (el) => { const style = getComputedStyle(el); return style.visibility !== 'hidden' && style.display !== 'none'; };
@@ -899,6 +929,20 @@ function shown_in(r, s, left) {
   const y0 = Math.max(r.top, s.y), y1 = Math.min(r.bottom, s.y + s.h);
   if (x1 - x0 < 1 || y1 - y0 < 1) return null;
   return { left: x0, top: y0, right: x1, bottom: y1, width: x1 - x0, height: y1 - y0 };
+}
+
+// Whether something of the page lies over a control — a question asked over
+// the whole of it, a menu let down over a table — at the middle of what is
+// seen of it (of each line of it, where its words go on over several): what
+// is covered is not what the reader points at
+function covered(el, at) {
+  const lines = [...el.getClientRects()].slice(0, 3);
+  for (const r of lines.length > 1 ? lines : [at]) {
+    const x0 = Math.max(r.left, at.left), x1 = Math.min(r.right, at.right), y0 = Math.max(r.top, at.top), y1 = Math.min(r.bottom, at.bottom);
+    const top = x1 > x0 && y1 > y0 ? doc.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2) : el;
+    if (!top || top === el || el.contains(top) || top.contains(el)) return false;
+  }
+  return true;
 }
 
 // What can be pressed in the main column, each with its box (in the
@@ -936,7 +980,7 @@ function pressables(left, from, upto, clips) {
     if (mine && control_of(mine) === el) continue;
     const r = at;
     const c = control_of(el).getBoundingClientRect();
-    list.push({ el, also: null, outer: !held(el), x: r.left - left, y: r.top, w: r.width, h: r.height, cx: c.left - left, cw: c.width });
+    list.push({ el, also: null, outer: !held(el), under: covered(el, at), x: r.left - left, y: r.top, w: r.width, h: r.height, cx: c.left - left, cw: c.width });
   }
   // (a label beside or over its control is one thing with it: a press on either is the control's)
   for (const a of list.slice()) {
@@ -951,8 +995,10 @@ function pressables(left, from, upto, clips) {
     c.x = x;
     c.y = y;
     c.also = a.el;
+    c.under = c.under && a.under;
     list.splice(list.indexOf(a), 1);
   }
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].under) list.splice(i, 1);
   const outers = list.filter((t) => t.outer);
   for (const a of list) {
     a.gx = a.x;
@@ -1319,10 +1365,14 @@ function heard(kind, text) {
   // (the reader doing something to the page — not pointing about it, nor a pulse felt — has its pictures sooner)
   if (w[0] !== '@at' && w[0] !== '@away' && w[0] !== '@pulse') acted = performance.now();
   if (w[0] === '@at') {
+    pointed = { x, y };
     hover(x, y);
     if (sliding) slide(x);
   }
-  if (w[0] === '@away') over = '';
+  if (w[0] === '@away') {
+    pointed = null;
+    over = '';
+  }
   if (w[0] === '@down') {
     const at = target_at(x, y);
     down = at && at.hit ? at.hit.el : null;
@@ -1511,6 +1561,7 @@ function opened() {
   sliding = null;
   asking = null;
   widgeted = [];
+  asked_over = null;
   // (a page is measured in a window as tall as the first was, not as the last page came to be)
   frame.style.height = '';
   spill = 0;
