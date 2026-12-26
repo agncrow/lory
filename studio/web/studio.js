@@ -44,7 +44,18 @@ function put_in(w, file) {
   });
 }
 
+// (what is opened is a page of this site, and nothing else an address can be:
+// `javascript:` in one would run in this page itself, which may ask the helper
+// for whatever it does, and a link to the Studio may say any `?at=`)
+function of_this_site(where) {
+  try {
+    const u = new URL(where, location.href);
+    return /^https?:$/.test(u.protocol) && u.origin === location.origin;
+  } catch (e) { return false; }
+}
+
 async function open(where) {
+  if (!of_this_site(where)) return status('that page is not of this site: the Studio holds pages of the site it is served from');
   if (inside()) await leave();
   at.sim = null;
   at.win = null;
