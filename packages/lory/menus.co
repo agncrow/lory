@@ -2282,8 +2282,8 @@ fn nav_link[id, words]
     nothing = [gui.space[0.0]]
     Place[id, words, slice[nothing, 0, 0]]
 
---- what a navigation menu holds between frames: the menu open (its id)
---- and the item open in it (by id and place, and the place open before
+--- what a navigation menu holds between frames: its items' ids; the item
+--- open in it (by id and place, and the place open before
 --- it); whether an item opens only after the pointer rests on it
 --- (`delayed`) and when the menu last closed; the item waiting to open and
 --- since when; when the menu began to close (-1: it is not); the item the
@@ -2292,10 +2292,51 @@ fn nav_link[id, words]
 --- open again until it leaves; the item the keys are on; when the item
 --- opened and the side its panel came from; where a press began; the
 --- panel's box and whether the pointer is in it
-struct Nav [open, value, at, last, delayed, closed_at, waiting, waiting_at, closing_at, hovered, entered, click_closed, escape_closed, place, since, from, down_slot, panel, in_panel]
+struct Nav [ids, value, at, last, delayed, closed_at, waiting, waiting_at, closing_at, hovered, entered, click_closed, escape_closed, place, since, from, down_slot, panel, in_panel]
 
-fn _nav[]
-    recall['lory.menus.nav', Nav['', '', -1, -1, true, -1000000.0, -1, 0.0, -1.0, -1, false, -1, -1, 0, 0.0, '', -1, [0.0, 0.0, 0.0, 0.0], false]]
+fn _no_nav[]
+    Nav[_no_words[], '', -1, -1, true, -1000000.0, -1, 0.0, -1.0, -1, false, -1, -1, 0, 0.0, '', -1, [0.0, 0.0, 0.0, 0.0], false]
+
+--- each navigation menu's, by its id
+struct Navs [by]
+
+fn _navs[]
+    recall['lory.menus.navs', Navs[map['' = _no_nav[]]]]
+
+fn _nav_of[id]
+    held = _navs[]
+    if id in held.by
+        return held.by[id]
+    _no_nav[]
+
+fn _nav_kept[id, v]
+    held = _navs[]
+    held.by[id] = v
+    remember['lory.menus.navs', held]
+    v
+
+--- what the menu holds, of its items as the program hands them this
+--- frame: each place it holds goes with its item's id where they have
+--- changed (-1 where that is gone: open, it closes)
+fn _nav_given[v, ids]
+    if v.ids eq ids
+        return v
+    was = v.ids
+    v.at = _nav_place[was, v.at, ids]
+    v.last = _nav_place[was, v.last, ids]
+    v.waiting = _nav_place[was, v.waiting, ids]
+    v.hovered = _nav_place[was, v.hovered, ids]
+    v.click_closed = _nav_place[was, v.click_closed, ids]
+    v.escape_closed = _nav_place[was, v.escape_closed, ids]
+    v.down_slot = _nav_place[was, v.down_slot, ids]
+    v.place = max[0, _nav_place[was, v.place, ids]]
+    v.ids = ids
+    v
+
+fn _nav_place[was, at, ids]
+    if at lt 0 or at gte len[was]
+        return -1
+    _place_of[ids, was[at]]
 
 --- a navigation menu's times: the rest before an item
 --- opens, the time after a close in which another opens at once, and the
@@ -2317,27 +2358,28 @@ fn nav_close_delay[]
 --- after 150 ms; a press on an item opens or closes it (and the pointer
 --- does not open it again until it leaves); with the focus on the bar, the
 --- arrows along it move between the items, Home and End to the ends, and
---- Enter and space open or close one; Escape and a press outside close
---- it. Its events: `open` and `dismiss` (the menu's id, the item's id),
+--- Enter and space open or close one; Escape, a press outside and another
+--- navigation menu's opening close it. Its events: `open` and `dismiss` (the menu's id, the item's id),
 --- and `choose` (the menu's id, a link's id)
 fn navigation[c, id, items, gap = 6.0]
-    v = _nav[]
+    ids = _no_words[]
     titles = _no_words[]
     for m in items
         mark = '+'
         if len[m.kids] eq 0
             mark = '-'
-        titles = push[titles, '`mark``m.id`\t`m.words`']
+        ids = push[ids, m.id]
+        titles = push[titles, '`mark``m.id``char[31]``m.words`']
+    v = _nav_kept[id, _nav_given[_nav_of[id], ids]]
     slots = _nav_slots[c, items]
     _keep_slots[id, slots]
     wide = 8.0
     if len[slots] gt 0
         last = slots[len[slots] - 1]
         wide = last[0] + last[1] + 4.0
-    bar = gui.drawn[id, 0.0, wide, 40.0, _nav_bar, words = join[titles, '\n']]
+    bar = gui.drawn[id, 0.0, wide, 40.0, _nav_bar, words = join[titles, char[30]]]
     clip = gui.scroll['`id`:clip', 40.0, [bar]]
-    open = v.open eq id and v.at gte 0 and v.at lt len[items]
-    if not open
+    if v.value eq '' or v.at lt 0
         return gui.row[[clip], gap = 0.0]
     m = items[v.at]
     content = gui.column[m.kids]
@@ -2379,10 +2421,10 @@ fn _nav_probe[id, corner]
 --- stays) and leaving it (the menu begins to close)
 fn _nav_probed[d]
     s = d.s
-    v = _nav[]
+    v = _nav_of[d.words]
     if d.num lt 0.5
         v.panel = [d.x / s, d.y / s, 0.0, 0.0]
-        remember['lory.menus.nav', v]
+        _nav_kept[d.words, v]
         return d
     clock = lory.time[d.c]
     if not clock.ok
@@ -2400,22 +2442,21 @@ fn _nav_probed[d]
             if not inside and v.in_panel
                 v.closing_at = clock
             v.in_panel = inside
-    remember['lory.menus.nav', v]
+    _nav_kept[d.words, v]
     d
 
 --- the navigation menu's item `slot` opened, from the side of the one
 --- open before (an open one stays, its closing let go)
-fn _nav_open[v, id, slot, item, clock]
-    if v.open eq id and v.at eq slot and v.value ne ''
+fn _nav_open[v, slot, item, clock]
+    if v.at eq slot and v.value ne ''
         v.closing_at = -1.0
         return v
     v.last = -1
-    if v.open eq id and v.value ne ''
+    if v.value ne ''
         v.last = v.at
     v.from = 'end'
     if v.last gte 0 and slot lt v.last
         v.from = 'start'
-    v.open = id
     v.value = item
     v.at = slot
     v.since = clock
@@ -2424,6 +2465,19 @@ fn _nav_open[v, id, slot, item, clock]
     v.waiting = -1
     v.in_panel = false
     v
+
+--- the panels open in the page's other navigation menus left, as `id`'s
+--- opens: each closes, and tells it, as its bar is next drawn
+fn _nav_others_left[id, clock]
+    held = _navs[]
+    for other in keys[held.by]
+        v = held.by[other]
+        if other ne id and v.value ne ''
+            v.in_panel = false
+            v.closing_at = max[0.0, clock - nav_close_delay[]]
+            held.by[other] = v
+    remember['lory.menus.navs', held]
+    id
 
 fn _nav_shut[v, clock]
     v.value = ''
@@ -2438,7 +2492,7 @@ fn _nav_shut[v, clock]
 --- pressing its items, the keys along it, Escape and a press outside,
 --- answered; the times of its waits kept
 fn _nav_bar[d]
-    v = _nav[]
+    v = _nav_of[d.id]
     c = d.c
     s = d.s
     clock = lory.time[c]
@@ -2447,21 +2501,15 @@ fn _nav_bar[d]
     evs = lory.events[c]
     if not evs.ok
         return d
-    titles = split[d.words, '\n']
+    titles = split[d.words, char[30]]
     slots = _kept_slots[d.id]
     n = len[slots]
     box = [d.x / s, d.y / s, d.w / s, d.h / s]
     told = _no_told[]
-    was_value = ''
-    was_at = -1
-    if v.open eq d.id
-        was_value = v.value
-        was_at = v.at
-    if v.open ne d.id
-        if v.open ne '' and v.value ne ''
-            --- (another menu's: this one takes no part until it closes)
-            return _nav_drawn_into[d, v, titles, slots]
-        v.open = d.id
+    was_value = v.value
+    if v.value ne '' and v.at lt 0
+        --- (its item was taken away)
+        v = _nav_shut[v, clock]
     v = _nav_skipped[v, clock]
     for e in evs
         x = e.x / s
@@ -2485,7 +2533,7 @@ fn _nav_bar[d]
                 v.hovered = slot
             if e.on eq 'move' and e.device eq 'mouse' and slot gte 0 and starts[titles[slot], '+']
                 if not (v.click_closed eq slot or v.escape_closed eq slot or v.entered)
-                    v = _nav_entered[v, d.id, slot, titles, clock]
+                    v = _nav_entered[v, slot, titles, clock]
                     v.entered = true
         if e.on eq 'down'
             v.down_slot = -1
@@ -2496,7 +2544,7 @@ fn _nav_bar[d]
                     v = _nav_shut[v, clock]
         if e.on eq 'up'
             if slot gte 0 and slot eq v.down_slot
-                v = _nav_pressed[v, d.id, slot, titles, clock]
+                v = _nav_pressed[v, slot, titles, clock]
                 if not starts[titles[slot], '+']
                     told = push[told, gui.Event[d.id, 'choose', _nav_word[titles[slot]], 0.0]]
             v.down_slot = -1
@@ -2515,13 +2563,13 @@ fn _nav_bar[d]
                 v.place = n - 1
             if e.key eq 'Enter' or e.key eq ' '
                 place = min[v.place, n - 1]
-                v = _nav_pressed[v, d.id, place, titles, clock]
+                v = _nav_pressed[v, place, titles, clock]
                 if not starts[titles[place], '+']
                     told = push[told, gui.Event[d.id, 'choose', _nav_word[titles[place]], 0.0]]
     --- (the waits: an item rested on opens, a menu left closes, and a
     --- while after closing, an item again waits its rest)
     if v.waiting gte 0 and clock - v.waiting_at gte nav_delay[]
-        v = _nav_open[v, d.id, v.waiting, _nav_word[titles[v.waiting]], clock]
+        v = _nav_open[v, v.waiting, _nav_word[titles[v.waiting]], clock]
     if v.closing_at gte 0.0 and clock - v.closing_at gte nav_close_delay[] and not v.in_panel
         if v.value ne ''
             v = _nav_shut[v, clock]
@@ -2532,9 +2580,8 @@ fn _nav_bar[d]
             told = push[told, gui.Event[d.id, 'dismiss', was_value, 0.0]]
         if v.value ne ''
             told = push[told, gui.Event[d.id, 'open', v.value, 0.0]]
-    if v.value eq ''
-        v.open = ''
-    remember['lory.menus.nav', v]
+            _nav_others_left[d.id, clock]
+    _nav_kept[d.id, v]
     for e in told
         d.told = push[d.told, e]
     d.c = _nav_drawn[d, v, titles, slots]
@@ -2547,17 +2594,17 @@ fn _nav_skipped[v, clock]
     v
 
 --- an item's id and its words, from the bar's words for it (its mark,
---- its id, a tab and its words)
+--- its id, a separator and its words)
 fn _nav_word[title]
-    split[slice[title, 1, len[title]], '\t'][0]
+    split[slice[title, 1, len[title]], char[31]][0]
 
 fn _nav_shown[title]
-    parts = split[title, '\t']
+    parts = split[title, char[31]]
     parts[len[parts] - 1]
 
 --- the pointer has rested on item `slot`: it opens at once where one has
 --- just been open, else after its rest (an open one stays)
-fn _nav_entered[v, id, slot, titles, clock]
+fn _nav_entered[v, slot, titles, clock]
     v.waiting = -1
     item = _nav_word[titles[slot]]
     if v.delayed
@@ -2567,11 +2614,11 @@ fn _nav_entered[v, id, slot, titles, clock]
             v.waiting = slot
             v.waiting_at = clock
         return v
-    _nav_open[v, id, slot, item, clock]
+    _nav_open[v, slot, item, clock]
 
 --- item `slot` pressed: open, it closes (and stays closed under the
 --- pointer); closed, it opens; a link opens nothing
-fn _nav_pressed[v, id, slot, titles, clock]
+fn _nav_pressed[v, slot, titles, clock]
     if not starts[titles[slot], '+']
         return v
     item = _nav_word[titles[slot]]
@@ -2579,11 +2626,7 @@ fn _nav_pressed[v, id, slot, titles, clock]
         v.click_closed = slot
         return _nav_shut[v, clock]
     v.click_closed = -1
-    _nav_open[v, id, slot, item, clock]
-
-fn _nav_drawn_into[d, v, titles, slots]
-    d.c = _nav_drawn[d, v, titles, slots]
-    d
+    _nav_open[v, slot, item, clock]
 
 --- the bar: its ground, each item (the open one on the accent's tint and
 --- its mark turned up, one under the pointer on the hover's ground) and
@@ -2600,7 +2643,7 @@ fn _nav_drawn[d, v, titles, slots]
         sw = slots[j][1] * s
         sy = d.y + 4.0 * s
         sh = d.h - 8.0 * s
-        open = v.open eq d.id and v.at eq j and v.value ne ''
+        open = v.at eq j and v.value ne ''
         over = d.hover and d.px gte slots[j][0] * s and d.px lt (slots[j][0] + slots[j][1]) * s
         if open
             c = lory.round_rect[c, sx, sy, sw, sh, 6.0 * s, lory.fade[look.accent, 0.25]]
@@ -2886,16 +2929,7 @@ fn _blank[]
 fn _reset[]
     close_menus[]
     gui.unfocus[]
-    v = _nav[]
-    v.open = ''
-    v.value = ''
-    v.at = -1
-    v.delayed = true
-    v.waiting = -1
-    v.closing_at = -1.0
-    v.hovered = -1
-    v.entered = false
-    remember['lory.menus.nav', v]
+    forget['lory.menus.navs']
     dial = _dial[]
     dial.open = ''
     remember['lory.menus.dial', dial]
@@ -3354,6 +3388,51 @@ test a_navigation_menu_opens_after_a_rest_and_at_once_while_one_is_open[]
     _told_words[_site_page[1448.0, _typed_key['Enter']]] eq 'site/open/overview/0'
     _site_page[1464.0, '[]']
     _told_words[_site_page[1480.0, _typed_key['Enter']]] eq 'site/dismiss/overview/0'
+
+fn _two_sites[t, given]
+    c = _frame_at[t, given]
+    other = [nav_item['shop', 'Shop', [gui.button['cart', 'Cart']]], nav_link['help', 'Help']]
+    gui.show[c, gui.column[[navigation[c, 'site', _site_items[]], navigation[c, 'store', other], gui.space[300.0]]]]
+
+--- two navigation menus on a page: the pointer resting on an item of
+--- either opens that item, its keys open it too, and as one opens the
+--- other's closes
+test two_navigation_menus_each_open_their_own[]
+    _begun[]
+    b = _two_sites[10000.0, '[]'].boxes['store']
+    _two_sites[10016.0, _move[48.0, 44.0]]
+    _told_words[_two_sites[10216.0, '[]']] eq 'site/open/learn/0'
+    _two_sites[10232.0, _move[b[0] + 20.0, b[1] + 20.0]]
+    _told_words[_two_sites[10382.0, '[]']] eq 'site/dismiss/learn/0'
+    _told_words[_two_sites[10432.0, '[]']] eq 'store/open/shop/0'
+    gui.focus_only['site']
+    _told_words[_two_sites[10448.0, _typed_key['Enter']]] eq 'site/open/learn/0 store/dismiss/shop/0'
+
+fn _places_page[t, given, items]
+    c = _frame_at[t, given]
+    gui.show[c, gui.column[[navigation[c, 'site', items], gui.button['after', 'After']]]]
+
+--- a navigation menu's items change while one waits to open and while one
+--- is open: what waits and what is open go with their items, one taken
+--- away does not open, or closes and tells it
+test a_navigation_menu_keeps_to_its_items_as_they_change[]
+    _begun[]
+    whole = _site_items[]
+    first = nav_item['new', 'New', [gui.button['see', 'See']]]
+    _places_page[20000.0, '[]', whole]
+    _places_page[20016.0, _move[132.0, 44.0], whole]
+    _told_words[_places_page[20216.0, '[]', concat[[first], whole]]] eq 'site/open/overview/0'
+    'intro' in _places_page[20232.0, '[]', whole].boxes
+    gone = _places_page[20248.0, '[]', [whole[0]]]
+    _told_words[gone] eq 'site/dismiss/overview/0'
+    not ('site:panel' in gone.boxes)
+    _places_page[20600.0, _move[700.0, 600.0], whole]
+    _places_page[21000.0, _move[132.0, 44.0], whole]
+    len[_places_page[21200.0, '[]', [whole[0]]].events] eq 0
+    --- (words with a tab in them are its words)
+    _told_words[_places_page[22000.0, '[]', [nav_link['a', 'A\tb']]]] eq ''
+    b = _places_page[22016.0, '[]', [nav_link['a', 'A\tb']]].boxes['site']
+    _told_words[_places_page[22032.0, _press[b[0] + 20.0, b[1] + 20.0], [nav_link['a', 'A\tb']]]] eq 'site/choose/a/0'
 
 --- a palette's commands, in two groups
 fn _palette_commands[]
