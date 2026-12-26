@@ -1889,7 +1889,11 @@ rows, so a table of data.yaml is there from the start in two halves: the
 table through `table_rows.asked_rows` (`asked_every_row` for `rows: all`),
 which answers the declared columns and no rows where the table has none:
 a question over a table nothing has filled yet answers no rows, not
-"could not be asked". Where app.yaml says `serve: { port: …, seed:
+"could not be asked". A column declared after the table had rows is in
+none of them, and a cell may be empty (a NULL an import copied): the rows
+are answered as the table is declared, such a cell 0, no or no words by
+its column's kind, as a row with no partner of two outputs combined is.
+Where app.yaml says `serve: { port: …, seed:
 if-empty }`, the same `main.co` writes each table samples fill from its
 sample rows where it has none yet, as `seed.co --if-empty` does.
 

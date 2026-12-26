@@ -543,8 +543,58 @@ fn no_rows[names, kinds]
     one = one_row[names, kinds, vals, false]
     return frame.select[head[one, 0], names]
 
---- a table's rows, the latest of each key: its declared columns and no
---- rows where it has none yet (no folder, or a folder with no batch)
+--- a frame with one column more, or one written again: every row holds
+--- what a column of its kind holds where nothing gives it a value
+fn unsaid_column[f, c, kind]
+    g = f
+    if kind eq 'whole'
+        g.`c` = 0
+    else if kind eq 'number' or kind eq 'money'
+        g.`c` = 0.0
+    else if kind eq 'yes-no'
+        g.`c` = false
+    else
+        g.`c` = ''
+    return g
+
+--- a table's rows as it is declared: a column they lack (one declared
+--- after they were written), and an empty cell of one (written before the
+--- column was, or a NULL an import copied), hold what a column holds where
+--- nothing gives it a value, as the rows with no partner of two outputs
+--- combined do. So a sum, a condition and a chart read every row
+fn as_declared[f, names, kinds]
+    g = f
+    i = 0
+    while i lt len[names]
+        if names[i] not in f.columns
+            g = unsaid_column[g, names[i], kinds[i]]
+        i = i + 1
+    if len[complete[g, names]] eq len[g]
+        return g
+    i = 0
+    while i lt len[names]
+        c = names[i]
+        there = complete[g, [c]]
+        if len[there] eq 0
+            g = unsaid_column[g, c, kinds[i]]
+        else if len[there] lt len[g]
+            --- (filled by a value of the kind the column is kept in: a
+            --- number may be kept whole)
+            held = type[column_of[there, c][0]]
+            if held eq 'int'
+                g = fill[g, c, 0]
+            else if held eq 'float'
+                g = fill[g, c, 0.0]
+            else if held eq 'bool'
+                g = fill[g, c, false]
+            else if held eq 'str'
+                g = fill[g, c, '']
+        i = i + 1
+    return g
+
+--- a table's rows, the latest of each key, as it is declared: its columns
+--- and no rows where it has none yet (no folder, or a folder with no
+--- batch)
 fn asked_rows[dir, names, kinds]
     if not exists[dir]
         return no_rows[names, kinds]
@@ -553,7 +603,7 @@ fn asked_rows[dir, names, kinds]
         return f
     if len[f] eq 0
         return no_rows[names, kinds]
-    return f
+    return as_declared[f, names, kinds]
 
 --- the same, every row in the order written (a question of `rows: all`)
 fn asked_every_row[dir, names, kinds]
@@ -564,7 +614,7 @@ fn asked_every_row[dir, names, kinds]
         return f
     if len[f] eq 0
         return no_rows[names, kinds]
-    return f
+    return as_declared[f, names, kinds]
 
 --- each table's folder made where it is not there yet, under the data
 --- folder `home`: how many were made
@@ -945,3 +995,23 @@ test a_table_with_no_rows_answers_its_columns[]
     s2 = seeded_if_empty['.crow/rows_test/home/a', frame.new[id = [3]], ['id']]
     assert[s1 eq 2 and s2 eq 0 and len[asked_rows['.crow/rows_test/home/a', ['id'], ['whole']]] eq 2, 'seeded once, where it was empty']
     gone = rm['.crow/rows_test/home']
+
+test a_table_answers_a_column_declared_after_its_rows[]
+    d = test_dir['grown']
+    w = magpie.batch[d, frame.new[id = [1, 2], name = ['Lamp', 'Oil']], by = ['id']]
+    names = ['id', 'name', 'count', 'price', 'open', 'note']
+    kinds = ['whole', 'text', 'whole', 'money', 'yes-no', 'text']
+    --- (no row was written since: every row answers the new columns)
+    f = asked_rows[d, names, kinds]
+    assert[f.ok and len[frame.select[f, names]] eq 2, 'the declared columns']
+    assert['`f.count` `f.price` `f.open` `f.note`' eq '[0, 0] [0, 0] [false, false] [\'\', \'\']', '`f.count` `f.price` `f.open` `f.note`']
+    assert[len[f[f.count eq 0]] eq 2, 'a condition reads them']
+    --- (one was: the older rows answer them too, and the new row its own)
+    w2 = magpie.batch[d, frame.new[id = [3], name = ['Rope'], count = [9], price = [2.5], open = [true], note = ['new']], by = ['id']]
+    f = asked_rows[d, names, kinds]
+    assert['`f.count` `f.price` `f.open` `f.note`' eq '[0, 0, 9] [0, 0, 2.5] [false, false, true] [\'\', \'\', \'new\']', '`f.count` `f.price` `f.open` `f.note`']
+    every = asked_every_row[d, names, kinds]
+    assert[every.ok and sum[every.count] eq 9 and len[complete[every, names]] eq 3, 'every row written, the same']
+    --- (a number kept whole is filled whole)
+    whole_kept = as_declared[frame.new[price = [4]], ['price', 'id'], ['money', 'whole']]
+    assert['`whole_kept.price` `whole_kept.id`' eq '[4] [0]', 'a column it lacks beside one kept whole']
