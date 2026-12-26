@@ -14,7 +14,9 @@ first shows and move on when the data changes), what the pointer is over,
 and the place the arrow keys have reached. The pointer over a mark shows
 its tooltip, a press on a legend item hides or shows its dataset, and the
 chart tells your program as events of its id: `hover`, `press`, `legend`
-and `current`. Long lines are thinned to what the chart's width can show.
+and `current`. A long line is thinned to what the chart's width can show
+where the chart asks for it (`ch.decimate = true`, or `decimation` among a
+configuration's plugins).
 
 Kite also draws financial charts: candles of six kinds, twenty-seven
 built-in indicators (moving averages, volume, MACD, RSI, Bollinger bands
