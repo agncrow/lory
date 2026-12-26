@@ -2442,13 +2442,17 @@
     const mine = new Set();
     for (const t of fl.o.takes || []) mine.add(t.element || t.press || picked_in(t));
     for (const s of fl.o.shows || []) mine.add(s.element);
+    for (const d of fl.o.does || []) if (LAYERS.has(verb_of(d))) mine.add(layer_el(d));
     return els.filter((e) => e && mine.has(e.id) && !used_elsewhere(app, fl, e.id));
   }
   function drop_flow(app, fl, goes) {
     const A = F.apps[app];
     const used = (fl.o.gives || []).flatMap((g) => takers_of(app, fl.o.id, g.id).map((x) => g.id + ' (taken by ' + human(x.o.id) + ')'));
     if (used.length) { F.dropping = false; say(app, 'remove', 'not removed: an output in use is not removed, ' + used.join(', ')); draw(); return; }
-    for (const e of goes) { drop_element(app, fl.o.page, e.id); if (e.id in A.inputs) { delete A.inputs[e.id]; mark(app, 'samples/inputs.yaml'); } }
+    for (const e of goes) drop_element(app, fl.o.page, e.id);
+    // (what the tests enter in them, and in what a dialog that goes asks)
+    const asked = (fl.o.does || []).filter((d) => LAYERS.has(verb_of(d)) && goes.some((e) => e.id === layer_el(d))).flatMap((d) => layer_asked(d));
+    for (const e of [...goes, ...asked]) if (e.id in A.inputs) { delete A.inputs[e.id]; mark(app, 'samples/inputs.yaml'); }
     A.flows = A.flows.filter((x) => x !== fl);
     F.gone.add(app + '::' + fl.file);
     st.dirty.add(app + '::' + fl.file);
@@ -5240,7 +5244,8 @@
         if (verb_of(d) === 'go' && d.with) { d.with = d.with.filter((h) => h.is !== id); if (!d.with.length) delete d.with; }
       }
       o.steps = (o.steps || []).filter((s) => Object.values(s)[0] !== id);
-      if (!named && !used_elsewhere(app, fl, id)) { drop_element(app, o.page, id); if (id in F.apps[app].inputs) { delete F.apps[app].inputs[id]; mark(app, 'samples/inputs.yaml'); } }
+      // (an element gone from the page is shown nowhere: what the flow showed in it, its choices, goes too)
+      if (!named && !used_elsewhere(app, fl, id)) { drop_element(app, o.page, id); o.shows = (o.shows || []).filter((s) => s.element !== id); if (id in F.apps[app].inputs) { delete F.apps[app].inputs[id]; mark(app, 'samples/inputs.yaml'); } }
     } else if (c.kind === 'question' || c.kind === 'combine') {
       o.asks = (o.asks || []).filter((a) => a.id !== id);
       o.gives = (o.gives || []).filter((g) => g.id !== id);

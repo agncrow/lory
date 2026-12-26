@@ -25,13 +25,16 @@ kind of thing, leaves nothing behind that names or says the old one.
    action made a change, a question made custom code and back: the file says
    the new kind alone. Custom code set to run on a dialog's button is run by
    it, and gives an output no more once it is told to.
-7. IN THE PAGE: a name that makes no id, or one in use, is said where it was
+7. TAKEN OUT: an input goes with its element and with the choices a flow shows
+   in it; a flow goes with the dialogs and the drawers it opens, and with what
+   the tests enter in them.
+8. IN THE PAGE: a name that makes no id, or one in use, is said where it was
    asked for, and what is typed there outlives a drawing. A tab is not taken
    off with what is on it. What the browser checker finds of a page is kept
    for that page. A flow opened from the Data page is that app's. A key's
    column taken out of a copied table leaves its import's key too. A new
    table's id starts with a letter, and one renamed may have a dash in it.
-8. The helper and Chrome are stopped; the copy is kept, and its place said.
+9. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -270,6 +273,31 @@ def run_by_a_button(me, ck):
     ck.that(len(made) == 1 and made[0]['id'] in then, 'custom code set to run on a dialog\'s button is what the button does next (%s)' % ', '.join(then))
 
 
+def taken_out(me, ck):
+    """(of the second app, whose flows are as they were made)"""
+    def flow(id_):
+        me.page_mode()
+        me.press_at('[...document.querySelectorAll(%s)].pop()' % json.dumps('[data-k="flow.%s"]' % id_), 'the flow ' + id_)
+        if me.js('LoryFlow.state.mode === "page"'):
+            me.press('mode.flow')
+        if me.js('LoryFlow.state.open') != OTHER + '::' + id_:
+            raise Failed('the flow %s of %s is not open' % (id_, OTHER))
+
+    def says(file):
+        return me.js('text_of(design.model.apps[1], %s)' % json.dumps(file))
+
+    flow('parts-inputs')
+    me.press('card.in:parts-side')
+    me.press('remove')
+    me.press('remove.yes')
+    ck.that('parts-side' not in says('pages/parts.yaml') and 'element: parts-side' not in says('flows/parts-inputs.yaml'), 'an input taken out goes with its element and the choices shown in it')
+    flow('recount-thing')
+    me.press('flow.remove')
+    me.press('flow.remove.yes')
+    ck.that('things-recount-dialog' not in says('pages/things.yaml'), 'a flow taken out goes with the dialog it opens')
+    ck.that('things-recount-dialog-1' not in says('samples/inputs.yaml') and 'things-list' in says('samples/inputs.yaml'), 'and with what the tests enter in it, and no more')
+
+
 def asked_names(me, ck):
     def ask(find, what, words):
         me.press_at(find, what)
@@ -403,7 +431,7 @@ def main():
         me.wait('document.readyState === "complete" && ' + OPENED, 180, 'the design')
         me.begin(copy)
         me.first = me.told()
-        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('names asked for', asked_names),
+        for name, part in [('comments', comments), ('elements', elements), ('outputs', outputs), ('flows', flows), ('run by a button', run_by_a_button), ('kinds', kinds), ('taken out', taken_out), ('names asked for', asked_names),
                            ('tabs', tabs), ('checked', checked_page), ('the Data page', data_page)]:
             try:
                 part(me, ck)
