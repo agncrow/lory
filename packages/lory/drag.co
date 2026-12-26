@@ -22,6 +22,11 @@
 --- While an item is dragged the lists show the drag's order; the program
 --- takes the change into its own data at `end` (`drag.after` does it for
 --- lists of ids) and the next frame's tree shows it.
+---
+--- A press reaches a list, or another thing dragged, where gui's own
+--- controls would get it: not where a scroll column has it scrolled out of
+--- sight, nor through a layer, an overlay or a headset's drawn keyboard
+--- over it.
 
 use memory
 use lory
@@ -203,8 +208,21 @@ struct Spec [id, along, gap, pad, columns, tall, name, pull, take, sorts, animat
 
 --- what the tree holds for the drags: its lists, every list item's node
 --- by id, the scroll areas' first controls, and the drags that are not a
---- list's (free, cards, rows, pinches, honeycombs) by id
-struct Sensed [specs, entries, firsts, others]
+--- list's (free, cards, rows, pinches, honeycombs) by id, with their ids in
+--- the tree's order (`order`: what one stands in before it); where each list
+--- and other drag stands among what may hide it (`places`), and the
+--- layers, those met in the tree before those met in a layer (`layers`)
+struct Sensed [specs, entries, firsts, others, order, places, layers]
+
+--- where a thing dragged stands: the scroll columns around it, the tops
+--- of the overlays it stands in the base of (each by its box's id), and the
+--- layer it stands in (its index among the tree's, -1 for none) with how many
+--- layers are around it
+struct Place [columns, tops, layer, level]
+
+--- a layer of the tree: its box's id, whether it is modal, and how many
+--- layers it was met in
+struct Sheet [id, modal, level]
 
 fn _no_specs[]
     slice[[_no_spec['']], 0, 0]
@@ -215,16 +233,21 @@ fn _no_spec[id]
 fn _no_texts[]
     slice[[''], 0, 0]
 
-fn _sensed_of[tree]
-    s = Sensed[_no_specs[], map['' = gui.space[0.0]], map['' = ''], map['' = gui.space[0.0]]]
-    _sense[s, tree, '', _no_texts[], _no_texts[]]
+--- (`scale`: how many of the page's pixels gui draws a CSS pixel of the
+--- tree's as, `show_at`'s)
+fn _sensed_of[tree, scale]
+    top = Place[_no_texts[], _no_texts[], -1, 0]
+    s = Sensed[_no_specs[], map['' = gui.space[0.0]], map['' = ''], map['' = gui.space[0.0]], _no_texts[], map['' = top], slice[[Sheet['', false, 0]], 0, 0]]
+    _sense[s, tree, '', _no_texts[], _no_texts[], top, scale]
 
 --- (`scroller`: the scroll area the node stands in; `ancestors` and
---- `inside`: the lists and their items around it, nearest first)
-fn _sense[s, n, scroller, ancestors, inside]
+--- `inside`: the lists and their items around it, nearest first; `at`: what
+--- may hide it)
+fn _sense[s, n, scroller, ancestors, inside, at, scale]
     if _opt[n, 'drag', ''] eq 'list'
-        sp = _spec_from[n, scroller, ancestors, inside]
+        sp = _spec_from[n, scroller, ancestors, inside, scale]
         s.specs = push[s.specs, sp]
+        s.places[n.id] = at
         i = 0
         while i lt len[n.kids]
             k = n.kids[i]
@@ -233,20 +256,58 @@ fn _sense[s, n, scroller, ancestors, inside]
                 id = '`n.id`:`i`'
                 k.id = id
             s.entries[id] = k
-            s = _sense[s, k, scroller, _prepended[ancestors, n.id], _prepended[inside, id]]
+            s = _sense[s, k, scroller, _prepended[ancestors, n.id], _prepended[inside, id], at, scale]
             i = i + 1
         return s
     if _opt[n, 'drag', ''] ne '' and n.id ne ''
         s.others[n.id] = n
+        s.order = push[s.order, n.id]
+        s.places[n.id] = at
     if n.tag eq 'scroll' and n.id ne ''
         scroller = n.id
+        at.columns = _prepended[at.columns, n.id]
         if len[n.kids] gt 0
             s.firsts[n.id] = n.kids[0].id
+    --- (an open select's choices are a layer of gui's own)
+    if n.tag eq 'select' and n.id ne ''
+        s.layers = push[s.layers, Sheet['choices:`n.id`', false, at.level]]
+    --- (a layer stands over the page, out of the scroll columns and the
+    --- overlays it is met in; a tip keeps the pointer from nothing)
+    if n.tag eq 'layer' and not _on[n, 'tip']
+        s.layers = push[s.layers, Sheet[n.id, _on[n, 'modal'], at.level]]
+        at = Place[_no_texts[], _no_texts[], len[s.layers] - 1, at.level + 1]
+    if n.tag eq 'overlay' and len[n.kids] eq 2
+        base = at
+        base.tops = push[at.tops, _top_id[n.kids[1]]]
+        s = _sense[s, n.kids[0], scroller, ancestors, inside, base, scale]
+        return _sense[s, n.kids[1], scroller, ancestors, inside, at, scale]
     i = 0
     while i lt len[n.kids]
-        s = _sense[s, n.kids[i], scroller, ancestors, inside]
+        s = _sense[s, n.kids[i], scroller, ancestors, inside, at, scale]
         i = i + 1
     s
+
+--- the id an overlay's top is boxed by: its own, or, for a container
+--- without one, a name made from the first control in it with an id ('' for
+--- words and pictures alone, which take no press)
+fn _top_id[top]
+    if top.id ne ''
+        return top.id
+    first = _first_id[top]
+    if first eq '' or not (top.tag eq 'panel' or top.tag eq 'column' or top.tag eq 'row' or top.tag eq 'grid')
+        return first
+    'drag:over:`first`'
+
+fn _first_id[n]
+    if n.id ne ''
+        return n.id
+    i = 0
+    while i lt len[n.kids]
+        id = _first_id[n.kids[i]]
+        if id ne ''
+            return id
+        i = i + 1
+    ''
 
 fn _prepended[xs, x]
     out = [x]
@@ -256,13 +317,14 @@ fn _prepended[xs, x]
         i = i + 1
     out
 
-fn _spec_from[n, scroller, ancestors, inside]
+fn _spec_from[n, scroller, ancestors, inside, scale]
     sp = _no_spec[n.id]
     sp.along = _opt[n, 'drag_along', 'column']
-    sp.gap = _num[n, 'drag_gap', 10.0]
-    sp.pad = _num[n, 'drag_pad', 0.0]
+    --- (in the page's pixels, as gui's boxes are)
+    sp.gap = _num[n, 'drag_gap', 10.0] * scale
+    sp.pad = _num[n, 'drag_pad', 0.0] * scale
     sp.columns = _num[n, 'drag_columns', 1.0]
-    sp.tall = n.tall
+    sp.tall = n.tall * scale
     sp.name = _opt[n, 'drag_group', '']
     sp.pull = _opt[n, 'drag_pull', '']
     sp.take = _opt[n, 'drag_take', '']
@@ -306,9 +368,12 @@ fn _spec_from[n, scroller, ancestors, inside]
     sp.grips = grips
     sp
 
+--- (a list inside an item has its own items' grips)
 fn _has_grip[n]
     if _opt[n, 'drag_grip', ''] eq 'yes'
         return true
+    if _opt[n, 'drag', ''] eq 'list'
+        return false
     i = 0
     while i lt len[n.kids]
         if _has_grip[n.kids[i]]
@@ -359,12 +424,14 @@ fn _vertical[sp]
 --- the drag under way (`stage` '' none, 'pending' held for its delay,
 --- 'held' its delay let go, 'chosen' pressed, 'dragging'), and what
 --- is kept of it; the lists' orders while it lasts; the slides
---- and their history; the selection; the scroll it turns; and where each
---- list and item was laid out last
-struct Kept [stage, item, source, parent, next_id, old_index, start_index, new_index, down_x, down_y, last_x, last_y, chose_at, loop_at, touched, touch_x, touch_y, ghost, ghost_dx, ghost_dy, last_target, last_direction, past_first, circumstantial, move_distance, silent_until, put_list, put_modes, clone_shown, orders, swap_with, selected, sel_list, last_select, multi_on, sorted_index, scroll_id, scroll_v, scroll_since, scroll_done, scroll_quirk, scroll_shift, anims, slides_until, prev_from, prev_to, lasting, reset_at, ignores, ignore_until, told, key_down, layouts, pointer, device, pointer_x, pointer_y, pressed, moved_drag, finished]
+--- and their history; the selection; the scroll it turns; where each
+--- list and item was laid out last; the program's own orders as the tree
+--- last gave them (`given`); and what the pointer reaches of each list and
+--- other thing dragged (`reach`)
+struct Kept [stage, item, source, parent, next_id, old_index, start_index, new_index, down_x, down_y, last_x, last_y, chose_at, loop_at, touched, touch_x, touch_y, ghost, ghost_dx, ghost_dy, last_target, last_direction, past_first, circumstantial, move_distance, silent_until, put_list, put_modes, clone_shown, orders, swap_with, selected, sel_list, last_select, multi_on, sorted_index, scroll_id, scroll_v, scroll_since, scroll_done, scroll_quirk, scroll_shift, anims, slides_until, prev_from, prev_to, lasting, reset_at, ignores, ignore_until, told, key_down, layouts, pointer, device, pointer_x, pointer_y, pressed, moved_drag, finished, given, reach]
 
 fn _fresh[]
-    Kept['', '', '', '', '', -1, -1, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], 0.0, 0.0, '', 0, false, false, 0.0, -1.0, '', map['' = ''], false, map['' = ['']], '', _no_texts[], '', '', false, map['' = -1], '', 0, 0.0, 0, false, 0.0, map['' = [0.0, 0.0, 0.0, 0.0]], map['' = 0.0], map['' = [0.0, 0.0, 0.0, 0.0]], map['' = [0.0, 0.0, 0.0, 0.0]], map['' = 0.0], map['' = 0.0], map['' = ''], map['' = 0.0], _no_told[], false, map['' = [0.0, 0.0, 0.0, 0.0]], '', '', 0.0, 0.0, false, false, map['' = ['']]]
+    Kept['', '', '', '', '', -1, -1, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], 0.0, 0.0, '', 0, false, false, 0.0, -1.0, '', map['' = ''], false, map['' = ['']], '', _no_texts[], '', '', false, map['' = -1], '', 0, 0.0, 0, false, 0.0, map['' = [0.0, 0.0, 0.0, 0.0]], map['' = 0.0], map['' = [0.0, 0.0, 0.0, 0.0]], map['' = [0.0, 0.0, 0.0, 0.0]], map['' = 0.0], map['' = 0.0], map['' = ''], map['' = 0.0], _no_told[], false, map['' = [0.0, 0.0, 0.0, 0.0]], '', '', 0.0, 0.0, false, false, map['' = ['']], map['' = ['']], map['' = _all_of_it[]]]
 
 fn _no_told[]
     slice[[Told['', '', '', '', '', -1, -1, '', '', _no_texts[], _no_ints[], _no_ints[], '', false]], 0, 0]
@@ -533,6 +600,73 @@ fn _ignored[k, list_id, target, t]
 fn _inside[x, y, r]
     x gte r[0] and y gte r[1] and x lt r[0] + r[2] and y lt r[1] + r[3]
 
+--- what the pointer reaches of a list or another thing dragged: the
+--- window its scroll columns show it through (its left, top, right and
+--- foot), but for the boxes drawn over it
+struct Reach [left, top, right, foot, over]
+
+fn _all_of_it[]
+    Reach[-inf, -inf, inf, inf, slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]]
+
+--- whether the pointer at (x, y) reaches the list, or the thing dragged,
+--- of that id: a row scrolled out of its column is laid out all the same,
+--- where another control may stand, and a dialog's button stands over the
+--- list behind it
+fn _reached[k, id, x, y]
+    if not (id in k.reach)
+        return true
+    r = k.reach[id]
+    if x lt r.left or y lt r.top or x gte r.right or y gte r.foot
+        return false
+    i = 0
+    while i lt len[r.over]
+        if _inside[x, y, r.over[i]]
+            return false
+        i = i + 1
+    true
+
+--- what the pointer reaches of each, from the boxes gui drew them, the
+--- scroll columns, the overlays' tops and the layers in
+fn _reaches[sensed, boxes]
+    out = map['' = _all_of_it[]]
+    for id in keys[sensed.places]
+        if id ne ''
+            out[id] = _reach_of[sensed.places[id], sensed.layers, boxes]
+    out
+
+fn _reach_of[at, layers, boxes]
+    r = _all_of_it[]
+    i = 0
+    while i lt len[at.columns]
+        if at.columns[i] in boxes
+            b = _box_of[boxes[at.columns[i]]]
+            r.left = _sure[max[r.left, b[0]]]
+            r.top = _sure[max[r.top, b[1]]]
+            r.right = _sure[min[r.right, b[0] + b[2]]]
+            r.foot = _sure[min[r.foot, b[1] + b[3]]]
+        i = i + 1
+    i = 0
+    while i lt len[at.tops]
+        if at.tops[i] in boxes and at.tops[i] ne ''
+            r.over = push[r.over, _box_of[boxes[at.tops[i]]]]
+        i = i + 1
+    --- (a layer drawn after its own is over it: one met after it as deep in
+    --- the tree, or deeper; under a modal one nothing is reached)
+    i = 0
+    while i lt len[layers]
+        l = layers[i]
+        above = at.layer lt 0
+        if at.layer gte 0
+            own = layers[at.layer].level
+            above = l.level gt own or (l.level eq own and i gt at.layer)
+        if above and l.id in boxes
+            if l.modal
+                r.foot = -inf
+            else
+                r.over = push[r.over, _box_of[boxes[l.id]]]
+        i = i + 1
+    r
+
 --- the nearest whole number, a half up
 fn _js_round[x]
     float[floor[x + 0.5]]
@@ -553,7 +687,7 @@ fn _chain_at[k, specs, x, y, t]
     i = 0
     while i lt len[specs]
         sp = specs[i]
-        if _laid_out[k, sp.id] and _inside[x, y, _layout[k, sp.id]]
+        if _laid_out[k, sp.id] and _inside[x, y, _layout[k, sp.id]] and _reached[k, sp.id, x, y]
             order = _order[k, sp.id]
             kid = ''
             j = 0
@@ -583,6 +717,8 @@ fn _chain_at[k, specs, x, y, t]
 
 --- whether the point is on the list: its box or an item of it as shown
 fn _on_list[k, list_id, x, y, t]
+    if not _reached[k, list_id, x, y]
+        return false
     if _laid_out[k, list_id] and _inside[x, y, _layout[k, list_id]]
         return true
     order = _order[k, list_id]
@@ -1412,7 +1548,7 @@ fn _nearest_empty[k, sensed, x, y, t]
         if sp.empty_at gt 0.0 and len[_order[k, sp.id]] eq 0 and _laid_out[k, sp.id]
             b = _layout[k, sp.id]
             a = sp.empty_at
-            if x gte b[0] - a and x lte b[0] + b[2] + a and y gte b[1] - a and y lte b[1] + b[3] + a
+            if x gte b[0] - a and x lte b[0] + b[2] + a and y gte b[1] - a and y lte b[1] + b[3] + a and _reached[k, sp.id, x, y]
                 return _over[k, sensed, sp, '', x, y, t].k
         i = i + 1
     k
@@ -1833,7 +1969,7 @@ fn _deselected_on_up[k, sensed, e, t]
         return k
     order = _order[k, k.sel_list]
     i = 0
-    while i lt len[order]
+    while i lt len[order] and _reached[k, k.sel_list, e.x, e.y]
         if _laid_out[k, order[i]] and _inside[e.x, e.y, _rect_at[k, order[i], t]]
             return k
         i = i + 1
@@ -1877,6 +2013,28 @@ fn _in_page[e, px]
     e.y = e.y / px
     e
 
+--- the frame's events, but for the presses on a headset's drawn keyboard:
+--- it lies over the page while a field is typed in
+fn _heard[c]
+    given = lory.events[c]
+    if not gui.keys_up[c]
+        return given
+    board = gui.keys_of[c, false]
+    kept = slice[given, 0, 0]
+    i = 0
+    while i lt len[given]
+        e = given[i]
+        typed = false
+        j = 0
+        while j lt len[board] and e.on eq 'down'
+            if _inside[e.x, e.y, [board[j].x, board[j].y, board[j].w, board[j].h]]
+                typed = true
+            j = j + 1
+        if not typed
+            kept = push[kept, e]
+        i = i + 1
+    kept
+
 --- the drags of the lists, for one frame's events
 fn _driven[k, sensed, c, t]
     px = lory.px[c]
@@ -1884,7 +2042,7 @@ fn _driven[k, sensed, c, t]
         k = _chosen[k, sensed, k.chose_at]
     k.scroll_shift = 0.0
     k = _scrolled_on[k, sensed, t]
-    for e in lory.events[c]
+    for e in _heard[c]
         if e.on eq 'down' or e.on eq 'move' or e.on eq 'up'
             p = _in_page[e, px]
             if e.on eq 'down'
@@ -1944,6 +2102,11 @@ fn _rewritten[k, sensed, n, t, scale]
     i = 0
     while i lt len[n.kids]
         kid = _rewritten[k, sensed, n.kids[i], t, scale]
+        --- (an overlay's top is boxed, to know what it covers)
+        if i eq 1 and n.tag eq 'overlay'
+            over = _top_id[n.kids[1]]
+            if starts[over, 'drag:over:']
+                kid.id = over
         out = push[out, kid]
         i = i + 1
     n.kids = out
@@ -1962,7 +2125,8 @@ fn _unnamed[n]
     n.kids = out
     n
 
---- the item's grip named after it, to be found
+--- the item's grip named after it, to be found (those of a list inside
+--- the item are its own items')
 fn _gripped[n, id]
     out = slice[n.kids, 0, 0]
     i = 0
@@ -1970,7 +2134,7 @@ fn _gripped[n, id]
         k = n.kids[i]
         if _opt[k, 'drag_grip', ''] eq 'yes'
             k.id = '`id`:grip'
-        else
+        else if _opt[k, 'drag', ''] ne 'list'
             k = _gripped[k, id]
         out = push[out, k]
         i = i + 1
@@ -2065,12 +2229,12 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     k = recall['lory.drag', _fresh[]]
     k.told = _no_told[]
     t = lory.time[c]
-    sensed = _sensed_of[tree]
+    sensed = _sensed_of[tree, scale]
     k = _synced[k, sensed]
     k = _driven[k, sensed, c, t]
     o = recall['lory.drag/others', _no_others[]]
     o.told = _no_told[]
-    o = _others_driven[o, sensed, c, t]
+    o = _others_driven[o, k, sensed, c, t]
     shown_tree = _rewritten[k, sensed, tree, t, scale]
     shown_tree = _others_rewritten[o, shown_tree, t, scale]
     shown_tree = _with_image[k, sensed, shown_tree, x, y, scale]
@@ -2084,6 +2248,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     canvas = shown.canvas
     canvas.events = given
     k = _read_layouts[k, sensed, shown.boxes, t]
+    k.reach = _reaches[sensed, shown.boxes]
     o = _others_laid[o, sensed, shown.boxes]
     if k.stage eq 'dragging' or o.grabbing
         canvas = lory.cursor[canvas, 'grabbing']
@@ -2623,6 +2788,14 @@ fn _went_on[o, n, g, t]
     o.grabs[n.id] = g
     o
 
+--- the hold on it let go, nothing thrown and nothing told
+fn _let_loose[g]
+    g.held = false
+    g.started = false
+    g.has_move = false
+    g.touch_ids = _no_texts[]
+    g
+
 fn _front_of[n]
     if len[n.kids] gt 0
         return n.kids[0].id
@@ -2751,16 +2924,23 @@ fn _honey_scale[dist, radius]
 
 --- ---- the drags that are not a list's, each frame ----
 
-fn _others_driven[o, sensed, c, t]
+--- (`k`: the lists' drag, as this frame left it)
+fn _others_driven[o, k, sensed, c, t]
     px = lory.px[c]
     --- (a press made into a drag is told as no press in the frame it is let
     --- go in; what is pressed after it is a press again)
     if o.active eq ''
         o.suppress = false
-    k = recall['lory.drag', _fresh[]]
+    --- (the pointer of an item a list has taken to drag, at once or its
+    --- delay past, is the list's)
     taken = ''
-    if k.stage ne ''
+    if k.stage eq 'chosen' or k.stage eq 'dragging'
         taken = k.pointer
+    if o.active ne '' and taken ne ''
+        g = _grab_of[o, o.active, '']
+        if g.pointer eq taken and not g.started
+            o.grabs[o.active] = _let_loose[g]
+            o.active = ''
     --- (glides and springs on, to now)
     for id in keys[sensed.others]
         if id ne ''
@@ -2768,10 +2948,10 @@ fn _others_driven[o, sensed, c, t]
             g = _grab_of[o, id, _opt[n, 'drag', '']]
             if not g.held
                 o = _went_on[o, n, g, t]
-    for e in lory.events[c]
+    for e in _heard[c]
         if e.on eq 'down' or e.on eq 'move' or e.on eq 'up' or e.on eq 'wheel'
             p = _in_page[e, px]
-            o = _other_event[o, sensed, p, t, taken]
+            o = _other_event[o, k, sensed, p, t, taken]
     --- (a ray tells no moves: where it points while held is one)
     if o.device eq 'ray' and o.active ne '' and o.active in sensed.others
         x = lory.pointer_x[c] / px
@@ -2801,7 +2981,7 @@ fn _others_driven[o, sensed, c, t]
                 o.moving = true
     o
 
-fn _other_event[o, sensed, e, t, taken]
+fn _other_event[o, k, sensed, e, t, taken]
     if e.on eq 'down'
         if e.id eq taken
             return o
@@ -2809,7 +2989,7 @@ fn _other_event[o, sensed, e, t, taken]
         if o.active ne '' and o.active in sensed.others
             n = sensed.others[o.active]
             g = _grab_of[o, o.active, '']
-            if (g.sort_of eq 'pinch' or g.sort_of eq 'honey') and e.id ne g.pointer and _inside[e.x, e.y, _grab_box[o, n, g]]
+            if (g.sort_of eq 'pinch' or g.sort_of eq 'honey') and e.id ne g.pointer and _on_other[o, k, n, g, e]
                 return _touched[o, n, g, e, t]
             return o
         --- (an open row closes at a press anywhere else)
@@ -2818,19 +2998,23 @@ fn _other_event[o, sensed, e, t, taken]
                 g = o.grabs[id]
                 if g.sort_of eq 'row' and g.open and id in sensed.others
                     n = sensed.others[id]
-                    if not _inside[e.x, e.y, _grab_box[o, n, g]]
+                    if not _on_other[o, k, n, g, e]
                         g = _sprung[g, g.x, 0.0, 0.0, t]
                         g.open = false
                         o.grabs[id] = g
                         o = _say[o, 'close', id, '']
+        --- (the one drawn last there: what stands in another is met before
+        --- it; the main button's press alone drags)
         hit = ''
-        for id in keys[sensed.others]
-            if id ne ''
-                n = sensed.others[id]
-                g = _grab_of[o, id, _opt[n, 'drag', '']]
-                if _inside[e.x, e.y, _grab_box[o, n, g]]
-                    hit = id
-        if hit eq ''
+        i = 0
+        while i lt len[sensed.order]
+            id = sensed.order[i]
+            n = sensed.others[id]
+            g = _grab_of[o, id, _opt[n, 'drag', '']]
+            if _on_other[o, k, n, g, e]
+                hit = id
+            i = i + 1
+        if hit eq '' or e.button ne 0
             return o
         n = sensed.others[hit]
         g = _grab_of[o, hit, _opt[n, 'drag', '']]
@@ -2847,7 +3031,7 @@ fn _other_event[o, sensed, e, t, taken]
                 n = sensed.others[id]
                 g = _grab_of[o, id, _opt[n, 'drag', '']]
                 g.sort_of = _opt[n, 'drag', '']
-                if (g.sort_of eq 'pinch' or g.sort_of eq 'honey') and _inside[e.x, e.y, _grab_box[o, n, g]]
+                if (g.sort_of eq 'pinch' or g.sort_of eq 'honey') and _on_other[o, k, n, g, e]
                     o = _wheel_zoomed[o, n, g, e]
         return o
     if o.active eq '' or not (o.active in sensed.others)
@@ -2888,6 +3072,11 @@ fn _other_event[o, sensed, e, t, taken]
             g.touch_ids = _no_texts[]
             o = _dropped[o, n, g, t]
     o
+
+--- whether the pointer's event is on the thing dragged, where the reader
+--- sees it
+fn _on_other[o, k, n, g, e]
+    _inside[e.x, e.y, _grab_box[o, n, g]] and _reached[k, n.id, e.x, e.y]
 
 --- ---- the drags that are not a list's, shown ----
 
@@ -3363,3 +3552,145 @@ test a_button_pressed_after_a_drag_is_told[]
     show[_frame[5000, _ev['down', p[0] + 10.0, p[1] + 10.0]], _ball_and_button[]]
     up = show[_frame[5016, _ev['up', p[0] + 10.0, p[1] + 10.0]], _ball_and_button[]]
     _pressed[up, 'plain']
+
+--- the main button's press alone drags
+test another_button_of_the_mouse_drags_nothing[]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _ball_and_button[]]
+    b = first.boxes['ball']
+    x = b[0] + 20.0
+    y = b[1] + 20.0
+    downed = show[_frame[16, '[{"type": "down", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 2}]'], _ball_and_button[]]
+    len[downed.told] eq 0
+    show[_frame[32, _ev['move', x + 60.0, y]], _ball_and_button[]]
+    place_of['ball'] eq [0.0, 0.0]
+
+fn _in_a_window[]
+    gui.column[[gui.scroll['area', 120.0, [list['a', _rows_of['a', 10], gap = 0.0]]], gui.button['below', 'Below']]]
+
+fn _under_a_button[]
+    gui.overlay[list['a', _rows_of['a', 4], gap = 0.0], gui.panel[[gui.button['over', 'Over']]], anchor = 'top']
+
+fn _under_a_dialog[]
+    gui.column[[list['a', _rows_of['a', 10], gap = 0.0], gui.modal['sure', [gui.text['Sure?'], gui.button['yes', 'Yes']]]]]
+
+--- a list is pressed where the reader sees it, as gui's own controls are:
+--- not where a row scrolled out of its column is laid out (a button
+--- stands there), nor under an overlay's top, nor under a dialog
+test a_press_on_what_hides_a_list_is_not_the_lists[]
+    trees = [_in_a_window[], _under_a_button[], _under_a_dialog[]]
+    ids = ['below', 'over', 'yes']
+    i = 0
+    while i lt 3
+        _forgotten[]
+        first = show[_frame[0, '[]'], trees[i]]
+        b = first.boxes[ids[i]]
+        x = b[0] + 10.0
+        y = b[1] + 10.0
+        downed = show[_frame[16, _ev['down', x, y]], trees[i]]
+        len[downed.told] eq 0
+        moved = show[_frame[32, _ev['move', x + 2.0, y]], trees[i]]
+        len[moved.told] eq 0
+        up = show[_frame[48, _ev['up', x + 2.0, y]], trees[i]]
+        _pressed[up, ids[i]]
+        i = i + 1
+    --- (and where it does see it, the list is pressed)
+    _forgotten[]
+    first = show[_frame[0, '[]'], _in_a_window[]]
+    b = first.boxes['a1']
+    downed = show[_frame[16, _ev['down', b[0] + 10.0, b[1] + 10.0]], _in_a_window[]]
+    _all_acts[downed.told] eq ['choose a a1 a']
+
+fn _with_grip[id, kid]
+    gui.item[id, [grip[], kid]]
+
+fn _lists_in_items[]
+    inner = handled[list['inner', [_with_grip['n0', gui.space[28.0]], _with_grip['n1', gui.space[28.0]]], gap = 0.0]]
+    gui.sized[handled[list['outer', [_with_grip['o0', gui.sized[inner, 200.0]], _with_grip['o1', gui.space[28.0]]], gap = 0.0]], 400.0]
+
+--- a list inside another's item keeps its own items' grips
+test the_grips_of_a_list_inside_an_item_are_its_own_items[]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _lists_in_items[]]
+    g = first.boxes['n1:grip']
+    downed = show[_frame[16, _ev['down', g[0] + 10.0, g[1] + 10.0]], _lists_in_items[]]
+    _all_acts[downed.told] eq ['choose inner n1 inner']
+    show[_frame[32, _ev['up', g[0] + 10.0, g[1] + 10.0]], _lists_in_items[]]
+    g = first.boxes['o0:grip']
+    downed = show[_frame[48, _ev['down', g[0] + 10.0, g[1] + 10.0]], _lists_in_items[]]
+    _all_acts[downed.told] eq ['choose outer o0 outer']
+
+fn _knob_in_photo[id]
+    knob = free[id, gui.sized[gui.panel[[gui.space[30.0]]], 60.0]]
+    gui.column[[pinch['photo', gui.sized[gui.panel[[knob, gui.space[120.0]]], 300.0], 232.0]]]
+
+fn _knob_in_item[]
+    knob = free['knob', gui.sized[gui.panel[[gui.space[10.0]]], 60.0]]
+    list['a', [gui.item['a0', [knob]], gui.item['a1', [gui.space[28.0]]]], gap = 0.0]
+
+--- of a thing dragged inside another, the inner one is, whatever their
+--- names; one inside a list's item is carried with the item, by the list
+--- alone
+test the_inner_of_two_things_dragged_is_moved[]
+    for id in ['knob', 'zoomed']
+        _forgotten[]
+        first = show[_frame[0, '[]'], _knob_in_photo[id]]
+        b = first.boxes[id]
+        show[_frame[16, _ev['down', b[0] + 20.0, b[1] + 20.0]], _knob_in_photo[id]]
+        moved = show[_frame[32, _ev['move', b[0] + 60.0, b[1] + 20.0]], _knob_in_photo[id]]
+        _all_acts[moved.told] eq ['drag `id` `id` ']
+        place_of[id] eq [40.0, 0.0]
+        view_of['photo'] eq [1.0, 0.0, 0.0, 0.0]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _knob_in_item[]]
+    b = first.boxes['knob']
+    downed = show[_frame[16, _ev['down', b[0] + 20.0, b[1] + 20.0]], _knob_in_item[]]
+    _all_acts[downed.told] eq ['choose a a0 a']
+    show[_frame[32, _ev['move', b[0] + 60.0, b[1] + 20.0]], _knob_in_item[]]
+    place_of['knob'] eq [0.0, 0.0]
+
+fn _held_rows[]
+    kids = slice[[gui.space[0.0]], 0, 0]
+    for id in ['m0', 'm1']
+        n = gui.panel[[swiped['swipe:`id`', gui.item['`id`:body', [gui.space[28.0]]], [gui.button['`id`:delete', 'Delete']]]], pad = 0.0]
+        n.id = id
+        kids = push[kids, n]
+    gui.sized[delayed[list['mail', kids, gap = 0.0], 300.0], 400.0]
+
+--- rows of a list dragged after a delay and swiped too: moved at once
+--- they are swiped, held for the delay they are the list's
+test a_row_held_for_its_list_is_not_swiped_too[]
+    _forgotten[]
+    first = show[_frame[0, '[]'], _held_rows[]]
+    b = first.boxes['m1']
+    x = b[0] + b[2] - 30.0
+    y = b[1] + b[3] / 2.0
+    show[_frame[16, _ev['down', x, y]], _held_rows[]]
+    show[_frame[32, _ev['move', x - 40.0, y]], _held_rows[]]
+    show[_frame[400, _ev['move', x - 60.0, y]], _held_rows[]]
+    place_of['swipe:m1'][0] eq -60.0
+    _forgotten[]
+    show[_frame[1000, '[]'], _held_rows[]]
+    show[_frame[1016, _ev['down', x, y]], _held_rows[]]
+    held = show[_frame[1400, '[]'], _held_rows[]]
+    _all_acts[held.told] eq ['choose mail m1 mail']
+    moved = show[_frame[1416, _ev['move', x - 40.0, y]], _held_rows[]]
+    _all_acts[moved.told] eq ['clone mail m1 mail', 'start mail m1 mail']
+    place_of['swipe:m1'][0] eq 0.0
+
+fn _spaced[]
+    gui.sized[animated[list['a', _rows_of['a', 4], gap = 10.0], 200.0], 200.0]
+
+--- shown larger, the others slide from where they stood
+test lists_shown_at_a_scale_slide_from_where_they_stood[]
+    _forgotten[]
+    look = gui.dark[]
+    first = show_at[_frame[0, '[]'], _spaced[], 24.0, 24.0, 400.0, look, scale = 2.0]
+    a0 = first.boxes['a0']
+    a2 = first.boxes['a2']
+    x = a0[0] + 100.0
+    show_at[_frame[50, _ev['down', x, a0[1] + 20.0]], _spaced[], 24.0, 24.0, 400.0, look, scale = 2.0]
+    show_at[_frame[100, _ev['move', x, a0[1] + 22.0]], _spaced[], 24.0, 24.0, 400.0, look, scale = 2.0]
+    turned = show_at[_frame[150, _ev['move', x, a2[1] + 50.0]], _spaced[], 24.0, 24.0, 400.0, look, scale = 2.0]
+    shown_order['a'] eq ['a1', 'a2', 'a0', 'a3']
+    turned.boxes['a2'][1] eq a2[1]
