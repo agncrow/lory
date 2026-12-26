@@ -36,7 +36,9 @@ const BUILD = 'cd lory/examples/page-charts && crow build --target web main.co';
 let loading = null;
 const pool = [];
 
-// crow.js, loaded once: a classic script that declares `Crow`
+// crow.js, loaded once: a classic script that declares `Crow` (one that
+// did not load, from a server that was down, is asked for again by the
+// next chart started)
 function loaded() {
   if (loading) return loading;
   loading = new Promise((ok, no) => {
@@ -45,17 +47,18 @@ function loaded() {
     // second would declare `Crow` again)
     const other = document.querySelector('script[src$="/crow.js"]');
     if (other) {
-      other.addEventListener('load', () => ok());
-      other.addEventListener('error', () => no(new Error('crow.js did not load')));
       const wait = setInterval(() => { if (typeof Crow !== 'undefined') { clearInterval(wait); ok(); } }, 50);
+      other.addEventListener('load', () => ok());
+      other.addEventListener('error', () => { clearInterval(wait); no(new Error('crow.js did not load')); });
       return;
     }
     const s = document.createElement('script');
     s.src = LOADER;
     s.onload = () => ok();
-    s.onerror = () => no(new Error('the charts are not built (' + LOADER + ' is missing): ' + BUILD));
+    s.onerror = () => { s.remove(); no(new Error('the charts are not built (' + LOADER + ' is missing): ' + BUILD)); };
     document.head.appendChild(s);
   });
+  loading.catch(() => { loading = null; });
   return loading;
 }
 
@@ -84,16 +87,17 @@ function ground_for(el) {
 
 // a chart canvas: its page, the element it is in, how to reach the page's
 // handlers, the charts as last given, whether it zooms with the wheel
-// (candles do; bars and lines leave the wheel to the page), and whether
-// it is in view
+// (candles do; bars and lines leave the wheel to the page), whether it is
+// in view, and why its program stopped, where it did
 async function instance() {
   if (pool.length) return pool.pop();
   await loaded();
   const canvas = document.createElement('canvas');
   canvas.className = 'chart-canvas';
   canvas.style.cssText = 'display:block;width:100%;height:0;touch-action:none;border-radius:6px';
-  const inst = { canvas, page: null, el: null, holder: null, send: null, known: null, active: false, zooms: false, seen: true, watch: null };
+  const inst = { canvas, page: null, el: null, holder: null, send: null, known: null, active: false, zooms: false, seen: true, watch: null, stopped: '' };
   inst.page = await Crow.start({ canvas, module: MODULE, manual: true, said: (kind, text) => heard(inst, kind, text) });
+  if (inst.stopped) throw new Error(inst.stopped);
   return inst;
 }
 
@@ -101,6 +105,7 @@ async function instance() {
 function heard(inst, kind, text) {
   if (kind !== 'log') {
     if (kind === 'error' || kind === 'stopped') console.error('chart: ' + text);
+    if (kind === 'stopped') stopped(inst, text);
     return;
   }
   const at = text.indexOf(' ');
@@ -145,6 +150,9 @@ function loop(inst) {
 }
 
 function attach(inst, holder) {
+  if (holder.failed) holder.el.textContent = '';
+  holder.failed = '';
+  holder.wait = 0;
   inst.el = holder.el;
   inst.holder = holder;
   inst.send = holder.send;
@@ -162,7 +170,8 @@ function attach(inst, holder) {
 }
 
 // a chart whose element left the page, or is a chart no more: its canvas
-// out of the element and back in the pool
+// out of the element and back in the pool (one whose program stopped draws
+// nothing again, whatever it is given: it is let go)
 function release(inst) {
   inst.active = false;
   if (inst.watch) inst.watch.disconnect();
@@ -174,7 +183,28 @@ function release(inst) {
   inst.el = null;
   inst.send = null;
   inst.known = null;
-  pool.push(inst);
+  if (!inst.stopped) pool.push(inst);
+}
+
+// a program that stopped (charts it cannot read, a fault of its own): the
+// chart's element says why, where a canvas would stand blank, until the
+// page gives it other charts, which a program of their own draws
+function stopped(inst, text) {
+  inst.stopped = text || 'the program stopped';
+  const holder = inst.holder;
+  if (!holder) return;
+  release(inst);
+  failed(holder, 'the chart stopped: ' + inst.stopped, Infinity);
+}
+
+// a chart that has no canvas to draw in says why in its place; `after`: how
+// long until it is tried again (milliseconds) with the charts it has
+function failed(holder, why, after) {
+  holder.pending = false;
+  holder.failed = why;
+  holder.again = performance.now() + after;
+  // (the element may have become another meanwhile)
+  if (holder.el.getAttribute('data-crow-widget') === 'chart') holder.el.textContent = why;
 }
 
 // a chart canvas put in the holder's element (one at a time is on its way)
@@ -190,8 +220,11 @@ function start(holder) {
     holder.inst = inst;
     attach(inst, holder);
   }).catch((e) => {
-    holder.pending = false;
-    holder.el.textContent = 'the chart did not load: ' + (e && e.message ? e.message : e);
+    // (tried again after a second, then two, then four, to a minute: a
+    // server that was down is up again, a browser that draws no WebGL is
+    // not asked four times a second)
+    holder.wait = Math.min(60000, holder.wait ? holder.wait * 2 : 1000);
+    failed(holder, 'the chart did not load: ' + (e && e.message ? e.message : e), holder.wait);
   });
 }
 
@@ -206,7 +239,7 @@ function named(props, key) {
 }
 
 export function mount(el, props, send) {
-  const holder = { el, props, send, inst: null, pending: false };
+  const holder = { el, props, send, inst: null, pending: false, failed: '', again: 0, wait: 0 };
   el.__chart = holder;
   // (what Myna's room asks of a chart widget it stands out of its wall in
   // three dimensions: where the app answers a day's bars and every
@@ -246,11 +279,17 @@ export function update(el, props) {
 // nothing, and holds no canvas (the module took it out when the element
 // stopped being a chart). So the module looks itself, a few times a
 // second, for chart elements it mounted once that hold no canvas now, and
-// mounts them afresh with the props the element carries.
+// mounts them afresh with the props the element carries: one that failed
+// when its time comes, saying why until then (its words may have gone with
+// the element it was meanwhile).
 setInterval(() => {
   for (const el of document.querySelectorAll('[data-crow-widget="chart"]')) {
     const holder = el.__chart;
     if (!holder || holder.inst || holder.pending) continue;
+    if (holder.failed && performance.now() < holder.again) {
+      if (el.textContent !== holder.failed) el.textContent = holder.failed;
+      continue;
+    }
     try {
       holder.props = JSON.parse(el.getAttribute('data-crow-props') || '{}');
     } catch (e) {
