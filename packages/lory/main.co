@@ -1452,7 +1452,6 @@ fn _draws[calls, firsts, images, n]
 --- a frame's calls, and what Lory holds after them
 struct Made [calls, held]
 
---- the vertices the page's buffer holds: the last frame's that were sent
 --- the vertices the page's buffer holds, and how many numbers it has
 --- room for
 --- (`verts` from `from` on: the numbers before it were the kept parts
@@ -1532,20 +1531,18 @@ fn _made[c]
         calls = _setup[calls]
         held.made = true
     if c.missing ne ''
-        held.chars = '`held.chars``c.missing`'
+        held.chars = _with_letters[held.chars, c.missing]
         held.asked = false
         held.masked = false
+    --- (the font's atlas, and the monospace one once words were asked in
+    --- it, of the same characters: made after the frame's drawing, below,
+    --- which was laid from the atlases the page holds now)
+    atlases = slice[[['']], 0, 0]
     if not held.asked
-        font = _font[]
-        chars = held.chars
-        calls = push[calls, [_id[_atlas_id[]], '@atlas', '=`font`', '=`chars`', str[_atlas_px[]]]]
+        atlases = _atlas_asked[atlases, _atlas_id[], _font[], held.chars, held.size]
         held.asked = true
-    --- (the monospace atlas once words were asked in it, of the same
-    --- characters, made again when they are)
     if held.mono and not held.masked
-        mfont = _mono_font[]
-        mchars = held.chars
-        calls = push[calls, [_id[_mono_atlas_id[]], '@atlas', '=`mfont`', '=`mchars`', str[_atlas_px[]]]]
+        atlases = _atlas_asked[atlases, _mono_atlas_id[], _mono_font[], held.chars, held.msize]
         held.masked = true
     for a in c.asks
         calls = push[calls, a]
@@ -1625,7 +1622,31 @@ fn _made[c]
             calls = push[calls, ['depthMask', 'true']]
             calls = push[calls, ['disable', 'DEPTH_TEST']]
     calls = push[calls, ['bindVertexArray', 'null']]
+    for a in atlases
+        calls = push[calls, a]
     Made[calls, held]
+
+--- the atlas's characters and those the frame lacked, each once: a frame
+--- notes a letter for every words of it that lacked it, and the page gives
+--- each character it is asked for a cell, asked twice or not (a table's
+--- thousand cells with a letter new to it had made a thousand cells)
+fn _with_letters[chars, lacked]
+    out = chars
+    for ch in split[lacked, '']
+        if not (ch in out)
+            out = '`out``ch`'
+    out
+
+--- the calls that make an atlas of `chars` in a font: the one it takes the
+--- place of let go first, where the page holds one (`size`, 0 before the
+--- first), which would otherwise stay in the page's graphics memory for
+--- every letter ever met. They end the frame that asks: its words were
+--- laid from the old atlas's cells, and drawn from the new one, whose
+--- letters stand elsewhere, they were garbled for that frame
+fn _atlas_asked[calls, id, font, chars, size]
+    if size gt 0.0
+        calls = push[calls, ['deleteTexture', _id[id]]]
+    push[calls, [_id[id], '@atlas', '=`font`', '=`chars`', str[_atlas_px[]]]]
 
 --- the calls a frame hands the page, for a test to read
 fn batch[c]
@@ -1867,3 +1888,33 @@ fn _with_input[given, code]
     c = begin[json['{"t": 0, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
     end[c]
     held_key[c, code]
+
+--- a letter new to the atlas is asked of the page once, however many
+--- words of the frame hold it, and the atlas is made after the frame is
+--- drawn: its words were laid from the cells of the one before, which the
+--- page then lets go
+test a_letter_new_to_the_atlas_is_asked_once_after_the_frame_is_drawn[]
+    font = _an_atlas[7, 10]
+    c = _a_frame_said['[`font`]']
+    for i in range[5]
+        c = text[c, 0.0, 20.0 * i, 'iéi', 14.0, white[]]
+    calls = batch[c]
+    asked = -1
+    let_go = -1
+    drawn = -1
+    chars = ''
+    for i in range[len[calls]]
+        if len[calls[i]] gt 1 and calls[i][1] eq '@atlas'
+            asked = i
+            chars = calls[i][3]
+        if calls[i][0] eq 'deleteTexture'
+            let_go = i
+        if calls[i][0] eq 'drawArrays'
+            drawn = i
+    drawn gte 0
+    let_go gt drawn
+    asked eq let_go + 1
+    calls[let_go][1] eq '#7'
+    len[split[chars, 'é']] eq 2
+    --- (the first atlas takes no other's place)
+    _calls_of[batch[_a_frame[]], '#7', 'deleteTexture'] eq 0
