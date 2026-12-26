@@ -1,9 +1,11 @@
 --- Tree View: a tree of folders and entries. A press on a row opens or
 --- closes it (a folder shows `[+]` closed and `[-]` open, its entries and
---- a `+` under them while open); a double press on an entry makes it a
---- folder holding one new entry, opened; a press on `+` adds a new entry
---- to its folder. A folder closed and opened again shows its folders as
---- they were left: a hidden folder keeps its state.
+--- a `+` under them while open); a double press on an entry (a mouse's
+--- double click, or two presses close together, by a finger, a headset's
+--- ray or Enter) makes it a folder holding one new entry, opened; a press
+--- on `+` adds a new entry to its folder. A folder closed and opened
+--- again shows its folders as they were left: a hidden folder keeps its
+--- state.
 use lory
 use lory.gui
 use common
@@ -13,8 +15,8 @@ use common
 struct Branch [name, holding, open]
 
 --- every row, by its place: `r` the top, `r.2` its third entry, `r.2.0`
---- that one's first
-struct Tree [branches]
+--- that one's first; and the row pressed last ('' for none) and when (ms)
+struct Tree [branches, pressed, at]
 
 fn _put[t, path, name, holding]
     b = t.branches
@@ -23,7 +25,7 @@ fn _put[t, path, name, holding]
     t
 
 fn fresh[]
-    t = Tree[map['r' = Branch['My Tree', 3, false]]]
+    t = Tree[map['r' = Branch['My Tree', 3, false]], '', 0.0]
     t = _put[t, 'r.0', 'hello', 0]
     t = _put[t, 'r.1', 'world', 0]
     t = _put[t, 'r.2', 'child folder', 4]
@@ -102,6 +104,10 @@ fn changed[s, path]
     b.open = true
     _set[s, path, b]
 
+--- how close together two presses on a row are a double press (ms)
+fn _together[]
+    400.0
+
 fn handled[s, shown, c]
     for ev in shown.events
         if starts[ev.id, 'tree:row:'] and ev.act eq 'press'
@@ -109,14 +115,20 @@ fn handled[s, shown, c]
             b = _branch[s, path]
             b.open = not b.open
             s = _set[s, path, b]
+            if path eq s.pressed and lory.time[c] - s.at lte _together[]
+                s = changed[s, path]
+                s.pressed = ''
+            else
+                s.pressed = path
+                s.at = lory.time[c]
         if starts[ev.id, 'tree:add:'] and ev.act eq 'press'
             s = added[s, slice[ev.id, 9, len[ev.id]]]
-    --- (a double press on a row: its two presses came before it)
+    --- (a mouse's double click, however slow the reader has set it: its two
+    --- presses came before it, and may have made the folder)
     for ev in lory.events[c]
         if ev.on eq 'double'
             for path in keys[s.branches]
-                b = common.box_of[shown, 'tree:row:`path`']
-                if len[b] eq 4 and ev.x gte b[0] and ev.y gte b[1] and ev.x lt b[0] + b[2] and ev.y lt b[1] + b[3]
+                if common.in_box[c, ev, common.box_of[shown, 'tree:row:`path`']]
                     s = changed[s, '`path`']
     s
 
@@ -134,6 +146,46 @@ fn seen[s, tree]
             lines = push[lines, '`_depth_of[slice[n.id, 9, len[n.id]]] + 1` +']
     out['lines'] = join[lines, '\n']
     out
+
+--- ---- tests ----
+
+--- a frame of a screen of two drawing pixels to a CSS pixel at `ms`, the
+--- example at its top left
+fn _frame[s, ms, given]
+    c = lory.begin[json['{"t": `ms`, "width": 1200, "height": 1000, "ratio": 2, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 1200, "height": 1000, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']]
+    gui.show_at[c, controls[s, c, common.Room[600.0, 500.0]], 0.0, 0.0, 600.0, gui.light[]]
+
+fn _opened_tree[]
+    s = fresh[]
+    b = _branch[s, 'r']
+    b.open = true
+    _set[s, 'r', b]
+
+test a_double_click_on_a_dense_screen_makes_its_row_a_folder[]
+    s = _opened_tree[]
+    b = _frame[s, 0, '[]'].boxes['tree:row:r.1']
+    x = (b[0] + 20.0) * 2.0
+    y = (b[1] + b[3] / 2.0) * 2.0
+    shown = _frame[s, 16, '[{"type": "double", "device": "mouse", "id": 1, "x": `x`, "y": `y`, "button": 0}]']
+    s = handled[s, shown, shown.canvas]
+    _branch[s, 'r.1'].holding eq 1
+    _branch[s, 'r.1'].open
+    _branch[s, 'r'].holding eq 3
+
+--- the state after a press on a row at `ms`, by whatever device
+fn _pressed_at[s, path, ms]
+    shown = _frame[s, ms, '[]']
+    shown.events = [gui.Event['tree:row:`path`', 'press', '', 0.0]]
+    handled[s, shown, shown.canvas]
+
+test two_presses_close_together_make_a_folder_and_two_apart_do_not[]
+    s = _pressed_at[_pressed_at[_opened_tree[], 'r.0', 1000], 'r.0', 1250]
+    _branch[s, 'r.0'].holding eq 1
+    _branch[s, 'r.0'].open
+    s = _pressed_at[_pressed_at[_opened_tree[], 'r.0', 1000], 'r.0', 1600]
+    _branch[s, 'r.0'].holding eq 0
+    s = _pressed_at[_pressed_at[_opened_tree[], 'r.0', 1000], 'r.1', 1250]
+    _branch[s, 'r.1'].holding eq 0
 
 --- (a tree shown here, though nothing calls this, lets Crow type the
 --- painters this module hands to gui: a function held in a node is typed
