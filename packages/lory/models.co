@@ -238,18 +238,11 @@ fn _js_int_any[words]
     0.0 + n
 
 fn _int_prefix[words, sixteens]
-    cls = _space_class[]
     if sixteens
-        hexed = find[words, '^`cls`*([+-]?)0[xX]([0-9a-fA-F]+)']
-        if hexed.ok
-            digits = '`hexed.groups[2]`'
-            value = 0.0
-            for ch in split[digits, '']
-                value = value * 16.0 + _hex_value[ch]
-            signed = '`hexed.groups[1]`'
-            if signed eq '-'
-                return 0.0 - value
-            return value
+        x = _hex_prefix[words]
+        if not _is_nan[x]
+            return x
+    cls = _space_class[]
     found = find[words, '^`cls`*([+-]?[0-9]+)']
     if not found.ok
         return _nan[]
@@ -258,6 +251,22 @@ fn _int_prefix[words, sixteens]
     if not x.ok
         return _nan[]
     x
+
+--- the number in sixteens after `0x` at the start of the words (not a
+--- number where they begin with none)
+fn _hex_prefix[words]
+    cls = _space_class[]
+    found = find[words, '^`cls`*([+-]?)0[xX]([0-9a-fA-F]+)']
+    if not found.ok
+        return _nan[]
+    digits = '`found.groups[2]`'
+    value = 0.0
+    for ch in split[digits, '']
+        value = value * 16.0 + _hex_value[ch]
+    signed = '`found.groups[1]`'
+    if signed eq '-'
+        return 0.0 - value
+    value
 
 fn _hex_value[ch]
     0.0 + _place_of['0123456789abcdef', lower[ch]]
@@ -339,6 +348,8 @@ fn js_fields[t]
         return ['']
     cls = _space_class[]
     s = sub[t, cls, ' ']
+    if not s.ok
+        return [t]
     pieces = split[s, ' ']
     kept = slice[[''], 0, 0]
     if starts[s, ' ']
@@ -354,13 +365,15 @@ fn js_fields[t]
 fn _space_first[t]
     if t eq ''
         return false
-    matches[slice[t, 0, 1], _space_class[]]
+    found = find[slice[t, 0, 1], _space_class[]]
+    found.ok
 
 --- whether the text ends with JavaScript's space
 fn _space_last[t]
     if t eq ''
         return false
-    matches[slice[t, len[t] - 1, len[t]], _space_class[]]
+    found = find[slice[t, len[t] - 1, len[t]], _space_class[]]
+    found.ok
 
 --- the text with the space at its start taken off (JavaScript's trimStart)
 fn _trim_start[t]
@@ -368,7 +381,9 @@ fn _trim_start[t]
         return t
     cls = _space_class[]
     cut = sub[t, '^`cls`+', '']
-    '`cut`'
+    if not cut.ok
+        return t
+    cut
 
 --- the text with the space at both ends taken off (JavaScript's trim)
 fn _js_trim[t]
@@ -376,7 +391,9 @@ fn _js_trim[t]
         return t
     cls = _space_class[]
     cut = sub[t, '^`cls`+|`cls`+$', '']
-    '`cut`'
+    if not cut.ok
+        return t
+    cut
 
 --- the piece at `k` of a split, or '' past its end
 fn _piece[pieces, k]
@@ -3431,6 +3448,22 @@ test a_short_stl_reads_as_text_and_a_short_vtk_reads[]
     vtk = read_vtk[sys.bytes['# vtk DataFile Version 3.0\nt\nASCII\nDATASET POLYDATA\nPOINTS 3 float\n0 0 0 1 0 0 0 1 0\nPOLYGONS 1 4\n3 0 1 2\n']]
     readable[vtk]
     vtk.parts[0].geometry.indices eq [0, 1, 2]
+
+test files_of_many_faces_are_read_in_time_that_grows_with_their_faces[]
+    --- (12,000 faces, each reader well within a second of work: one whose
+    --- list of positions is copied at each number takes minutes)
+    faces = 12000
+    obj = repeat['f 1 2 3\n', faces]
+    begun = now[]
+    m = read_obj['v 0 0 0\nv 1 0 0\nv 0 1 0\n`obj`']
+    float[now[]] - float[begun] lt 30.0
+    vertex_total[m] eq 3 * faces
+    rows = repeat['3 0 1 2 255 0 0\n', faces]
+    begun = now[]
+    m = read_ply[sys.bytes['ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face `faces`\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n0 0 0\n1 0 0\n0 1 0\n`rows`']]
+    float[now[]] - float[begun] lt 30.0
+    vertex_total[m] eq 3 * faces
+    m.parts[0].colors[0] eq 1.0
 
 test a_box_is_written_as_obj_stl_ply_and_gltf[]
     m = mesh_model[geometry.box[1.0, 1.0, 1.0, 1, 1, 1], 'box']
