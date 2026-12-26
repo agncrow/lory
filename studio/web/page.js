@@ -29,6 +29,7 @@ const KIND_NAMES = { reach: 'Reach a page', task: 'Tasks on a page', journey: 'J
 const st = {
   model: null, ix: null, dirty: new Set(),
   gone: new Set(),   // 'app::file' of a page removed: its file is taken away at Save
+  met: new Map(),    // 'app::file' -> what stands on disk there that this page has not read, once Save has said so: {text, over}
   app: '', page: '', tab: '', sel: '', flow: '', step: -1, asking: '', shut: {},
   project: null,     // the New project screen's form, while it is open: {name, runs, services, workspace, devices, folder, busy, said}
   offered: null,     // what the helper offers a new project (/project/offered)
@@ -77,8 +78,9 @@ async function load(want) {
     return { at, folder: f.folder, files: ordered, kit };
   }));
   st.model = S.build(folders);
-  st.texts = {}; // (each design's files as they were read: the Data page changes data.yaml and samples/ over them)
+  st.texts = {}; // (each design's files as they were read, or written since: the Data page changes data.yaml and samples/ over them)
   for (const f of folders) st.texts[f.at] = f.files;
+  st.met.clear();
   LoryData.reset();
   st.ix = S.index(st.model);
   st.dirty.clear(); st.gone.clear();
@@ -106,7 +108,66 @@ function text_of(app, file) {
   const page = app.pages.find((p) => p.file === file);
   // (a page written over the text it was read from: a look picked changes its one line)
   if (page) return typeof page.text === 'string' ? S.rewrite(page.text, { page: page.body }) : S.emit({ page: page.body });
-  return S.emit(app.flows.find((f) => f.file === file).value);
+  const flow = app.flows.find((f) => f.file === file);
+  return flow ? S.emit(flow.value) : null; // (none where nothing of that name is here any more)
+}
+
+// What stands on disk where Save is about to write, held to what this page read or wrote there last.
+// A file changed since by another hand (another window of the designer, an editor), or one that stood
+// where a page or a flow is made here, is not written over unseen: nothing is saved, and the reader is
+// told. The next Save writes this page's, and the other is kept in the design's .removed/. One that
+// cannot be read holds more than this page shows of it: it is never written over, only left out.
+async function look_at_disk() {
+  const told = [];
+  for (const at of new Set([...st.dirty].map((key) => S.app_of(st.model, key.split('::')[0]).at))) {
+    let there;
+    try { there = (await (await helper('/spec/all?at=' + at)).json()).files || {}; } catch (e) { continue; } // (what is wrong, the write says)
+    for (const key of st.dirty) {
+      const [id, file] = key.split('::'), app = S.app_of(st.model, id), text = there[file];
+      if (app.at !== at) continue;
+      let bad = '';
+      try { S.parse(text || ''); } catch (e) { bad = e.message; }
+      if (text === undefined || (!bad && text === text_read(app, file))) { st.met.delete(key); continue; }
+      if (st.met.has(key) && st.met.get(key).text === text) continue;
+      st.met.set(key, { text, over: !bad });
+      told.push(file + (bad ? ' cannot be read (' + bad + ') and is not written over: mend it by hand, then open this page again. Save again saves the rest' : ' was changed on disk since this page read it. Save again to write over it (the one there is kept in .removed/), or open this page again to have it'));
+    }
+  }
+  if (told.length) throw new Error(told.join('. '));
+}
+const made_here = (app, file) => app.pages.concat((LoryFlow.state.apps[app.id] || {}).flows || []).find((x) => x.file === file);
+// (a file as this page read it or last wrote it: none for a page or a flow made here, whatever stands
+// in its place, but where that is the one taken away here under the same name)
+function text_read(app, file) {
+  const key = app.id + '::' + file, made = file === 'app.yaml' ? app : made_here(app, file);
+  return made && typeof made.text !== 'string' && !st.gone.has(key) && !LoryFlow.gone(app.id, file) ? undefined : (st.texts[app.at] || {})[file];
+}
+
+// One file as Save leaves it: written, or taken away. False where it is still to be saved.
+async function save_file(app, file, key) {
+  const met = st.met.get(key);
+  // (a query typed on while it was being written, and a file that cannot be read; one that another
+  // Save has written meanwhile is done)
+  if (file.startsWith('queries/') || !st.dirty.has(key) || (met && !met.over)) return false;
+  const text = text_of(app, file);
+  if (met || st.gone.has(key) || LoryFlow.gone(app.id, file)) {
+    // (a flow removed or renamed, a page removed: its old file taken away (one never saved is not there))
+    try { await helper('/spec/remove', { at: app.at, name: file }); } catch (e) { if (!/there is no/.test(e.message)) throw e; }
+    st.gone.delete(key); st.met.delete(key);
+    LoryFlow.went(app.id, file);
+    delete st.texts[app.at][file];
+  }
+  // (one made since under the name of one taken away is written in its place)
+  if (typeof text === 'string') await helper('/spec/write', { at: app.at, name: file, text });
+  // (what is changed while its file is being written is still to be saved)
+  const all = text_of(app, file) === text;
+  if (typeof text === 'string') {
+    st.texts[app.at][file] = text;
+    // (a flow that was read from its file goes on from what it was then: flow.js's `saved` moves it on)
+    const made = file === 'app.yaml' ? app : made_here(app, file);
+    if (made && (made === app || file.startsWith('pages/') || typeof made.text !== 'string')) made.text = text;
+  }
+  return all;
 }
 
 async function save() {
@@ -114,16 +175,14 @@ async function save() {
   await LoryData.save_queries(); // (the Data page) an import's query, beside the design
   for (const key of [...st.dirty]) {
     const [id, file] = key.split('::'), app = S.app_of(st.model, id);
-    if (st.gone.has(key) || LoryFlow.gone(id, file)) {
-      // (a flow removed or renamed, a page removed: its old file taken away (one never saved is not there))
-      try { await helper('/spec/remove', { at: app.at, name: file }); } catch (e) { if (!/there is no/.test(e.message)) throw e; }
-      st.gone.delete(key);
-      LoryFlow.went(id, file);
-    } else {
-      const text = text_of(app, file);
-      await helper('/spec/write', { at: app.at, name: file, text });
-      if (file === 'app.yaml') app.text = text;
-      else { const p = app.pages.find((x) => x.file === file); if (p) p.text = text; }
+    try {
+      if (!wrote.length) await look_at_disk(); // (before the first is written)
+      if (!await save_file(app, file, key)) continue;
+    } catch (e) {
+      // (tried last the next time, so one that cannot be saved does not keep the others from it)
+      if (st.dirty.delete(key)) st.dirty.add(key);
+      draw();
+      throw e;
     }
     st.dirty.delete(key);
     wrote.push(key);
@@ -460,6 +519,8 @@ async function make_project() {
   if (!f || f.busy) return;
   if (!f.name.trim()) { f.said = 'Give the project a name.'; f.bad = true; return draw(); }
   if (!f.devices.length) { f.said = 'Pick one device type at least.'; f.bad = true; return draw(); }
+  // (the project made is opened by reading every design again, which would drop what is not saved)
+  if (st.dirty.size) { f.said = st.dirty.size + ' file' + (st.dirty.size > 1 ? 's are' : ' is') + ' changed and not saved: save first (a project made reads every design again).'; f.bad = true; return draw(); }
   f.busy = 'new'; f.said = 'making ' + f.name.trim() + ' and building it…'; f.bad = false; draw();
   try {
     const r = await (await helper('/project/new', { name: f.name.trim(), runs: f.runs, services: f.runs === 'none' && f.services ? 'myna' : 'none', workspace: f.workspace, devices: f.devices })).json();
@@ -1523,4 +1584,4 @@ $('projects').onclick = () => { if (st.project) { if (st.model && st.model.apps.
 $('data').onclick = () => LoryData.open();
 $('save').onclick = () => save().catch((e) => { $('status').textContent = 'not saved: ' + e.message; });
 window.addEventListener('beforeunload', (ev) => { if (st.dirty.size) ev.preventDefault(); });
-load();
+load().catch((e) => { $('status').textContent = 'the design is not read: ' + e.message; });

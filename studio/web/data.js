@@ -146,6 +146,8 @@
     const E = edit(a), m = table_mine(a, id);
     if (m) E.value.tables.splice(E.value.tables.indexOf(m), 1);
     const sf = sample_file(a, id);
+    // (its rows changed here and not saved go with it)
+    if (D.samples[a.id + '::' + sf]) { delete D.samples[a.id + '::' + sf]; st.dirty.delete(a.id + '::' + sf); }
     D.dropping = ''; D.pick = null;
     D.refused = files_of(a)[sf] ? 'Removed ' + id + '. Its sample rows stay in ' + sf + ', which nothing reads now: take the file out by hand.' : '';
     changed(a);
@@ -184,6 +186,8 @@
     try { D.queries[a.id] = (await (await helper('/spec/queries?at=' + a.at)).json()).files || {}; } catch (e) { D.said = 'the queries could not be read: ' + e.message; }
     draw();
   }
+  // (a query's file, as the helper writes it: of the app's queries/ folder itself)
+  const QUERY_FILE = /^queries\/[^./][^/]*\.sql$/;
   const query_text = (a, name) => { const k = a.id + '::' + name; return k in D.qtext ? D.qtext[k] : ((D.queries[a.id] || {})[name] || ''); };
 
   // ---- the files Save writes ----
@@ -204,24 +208,31 @@
     for (const key of [...st.dirty]) {
       const [id, file] = key.split('::');
       if (!file.startsWith('queries/')) continue;
-      const a = S.app_of(st.model, id);
+      const a = S.app_of(st.model, id), read = D.queries[a.id] || (D.queries[a.id] = {});
+      // (one changed on disk since it was read here is not written over unseen, as page.js holds a design's files)
+      const there = ((await (await helper('/spec/queries?at=' + a.at)).json()).files || {})[file];
+      if (there !== undefined && there !== read[file]) {
+        read[file] = there;
+        draw();
+        throw new Error(file + ' was changed on disk since this page read it. Save again to write over it, or open this page again to have it');
+      }
       const text = query_text(a, file);
       await helper('/spec/query', { at: a.at, name: file, text });
-      (D.queries[a.id] || (D.queries[a.id] = {}))[file] = text;
+      read[file] = text;
+      // (typed on while it was being written: what came since is still to be saved)
+      if (query_text(a, file) !== text) continue;
       delete D.qtext[key];
       st.dirty.delete(key);
     }
   }
-  // (after Save: what was written is the text the next change is written over)
+  // (after Save: what was written is the text the next change is written over, page.js keeping it in
+  // st.texts; a file changed again since goes on from here)
   function saved(wrote) {
     for (const key of wrote || []) {
-      const [id, file] = key.split('::'), a = S.app_of(st.model, id);
-      if (!a) continue;
-      const t = text_of(a, file);
-      if (typeof t !== 'string') continue;
-      if (st.texts && st.texts[a.at]) st.texts[a.at][file] = t;
-      if (file === 'data.yaml') delete D.edits[a.id];
-      else if (D.samples[key]) delete D.samples[key];
+      if (st.dirty.has(key)) continue;
+      const [id, file] = key.split('::');
+      if (file === 'data.yaml') delete D.edits[id];
+      else delete D.samples[key];
     }
   }
 
@@ -541,10 +552,11 @@
     if (show.custom) box.append(h('p', 'fv-hint', 'Its rows are custom code\'s: ' + show.custom + ' (custom/).'));
     else {
       const q = h('div', 'dp-row');
-      q.append(text(show.query || '', (v) => at((m) => { const now = v.trim(); m.query = now; if (now && !query_text(a, now)) { D.qtext[a.id + '::' + now] = 'SELECT *\nFROM ' + t.id + '\n'; st.dirty.add(a.id + '::' + now); } }), 'dp.im.query', 'Query'));
+      q.append(text(show.query || '', (v) => at((m) => { const now = v.trim(); m.query = now; if (QUERY_FILE.test(now) && !query_text(a, now)) { D.qtext[a.id + '::' + now] = 'SELECT *\nFROM ' + t.id + '\n'; st.dirty.add(a.id + '::' + now); } }), 'dp.im.query', 'Query'));
       q.append(btn(D.reading ? 'Shut' : 'Open', () => { D.reading = !D.reading; draw(); }, '', 'dp.im.open'));
       box.append(q);
-      if (D.reading && show.query) {
+      if (show.query && !QUERY_FILE.test(show.query)) box.append(h('p', 'fv-said bad', 'A query is a file queries/NAME.sql of the app.'));
+      else if (D.reading && show.query) {
         const ta = h('textarea', 'dp-sql');
         ta.value = query_text(a, show.query); ta.spellcheck = false; ta.rows = 6;
         ta.onchange = () => { D.qtext[a.id + '::' + show.query] = ta.value; st.dirty.add(a.id + '::' + show.query); draw(); };

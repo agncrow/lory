@@ -1179,10 +1179,13 @@
     return JSON.stringify(mine) === JSON.stringify(theirs);
   }
 
+  // (an app changed here since it was written is not what the reader has read: it is held to the
+  // reader's answer after the Save that writes that too)
+  const unsaved = (app) => [...st.dirty].some((k) => k.startsWith(app + '::'));
   // (after Save: who may see each page and run each flow, as the reader works it out, is what the
   // grid shows)
   function grants_held(app, theirs) {
-    if (!theirs) return;
+    if (!theirs || unsaved(app)) return;
     const g = grants_of(app);
     for (const p of g.pages) { const t = (theirs.pages || []).find((x) => x.id === p.id); if (t && t.see.join(' ') !== p.see.join(' ')) F.check.push('app.yaml: who may see ' + p.id + ' is read back as ' + t.see.join(', ') + ', not ' + p.see.join(', ')); }
     for (const f of g.flows) { const t = (theirs.flows || []).find((x) => x.id === f.id); if (t && t.run.join(' ') !== f.run.join(' ')) F.check.push(f.fl.file + ': who may run ' + f.id + ' is read back as ' + t.run.join(', ') + ', not ' + f.run.join(', ')); }
@@ -1207,6 +1210,7 @@
       for (const fl of A.flows) {
         if (fl.kept) continue;
         const theirs = (A.desc.flows || []).find((x) => x.id === fl.o.id);
+        if (unsaved(a.id)) continue;
         const mine = described(a.id, fl);
         if (!theirs) { F.check.push(fl.file + ': the reader found no flow ' + fl.o.id); continue; }
         // (a key the reader now gives that this page does not know: the flow is kept by hand from here, its file as it is now)
@@ -1219,7 +1223,7 @@
         }
         for (const k of new Set(Object.keys(mine).concat(Object.keys(theirs)))) if (!held_to(mine[k], theirs[k])) F.check.push(fl.file + ': `' + k + '` is read back as ' + said_as(theirs[k]) + ', not ' + said_as(mine[k]));
       }
-      const wrote = JSON.stringify(Object.keys(A.inputs).sort().map((k) => [k, String(A.inputs[k])])), read = JSON.stringify(Object.keys(A.desc.inputs || {}).sort().map((k) => [k, String(A.desc.inputs[k])]));
+      const wrote = JSON.stringify(Object.keys(A.inputs).sort().map((k) => [k, String(A.inputs[k])])), read = unsaved(a.id) ? wrote : JSON.stringify(Object.keys(A.desc.inputs || {}).sort().map((k) => [k, String(A.desc.inputs[k])]));
       if (wrote !== read) F.check.push('samples/inputs.yaml is read back as ' + read + ', not ' + wrote);
       A.has_inputs = true;
       grants_held(a.id, A.desc.grants);
@@ -2388,6 +2392,8 @@
     const fail = (s) => { d.fault = s; draw(); };
     if (!id || !/^[a-z][a-z0-9-]*$/.test(id)) return fail('the flow needs a name');
     if (id !== fl.o.id && A.flows.some((f) => f.o.id === id)) return fail('there is a flow ' + id + ' already');
+    const held = id === fl.o.id ? null : A.flows.find((f) => f !== fl && f.file === 'flows/' + id + '.yaml');
+    if (held) return fail(held.file + ' holds the flow ' + held.o.id);
     if (!d.label) return fail('say in a sentence what a reader does or sees');
     fl.o.label = d.label;
     if (id !== fl.o.id) {
@@ -5276,6 +5282,9 @@
       if (!d.glabel || !d.gid) return fail('the new section needs a name and an id');
       if (st.ix.by.get(app + '.' + d.gid)) return fail('the id ' + d.gid + ' is used already');
     }
+    // (a file may hold a flow of another name, written by hand)
+    const file = 'flows/' + d.id + '.yaml', held = A.flows.find((f) => f.file === file);
+    if (held) return fail(file + ' holds the flow ' + held.o.id);
     if (d.which === 'new') {
       const meta = { id: d.pid, label: d.plabel, route: d.route };
       (a.raw.application.pages || (a.raw.application.pages = [])).push(meta);
@@ -5286,7 +5295,7 @@
     }
     let group = d.group;
     if (group === '+new') { put_group(app, page, d.gid, d.glabel); group = d.gid; }
-    const fl = { id: d.id, file: 'flows/' + d.id + '.yaml', o: { id: d.id, label: d.label, page } };
+    const fl = { id: d.id, file, o: { id: d.id, label: d.label, page } };
     A.flows.push(fl);
     F.section[app + '::' + d.id] = group;
     mark(app, fl.file);
