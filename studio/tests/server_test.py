@@ -15,6 +15,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import tracemalloc
 import unittest
 
@@ -190,6 +191,38 @@ class DesignFiles(Served):
         self.assertEqual(self.ask('/spec/write', {'at': 0, 'name': 'pages/home.yaml', 'text': 'x'})[0], 409)
         self.assertEqual(self.ask('/spec/query', {'at': 0, 'name': 'queries/one.sql', 'text': 'x'})[0], 409)
         self.assertFalse(os.path.exists(os.path.join(self.folder, 'app')))
+
+
+class NewProjects(unittest.TestCase):
+    def test_two_made_at_once_are_given_a_port_and_a_folder_each(self):
+        folder = tempfile.mkdtemp(prefix='projects-')
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(setattr, studio, 'answers', studio.answers)
+        studio.answers = lambda port: False   # (nothing is asked of the ports themselves)
+
+        class Tools:
+            def new_project(self, target, pid, name, port, *more):
+                time.sleep(0.3)
+                os.makedirs(os.path.join(target, 'design'), exist_ok=True)
+                with open(os.path.join(target, 'design', 'app.yaml'), 'w', encoding='utf-8') as f:
+                    f.write('application:\n  id: %s\n  serve:\n    port: %d\n' % (pid, port))
+                return {'ok': True, 'port': port}
+
+            def build(self, design):
+                return {'ok': True}
+        projects, said = studio.Projects([], folder), []
+
+        def make(name):
+            try:
+                said.append((name, projects.made(Tools(), {'name': name, 'devices': ['web']})['port']))
+            except studio.Refused as e:
+                said.append((name, 'is there already' in str(e)))
+        threads = [threading.Thread(target=make, args=(name,)) for name in ('One', 'Two', 'Two')]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(str(p) for _, p in said), ['4000', '4001', 'True'], said)
 
 
 class Pages(Served):

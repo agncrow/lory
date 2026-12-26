@@ -1,15 +1,20 @@
 """What the Studio drives, stood in for: a browser's debugging socket whose
-answers come in pieces, late, too many or not at all.
+answers come in pieces, late, too many or not at all, and a browser and a
+headset's cable that are small programs of this file's own.
 
     python3 -I studio/tests/socket_test.py
 
-No browser is opened.
+No browser is opened and no headset is asked.
 """
 import json
 import os
+import shutil
+import signal
 import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -135,6 +140,161 @@ class ASocket(unittest.TestCase):
         for script in (closed, cut, reset):
             with self.assertRaises(studio.Refused):
                 self.tab(script).ask('First.ask', timeout=5)
+
+
+class Programs(unittest.TestCase):
+    """Programs stood in for by scripts: what each was given, and which are still running."""
+
+    def setUp(self):
+        self.folder = os.path.realpath(tempfile.mkdtemp(prefix='socket-test-'))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.pids = os.path.join(self.folder, 'pids')
+        self.addCleanup(self.ended)
+
+    def ended(self):
+        for pid in self.started():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def script(self, name, text):
+        """An executable of `text` (sh, after a line that writes its pid down)."""
+        path = os.path.join(self.folder, name)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('#!/bin/sh\necho $$ >> "%s"\n%s\n' % (self.pids, text))
+        os.chmod(path, 0o755)
+        return path
+
+    def started(self):
+        try:
+            return [int(x) for x in studio.read(self.pids).split()]
+        except OSError:
+            return []
+
+    def running(self):
+        def there(pid):
+            r = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True)
+            return r.stdout.strip() not in ('', 'Z', 'Z+')
+        return [pid for pid in self.started() if there(pid)]
+
+    def till(self, so, most=30):
+        end = time.time() + most
+        while not so():
+            if time.time() > end:
+                raise AssertionError('it never came')
+            time.sleep(0.02)
+
+    def shell(self, *args, env=None):
+        return subprocess.Popen([sys.executable, '-I', '-B', os.path.join(studio.HERE, 'studio.py')] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                env=dict(os.environ, TMPDIR=self.folder, **(env or {})))
+
+
+class ABrowser(Programs):
+    def setUp(self):
+        super().setUp()
+        # (its folders made here, not among those of browsers others have open)
+        self.addCleanup(setattr, tempfile, 'tempdir', tempfile.tempdir)
+        tempfile.tempdir = self.folder
+
+    def test_a_browser_is_waited_for_until_it_has_said_its_port(self):
+        # (its file is there before what it says is)
+        was, studio.CHROME = studio.CHROME, self.script('chrome', 'for a; do case $a in --user-data-dir=*) d=${a#*=};; esac; done; : > "$d/DevToolsActivePort"; sleep 0.4; printf 5 > "$d/DevToolsActivePort"; sleep 0.2; printf "5123\\n/devtools/browser/x" > "$d/DevToolsActivePort"; exec sleep 30')
+        try:
+            chrome = studio.Chrome()
+            self.assertEqual(chrome.port, 5123)
+            chrome.close()
+            self.assertEqual((self.running(), os.path.exists(chrome.dir)), ([], False))
+        finally:
+            studio.CHROME = was
+
+    def test_a_browser_that_does_not_start_is_ended(self):
+        was, studio.CHROME = studio.CHROME, self.script('chrome', 'exit 1')
+        try:
+            with self.assertRaisesRegex(studio.Refused, 'Chrome did not start'):
+                studio.Chrome()
+            self.assertEqual([n for n in os.listdir(self.folder) if n.startswith('lory-studio-')], [])
+        finally:
+            studio.CHROME = was
+
+    def test_a_walk_ended_by_its_pid_or_with_its_shell_ends_its_browser(self):
+        # (a browser that is asked for its pages and never answers)
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        s.listen(1)
+        self.addCleanup(s.close)
+        chrome = self.script('chrome', 'for a; do case $a in --user-data-dir=*) d=${a#*=};; esac; done; printf "%d\\n/x" > "$d/DevToolsActivePort"; exec sleep 60' % s.getsockname()[1])
+        with open(os.path.join(self.folder, 'walk.json'), 'w', encoding='utf-8') as f:
+            f.write('{"at": "http://localhost:1/", "steps": [{"do": "enter"}]}')
+        for what in ('walk', 'profile'):
+            for how in (signal.SIGTERM, signal.SIGHUP):
+                p = self.shell(what, os.path.join(self.folder, 'walk.json'), env={'LORY_CHROME': chrome})
+                asked, _ = s.accept()
+                self.assertEqual(len(self.running()), 1)
+                p.send_signal(how)
+                self.assertNotEqual(p.wait(30), 0)
+                p.stdout.close()
+                asked.close()
+                self.assertEqual(self.running(), [], (what, how))
+                self.assertEqual([x for x in os.listdir(self.folder) if x.startswith('lory-studio-')], [], (what, how))
+
+
+class ACable(Programs):
+    """`adb` stood in for: what is given to `adb shell` is run by a shell, as the headset runs it."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.folder, 'log')
+        adb = self.script('adb', 'case $1 in devices) printf "List of devices attached\\nQ3 device model:Quest_3\\n";; shell) shift; cd "%s"; PATH="%s:$PATH" sh -c "$*";; esac' % (self.folder, self.folder))
+        self.script('am', 'printf "%%s\\n" "$@" > "%s"' % self.log)
+        self.was = studio.ADB, studio.DEVTOOLS
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            studio.ADB, studio.DEVTOOLS = adb, s.getsockname()[1]
+        self.addCleanup(lambda: (setattr(studio, 'ADB', self.was[0]), setattr(studio, 'DEVTOOLS', self.was[1])))
+
+    def test_an_address_is_opened_whole_and_runs_nothing(self):
+        for url in ('http://localhost:3800/studio/?at=/a&enter=vr', 'http://localhost:3800/a;touch${IFS}slipped', 'http://localhost:3800/$(touch${IFS}slipped)', "http://localhost:3800/it's?a=1&b=2"):
+            h = studio.Headset()
+            h.open(url)
+            h.unforward()
+            self.assertEqual(studio.read(self.log).split('\n')[-2], url)
+            self.assertFalse(os.path.exists(os.path.join(self.folder, 'slipped')), url)
+
+    def test_a_page_the_headset_could_not_open_is_not_said_to_be_open(self):
+        class Tab:
+            def ask(self, method, params=None, timeout=30):
+                return {'errorText': 'net::ERR_CONNECTION_REFUSED'} if method == 'Page.navigate' else {}
+        h = studio.Headset()
+        h.tab = lambda prefix='': (Tab(), {})
+        with self.assertRaisesRegex(studio.Refused, 'could not open http://localhost:3800/ .net::ERR_CONNECTION_REFUSED'):
+            h.open('http://localhost:3800/')
+
+    def test_the_helper_alone_is_served_by_device_serve(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        p = self.shell('device', 'serve', '--port', str(port))
+        try:
+            self.till(lambda: studio.answers(port) or p.poll() is not None)
+            self.assertIsNone(p.poll())
+        finally:
+            p.terminate()
+            self.assertEqual(p.wait(10), 0)
+            p.stdout.close()
+
+    def test_a_file_that_cannot_be_written_is_said_in_a_line(self):
+        p = self.shell('device', 'shot', os.path.join(self.folder, 'no', 'such', 'folder.png'), env={'LORY_ADB': self.script('adb2', 'printf "\\211PNG"')})
+        said = p.communicate(timeout=20)[0]
+        self.assertEqual((p.returncode, 'Traceback' in said), (2, False), said)
+        self.assertIn('No such file or directory', said)
+
+
+class AName(unittest.TestCase):
+    def test_a_function_is_named_as_its_source_names_it(self):
+        for name, plain in (('_ZN4room12charts_drawn17h0123456789abcdefE', 'room::charts_drawn'), ('_ZN4core3fmt18Formatter$LT$T$GT$3pad17h0123456789abcdefE', 'core::fmt::Formatter<T>::pad'),
+                            ('_ZN1a7b$u20$cE', 'a::b c'), ('a$u20', 'a$u20'), ('a$u20bar', 'a$u20bar'), ('a$uffffffffffff$b', 'a$uffffffffffff$b'), ('dlmalloc.123', 'dlmalloc')):
+            self.assertEqual(studio.plain(name), plain)
 
 
 if __name__ == '__main__':

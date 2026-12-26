@@ -34,6 +34,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -97,6 +98,22 @@ def yaml_files(folder):
 
 class Refused(Exception):
     """Something that could not be done, said in a line."""
+
+
+def ended_with(code=None):
+    """Ended by its pid (SIGTERM) or with its terminal (SIGHUP), a program of
+    the Studio's ends as it does by Ctrl-C: the browser, the previews and the
+    folders it made go with it. One told to outlive its terminal (nohup)
+    does, and a program with an ending of its own keeps it."""
+    def end(n, _):
+        # (once: another while it ends would cut that short)
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(one, signal.SIG_IGN)
+        sys.exit(128 + n if code is None else code)
+    if threading.current_thread() is threading.main_thread():
+        for one in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(one) == signal.SIG_DFL:
+                signal.signal(one, end)
 
 
 # ---- the kit a design is built with ----
@@ -261,7 +278,10 @@ class Chrome:
     def __init__(self, show=False, size=(1280, 900)):
         if not os.path.exists(CHROME):
             raise Refused('no Chrome at %s (LORY_CHROME names another)' % CHROME)
+        ended_with()
+        self.p = None
         self.dir = tempfile.mkdtemp(prefix='lory-studio-')
+        atexit.register(self.close)
         args = [CHROME, '--remote-debugging-port=0', '--user-data-dir=' + self.dir, '--no-first-run', '--no-default-browser-check',
                 '--disable-extensions', '--mute-audio', '--hide-scrollbars', '--window-size=%d,%d' % size, '--ignore-gpu-blocklist',
                 '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
@@ -269,15 +289,17 @@ class Chrome:
         if not show:
             args.insert(1, '--headless=new')
         self.p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        atexit.register(self.close)
+        # (the port it listens on is the first line of a file it writes: whole once the second line has begun)
         told = os.path.join(self.dir, 'DevToolsActivePort')
         till = time.time() + 20
-        while not os.path.exists(told):
+        said = ''
+        while '\n' not in said:
             if time.time() > till or self.p.poll() is not None:
+                self.close()
                 raise Refused('Chrome did not start')
             time.sleep(0.05)
-        time.sleep(0.05)
-        self.port = int(read(told).split('\n')[0])
+            said = read(told) if os.path.exists(told) else ''
+        self.port = int(said.split('\n')[0])
 
     def tab(self):
         till = time.time() + 10
@@ -296,6 +318,7 @@ class Chrome:
                 self.p.wait(5)
             except subprocess.TimeoutExpired:
                 self.p.kill()
+                self.p.wait()
         self.p = None
         shutil.rmtree(self.dir, ignore_errors=True)
 
@@ -412,20 +435,26 @@ class Headset:
             raise Refused('a page\'s address begins http:// or https://')
         if u.hostname in ('localhost', '127.0.0.1') and u.port and u.port not in self.reverses():
             adb('reverse', 'tcp:%d' % u.port, 'tcp:%d' % u.port)
+        missed = ''
         with self.lock:
             try:
                 tab, _ = self.tab()
-                tab.ask('Page.navigate', {'url': url}, 10)
+                missed = tab.ask('Page.navigate', {'url': url}, 10).get('errorText', '')
                 # (and, once there, loaded again past the browser's cache: a
                 # Quest's keeps a page's scripts and its build a while, and a
                 # page changed on this Mac would be seen there as it was)
-                time.sleep(2.0)
-                tab.ask('Page.reload', {'ignoreCache': True}, 10)
+                if not missed:
+                    time.sleep(2.0)
+                    tab.ask('Page.reload', {'ignoreCache': True}, 10)
             except (OSError, Refused):
                 if self.held:
                     self.held.close()
                 self.held = None
-                adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url)
+                # (the headset's own shell reads what `adb shell` is given: the address is one word of it,
+                # whatever `&` or `;` it holds)
+                adb('shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', shlex.quote(url))
+        if missed:
+            raise Refused('the headset\'s browser could not open %s (%s)' % (url, missed))
         return {'url': url}
 
     def record(self, keep=False):
@@ -506,6 +535,9 @@ class Projects:
     the Studio started, in that order: a design's place in the list is its `at`), the folder a new one
     is made in (`--projects`), the ports a new one may take, and the packages new.co links."""
 
+    # (a new one's port is taken once its app.yaml is written: made one at a time, no two are given the same)
+    making = threading.Lock()
+
     def __init__(self, spec, folder='', ports=(4000, 4099), workspaces=(), packages=None):
         self.spec = spec
         self.folder = folder
@@ -578,10 +610,11 @@ class Projects:
         if services == 'none':
             workspace = ''
         target = os.path.join(self.folder, pid)
-        if os.path.exists(target):
-            raise Refused('%s is there already: a new project is made in a folder of its own (open it instead, or give another name)' % target)
-        port = self.free_port()
-        made = tools.new_project(target, pid, name, port, host, services, devices, workspace, self.packages)
+        with self.making:
+            if os.path.exists(target):
+                raise Refused('%s is there already: a new project is made in a folder of its own (open it instead, or give another name)' % target)
+            port = self.free_port()
+            made = tools.new_project(target, pid, name, port, host, services, devices, workspace, self.packages)
         if not made['ok']:
             return made
         made['at'] = self.joined(os.path.join(target, 'design'))
@@ -974,8 +1007,7 @@ def serve(args):
     projects = Projects(spec, folder, (int(m.group(1)), int(m.group(2))), [os.path.abspath(w) for w in args.workspace or []], packages)
     tools = flowtools.Tools(args.crow, args.tools or design_tools(), args.drawn or drawn_folder())
     atexit.register(tools.stop_all)
-    # (stopped by its pid, as by Ctrl-C: its previews are stopped with it)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    ended_with(0)
     server = serving(build, args.port, Headset(), spec, tools, projects)
     print('Lory Studio: http://localhost:%d/studio/%s' % (args.port, '?at=/index.html' if build else ''))
     if spec or folder:
@@ -1180,13 +1212,13 @@ def plain(name):
         body = body.replace(k, v)
     out, i = '', 0
     while i < len(body):
-        if body[i] == '$' and body[i + 1:i + 2] == 'u':
+        if body[i] == '$' and body[i + 1:i + 2] == 'u' and '$' in body[i + 2:]:
             j = body.find('$', i + 2)
             try:
                 out += chr(int(body[i + 2:j], 16))
                 i = j + 1
                 continue
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
         out += body[i]
         i += 1
@@ -1310,8 +1342,6 @@ def profile(args):
 def device(args):
     h = Headset()
     what = args.what
-    if what == 'serve':
-        return serve(argparse.Namespace(build='', port=args.port))
     if what == 'state':
         s = h.state()
         if not s['device']:
@@ -1411,11 +1441,14 @@ def main():
     f.add_argument('--throttle', type=float, default=1.0, help='the page\'s CPU slowed this many times, as for `walk`')
     f.add_argument('--each', default='', help='JavaScript run before each frame profiled (what each frame is to take in)')
     args = p.parse_args()
+    # (the helper alone, for a site that serves the Studio's page itself: `serve` with its port said and nothing else)
+    if args.command == 'device' and args.what == 'serve':
+        args = p.parse_args(['serve', '--port', str(args.port)])
     try:
         if args.command == 'device' and args.what in ('open', 'shot', 'eval', 'take') and not args.rest:
             raise Refused('`device %s` takes %s' % (args.what, {'open': 'a page\'s address', 'shot': 'a file to write', 'eval': 'JavaScript (or a file of it, or - for what is typed)', 'take': 'a file to write'}[args.what]))
         return {'serve': serve, 'walk': walk, 'profile': profile, 'device': device}[args.command](args) or 0
-    except Refused as e:
+    except (Refused, OSError) as e:
         print('studio: %s' % e, file=sys.stderr)
         return 2
 
