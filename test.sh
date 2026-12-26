@@ -144,7 +144,7 @@ if [ -z "$missing" ]; then
     step "sound in a browser: a press plays a rendered buffer" lent examples/sound bash -c "cd examples/sound && '$CROW' build --target web main.co >/dev/null && cd ../.. && python3 -I tests/sound/browser.py"
     step "icons in a browser: the whole sheet drawn, light and dark" python3 -I tests/icons/picture.py
     # (these build nothing: a stand-in answers for the Crow program)
-    for file in tests/kit/*.py tests/drawn/host.py; do
+    for file in tests/kit/*.py tests/drawn/host.py tests/window/browser.py; do
         [ -e "$file" ] || continue
         step "$file, in a browser" python3 -I "$file"
     done
