@@ -130,9 +130,22 @@
       getViewerPose: () => Object.assign({ views: views(), emulatedPosition: false }, { transform: pose_of(head_now()) }),
       getPose: (space) => (space && space.hand && st.hands[space.hand].shown ? { transform: pose_of(hand_now(space.hand)), emulatedPosition: false } : null),
     };
+    // (the presses the page was told the start of and not the end, by hand)
+    const begun = { left: new Set(), right: new Set() };
     const fire = (type, name) => {
+      // (a press of neither hand, as one of a recording may be, has nothing here to come from)
+      if (!sources[name]) return;
+      if (type === 'selectstart' || type === 'squeezestart') begun[name].add(type.replace('start', 'end'));
+      else begun[name].delete(type);
       if (st.keeping && PRESSES.includes(type)) st.keeping.events.push({ t: st.keeping.now + 0.01, type, hand: name });
       for (const f of st.listeners[type] || []) f({ type, inputSource: sources[name], frame });
+    };
+    // both hands let go of all they hold: a press ends as one the headset takes away does, with no click
+    const let_go = () => {
+      for (const name of ['left', 'right']) {
+        Object.assign(st.hands[name], { trigger: 0, grip: 0, stick: [0, 0], a: 0, b: 0 });
+        for (const end of [...begun[name]]) fire(end, name);
+      }
     };
     const session = {
       get inputSources() { return ['left', 'right'].filter((n) => st.hands[n].shown).map((n) => sources[n]); },
@@ -145,7 +158,7 @@
       cancelAnimationFrame() { st.next = null; },
       addEventListener(type, f) { (st.listeners[type] = st.listeners[type] || []).push(f); },
       removeEventListener(type, f) { st.listeners[type] = (st.listeners[type] || []).filter((g) => g !== f); },
-      end: async () => { const was = st.listeners.end || []; st.session = null; st.next = null; st.listeners = {}; for (const f of was) f({ type: 'end' }); },
+      end: async () => { const was = st.listeners.end || []; st.session = null; st.next = null; st.listeners = {}; let_go(); for (const f of was) f({ type: 'end' }); },
     };
     Object.defineProperty(navigator, 'xr', {
       configurable: true,
@@ -184,8 +197,9 @@
       const t = rec.samples[0].t + (st.clock - p.from) + 0.06;
       while (p.at + 1 < rec.samples.length && rec.samples[p.at + 1].t <= t) p.at++;
       put(rec.samples[p.at]);
-      while (p.event < rec.events.length && rec.events[p.event].t <= rec.samples[p.at].t) { const e = rec.events[p.event++]; fire(e.type, e.hand); }
       if (p.at + 1 >= rec.samples.length) p.done = true;
+      // (at the last frame, the presses after it too: a trigger let go of as the keeping ended)
+      while (p.event < rec.events.length && (p.done || rec.events[p.event].t <= rec.samples[p.at].t)) { const e = rec.events[p.event++]; fire(e.type, e.hand); }
     };
     // the head and the hands as a recording keeps a moment
     const sampled = (cost) => {
@@ -337,11 +351,19 @@
         return rec.samples.length;
       },
       get played() { return !st.playing || st.playing.done; },
-      // the playing stopped where it is, the head and hands the holder's again
-      stop() { st.playing = null; settled(st.head); settled(st.hands.left); settled(st.hands.right); },
+      // the playing (or the following) stopped where it is, the head and hands the holder's again:
+      // both hands there, and nothing held in them
+      stop() {
+        if (st.playing || st.followed) st.hands.left.shown = st.hands.right.shown = true;
+        st.playing = null;
+        st.followed = false;
+        settled(st.head); settled(st.hands.left); settled(st.hands.right);
+        let_go();
+      },
       // one moment of a recording still being made (a real headset, followed live), and its presses since the last
       follow(sample, events, views) {
         if (views) st.views = views;
+        st.followed = true;
         put(sample);
         for (const e of events || []) fire(e.type, e.hand);
       },
@@ -365,7 +387,7 @@
     const rec = { kind: 'recording', live: true, device: navigator.userAgent, space: '', frame: null, views: null, samples: [], events: [], most: options.most || 72 * 180, now: 0, error: '' };
     const P = XRSession.prototype;
     const frames = P.requestAnimationFrame, spaces = P.requestReferenceSpace;
-    let space = null, asking = false;
+    let space = null, asking = false, pressed = 0;
     const watched = new WeakSet();
     P.requestReferenceSpace = function (type) {
       return spaces.call(this, type).then((s) => { if (type !== 'viewer') { space = s; rec.space = type; } return s; });
@@ -374,7 +396,8 @@
       if (!watched.has(session)) {
         watched.add(session);
         space = rec.space && !asking ? space : null;
-        for (const type of PRESSES) session.addEventListener(type, (e) => rec.events.push({ t: rec.now + 0.01, type, hand: e.inputSource.handedness }));
+        // (each press has a time of its own, after the frame it came after)
+        for (const type of PRESSES) session.addEventListener(type, (e) => rec.events.push({ t: +(rec.now + 0.01 * ++pressed).toFixed(2), type, hand: e.inputSource.handedness }));
         session.addEventListener('end', () => { space = null; rec.space = ''; });
       }
       // (a page already in its headset when the recording began: a space of the recording's own)
@@ -401,8 +424,13 @@
         s.k[src.handedness] = { r: seven(Array.from(p.transform.matrix)), b: pad ? pad.buttons.map((b) => Math.round(b.value * 100) / 100) : [], a: pad ? Array.from(pad.axes).map((x) => Math.round(x * 100) / 100) : [], bare: !!src.hand };
       }
       rec.now = s.t;
+      pressed = 0;
       rec.samples.push(s);
-      if (rec.samples.length > rec.most) rec.samples.shift();
+      // (a frame let go of takes its presses with it: played back, they would all be made at once in the first frame)
+      if (rec.samples.length > rec.most) {
+        rec.samples.shift();
+        while (rec.events.length && rec.events[0].t < rec.samples[0].t) rec.events.shift();
+      }
     };
     P.requestAnimationFrame = function (f) {
       const session = this;
@@ -441,11 +469,13 @@
   }
 
   // the newest moment of a recording being made, and the presses after `since`
+  // (none of those made before it was first asked): `since` in the answer is
+  // what the next asking gives, so that each press is given once
   function latest(since = 0) {
     const rec = window.LoryHeadset.kept;
     if (!rec || !rec.samples.length) return null;
-    const s = rec.samples[rec.samples.length - 1];
-    return { sample: s, events: rec.events.filter((e) => e.t > since && e.t <= s.t + 0.01), views: since ? null : rec.views, frame: rec.frame };
+    const s = rec.samples[rec.samples.length - 1], last = rec.events[rec.events.length - 1];
+    return { sample: s, events: since ? rec.events.filter((e) => e.t > since) : [], since: last && last.t > s.t ? last.t : s.t, views: since ? null : rec.views, frame: rec.frame };
   }
 
   window.LoryHeadset = { simulate, record, take, told, latest, now: null, kept: null, QUEST3, math: { mul, placed, settled, inverse, seven, of_seven } };

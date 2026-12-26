@@ -633,7 +633,7 @@ function follow(on) {
       if (r && r.sample && at.following === f) {
         if (r.frame && (at.sim.device.width !== r.frame.width || at.sim.device.height !== r.frame.height)) { at.sim.device.width = r.frame.width; at.sim.device.height = r.frame.height; }
         at.sim.follow(r.sample, r.events, r.views);
-        f.since = r.sample.t;
+        f.since = r.since || r.sample.t;
       }
     } catch (e) { /* the next one may come */ }
     f.busy = false;

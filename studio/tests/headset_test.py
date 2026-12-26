@@ -103,6 +103,74 @@ class ThePage(InChrome):
             self.opened(at)
 
 
+class TheHeadset(InChrome):
+    """headset.js: a recording made, played back, followed as it is made."""
+
+    def put_on(self):
+        """The stand-in page entered in the made-up headset, `sim` its holder's hand on it."""
+        self.go('/page.html')
+        self.js(studio.read(os.path.join(studio.WEB, 'headset.js')) + '; window.sim = LoryHeadset.simulate(); sim.enter().then(() => sim.pump())')
+
+    def test_a_recording_plays_every_press_it_holds_and_lets_go_of_what_it_held(self):
+        # (the last press let go after the last frame kept, as when keeping is stopped just then)
+        self.put_on()
+        self.js('sim.keep(true); sim.press("right", true); sim.pump(); sim.pump(); sim.press("right", false); sim.pump(); sim.press("left", true); sim.squeeze("left", true); sim.pump(); sim.press("left", false); 1')
+        self.js('window.rec = sim.keep(false); sim.squeeze("left", false); heard.length = 0; sim.replay(rec); 1')
+        self.js('(() => { for (let i = 0; i < 30 && !sim.played; i++) sim.pump(); })(), 1')
+        self.assertEqual(self.js('heard'), ['selectstart right', 'selectend right', 'selectstart left', 'squeezestart left', 'selectend left'])
+        self.js('sim.stop(), 1')
+        self.assertEqual(self.js('heard.slice(5)'), ['squeezeend left'])
+        self.assertEqual(self.js('Object.values(sim.state.hands).map((h) => [h.trigger, h.grip, h.stick, h.a, h.b])'), [[0, 0, [0, 0], 0, 0]] * 2)
+
+    def test_a_recording_stopped_part_way_lets_go_of_the_trigger_with_no_click(self):
+        self.put_on()
+        self.js('sim.keep(true); sim.press("right", true); sim.stick("right", 0, 1); sim.state.hands.right.a = 1; for (let i = 0; i < 9; i++) sim.pump(); window.rec = sim.keep(false); sim.press("right", false); sim.stick("right", 0, 0); sim.state.hands.right.a = 0; heard.length = 0; 1')
+        self.js('sim.replay(rec); sim.pump(); sim.pump(); sim.stop(), 1')
+        self.assertEqual(self.js('heard'), ['selectstart right', 'selectend right'])
+        self.assertEqual(self.js('[sim.state.hands.right.trigger, sim.state.hands.right.stick, sim.state.hands.right.a]'), [0, [0, 0], 0])
+
+    def test_a_headset_entered_again_holds_nothing_it_held_when_it_was_left(self):
+        self.put_on()
+        self.js('sim.press("right", true); sim.squeeze("left", true); sim.stick("left", 1, 0); sim.state.hands.right.b = 1; sim.exit().then(() => sim.enter())')
+        self.assertEqual(self.js('Object.values(sim.state.hands).map((h) => [h.trigger, h.grip, h.stick, h.a, h.b])'), [[0, 0, [0, 0], 0, 0]] * 2)
+
+    def test_a_press_of_no_hand_in_a_recording_does_not_stop_it(self):
+        self.put_on()
+        self.js('sim.keep(true); sim.pump(); sim.pump(); window.rec = sim.keep(false); rec.events.push({ t: rec.samples[0].t, type: "selectstart", hand: "none" }); heard.length = 0; sim.replay(rec); sim.pump(); sim.pump(); 1')
+        self.assertEqual(self.js('[sim.played, heard.length]'), [True, 0])
+
+    # a real headset's browser stood in for: a session whose frames are handed to it one at a time
+    REAL = """
+    window.XRSession = class { constructor() { this.heard = {}; this.inputSources = []; this.renderState = { baseLayer: { framebufferWidth: 100, framebufferHeight: 50, getViewport: () => ({ x: 0, y: 0, width: 50, height: 50 }) } }; } addEventListener(type, f) { (this.heard[type] = this.heard[type] || []).push(f); } };
+    XRSession.prototype.requestAnimationFrame = function (f) { this.next = f; };
+    XRSession.prototype.requestReferenceSpace = function (type) { return Promise.resolve({ type }); };
+    window.worn = new XRSession();
+    const at = { transform: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.5, 0, 1] } };
+    const xr = { getViewerPose: () => Object.assign({ views: [{ eye: 'left', projectionMatrix: at.transform.matrix, transform: at.transform }] }, at), getPose: () => null };
+    const draw = () => { worn.requestAnimationFrame(draw); };
+    window.clock = 1000;
+    window.frames_of = (n) => { for (let i = 0; i < n; i++) { clock += 14; worn.next(clock, xr); } };
+    window.pulled = (type) => { for (const f of worn.heard[type] || []) f({ inputSource: { handedness: 'right' } }); };
+    LoryHeadset.record({ most: 100 });
+    """
+
+    def test_a_long_recording_keeps_the_presses_of_the_frames_it_keeps_alone(self):
+        self.go('/page.html')
+        self.js(studio.read(os.path.join(studio.WEB, 'headset.js')) + self.REAL + 'draw(); worn.requestReferenceSpace("local").then(() => frames_of(2))')
+        self.js('for (let i = 0; i < 300; i++) { pulled("selectstart"); frames_of(1); pulled("selectend"); frames_of(1); } 1')
+        self.assertEqual(self.js('LoryHeadset.take().told.frames'), 100)
+        self.assertLessEqual(self.js('LoryHeadset.take().told.events'), 100)
+        self.assertEqual(self.js('(() => { const r = LoryHeadset.take().recording; return r.events.filter((e) => e.t < r.samples[0].t).length; })()'), 0)
+
+    def test_what_is_followed_gives_each_press_once_and_none_from_before(self):
+        self.go('/page.html')
+        self.js(studio.read(os.path.join(studio.WEB, 'headset.js')) + self.REAL + 'draw(); worn.requestReferenceSpace("local").then(() => frames_of(3))')
+        self.js('pulled("selectstart"); frames_of(1); pulled("selectend"); frames_of(2); window.given = []; window.since = 0; window.poll = () => { const r = LoryHeadset.latest(since); given.push(...r.events.map((e) => e.type)); since = r.since || r.sample.t; }; poll(); 1')
+        self.assertEqual(self.js('given'), [], 'the presses made before it was followed are not made again')
+        self.js('pulled("selectstart"); poll(); pulled("selectend"); poll(); poll(); frames_of(1); poll(); pulled("selectstart"); pulled("selectend"); frames_of(2); poll(); poll(); 1')
+        self.assertEqual(self.js('given'), ['selectstart', 'selectend'] * 2)
+
+
 class TheWalk(InChrome):
     """walk.js: a step that did nothing, or a page that broke, is no step that held."""
 
