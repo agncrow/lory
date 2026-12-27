@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BUILD = os.path.join(ROOT, 'examples', 'motion', 'main_web')
@@ -43,6 +44,7 @@ CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Conte
 HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 DRIVER = """<!DOCTYPE html><html><head><title>waiting</title>
+<script>(async () => { for (let i = 0; i < 4000 && document.title === 'waiting'; i++) await (await fetch('/wait')).text(); })();</script>
 <style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style>
 </head><body><canvas id="c"></canvas><script src="crow.js"></script><script>
 const canvas = document.getElementById('c');
@@ -119,6 +121,25 @@ Crow.start({ canvas, module: 'main.wasm', manual: true, keep: true, said }).then
 """
 
 
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    """The folder's files, and `/wait`, answered a moment later: a request on
+    its way holds the browser's clock, which runs ahead of the wall's while
+    the program is made ready, so the page is not taken before it has said
+    what it found."""
+    extensions_map = dict(http.server.SimpleHTTPRequestHandler.extensions_map, **{'.wasm': 'application/wasm'})
+
+    def log_message(self, *words):
+        pass
+
+    def do_GET(self):
+        if self.path != '/wait':
+            return super().do_GET()
+        time.sleep(0.025)
+        self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -186,9 +207,7 @@ def main():
         with open(os.path.join(folder, 'drive.html'), 'w') as f:
             f.write(DRIVER)
         port = free_port()
-        quiet = type('Quiet', (http.server.SimpleHTTPRequestHandler,), {'log_message': lambda *a: None})
-        quiet.extensions_map = dict(quiet.extensions_map, **{'.wasm': 'application/wasm'})
-        server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(quiet, directory=folder))
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Quiet, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         dom = subprocess.run([CHROME, '--headless=new', *HELD, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                               '--window-size=1400,1400', '--force-device-scale-factor=1',
