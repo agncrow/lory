@@ -1612,10 +1612,10 @@ fn errors_of[wants, fields]
 --- ---- what the reader does to a control of several parts ----
 
 --- a number no field of these controls has had for its turn: gui keeps
---- the words and the caret of every field typed in, so a field given new
---- words, while it has the focus or not, takes them under an id it never
---- had (counted for the whole program, so a record made again does not
---- take up an old id and its caret)
+--- the words and the caret of the field typed in, so a field given new
+--- words while it has the focus takes them under an id it never had
+--- (counted for the whole program, so a record made again does not take
+--- up an old id and its caret)
 fn _turn[]
     held = recall['lory.forms', Turns[0]]
     held.last = held.last + 1
@@ -2415,10 +2415,12 @@ fn _combo_picked[s, id, choice]
     s.picked = true
     _combo_given[s, id, choice]
 
---- the field given words, and the focus again where it had it
+--- the field given words, where it has the focus (one without it shows
+--- what the tree gives it, and stays the field it was: a form that sends
+--- the focus back to it finds it)
 fn _combo_given[s, id, words]
-    s.gen = _turned_from['`id`:field:`s.gen`']
     if s.focused
+        s.gen = _turned_from['`id`:field:`s.gen`']
         gui.focus['`id`:field:`s.gen`', words]
     s
 
@@ -2568,10 +2570,7 @@ fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = t
         if e.act eq 'press' and ends[e.id, ':label']
             named = slice[e.id, 0, len[e.id] - 6]
             if _wanted[wants, named]
-                kept = ''
-                if named in filled
-                    kept = filled[named]
-                gui.focus[named, kept]
+                _focus_given[named, filled, shown]
     --- (the field the focus was in left: a press elsewhere, or Tab)
     left = f.at
     f.at = _field_in[wants, gui.focused_id[], shown]
@@ -2594,11 +2593,7 @@ fn form_after[f, wants, shown, on = 'submit', submit = 'submit', focus_first = t
         else
             f.failed = true
             if focus_first
-                part = _part_to_focus[first, shown]
-                if part eq first and first in filled
-                    gui.focus[first, filled[first]]
-                else
-                    gui.focus_only[part]
+                _focus_given[first, filled, shown]
                 f.at = first
     f.fields = filled
     f.errors = errors
@@ -2626,23 +2621,54 @@ fn _field_in[wants, at, shown]
                 best = w.field
     best
 
+--- the field given the focus (one of gui's own is typed in on from the
+--- words the form holds): of a control of several parts, the one that
+--- takes it
+fn _focus_given[field, filled, shown]
+    part = _part_to_focus[field, shown]
+    if part eq field and field in filled
+        return gui.focus[field, filled[field]]
+    gui.focus_only[part]
+
 --- the control a field's focus goes to: the field of a stepper or a
---- combobox, the box of a code or the button of a group it holds, a
---- masked field under its turn, else the control of that id
+--- combobox, the box of a code or the button of a group that Tab comes to
+--- (its first, where gui keeps no other), the control of that id, or the
+--- first part of one that has none (a masked field under its turn, a
+--- range's low thumb)
 fn _part_to_focus[field, shown]
     held = recall['lory.gui', gui._fresh[]]
     if field in held.roved and field in shown.boxes
         return held.roved[field]
+    first = ''
     for id in keys[shown.boxes]
         if starts[id, '`field`:field:']
             return id
-    if field in shown.boxes
+        if starts[id, '`field`:'] and id ne '`field`:label' and _stands_before[shown, id, first]
+            first = id
+    if '`field`:0' in shown.boxes and _part_within[shown, '`field`:0', field]
+        return '`field`:0'
+    if field in shown.boxes or first eq ''
         return field
-    for id in keys[shown.boxes]
-        if starts[id, '`field`:']
-            if int[slice[id, len[field] + 1, len[id]]].ok
-                return id
-    field
+    first
+
+--- whether a part stands over the other, or beside it on its left ('':
+--- there is no other)
+fn _stands_before[shown, part, other]
+    if other eq ''
+        return true
+    a = shown.boxes[part]
+    b = shown.boxes[other]
+    a[1] lt b[1] or (a[1] eq b[1] and a[0] lt b[0])
+
+--- whether a part's box lies in the box of the control's own id, where
+--- that is a box at all (a group's holds its buttons; a field's holds
+--- none of what the program named after it)
+fn _part_within[shown, part, whole]
+    if not (whole in shown.boxes)
+        return true
+    a = shown.boxes[part]
+    b = shown.boxes[whole]
+    a[0] gte b[0] and a[1] gte b[1] and a[0] + a[2] lte b[0] + b[2] and a[1] + a[3] lte b[1] + b[3]
 
 fn _wanted[wants, id]
     hit = false
@@ -4028,6 +4054,48 @@ test a_form_sent_gives_the_focus_to_a_failing_control_of_several_parts[]
     f = form_after[f, _parted[], _shown[_parted_page[], _one_of[_key['Tab']]], on = 'blur']
     f.at eq 'pin' and error_of[f, 'country'] ne ''
     gui.unfocus[]
+
+--- the control the focus goes to by a press on the label of the field
+--- named, the field's control this one
+fn _by_label[name, control]
+    f = form_of[map['`name`' = '']]
+    page = gui.column[[labelled[name, 'A label', control], gui.button['submit', 'Send']]]
+    first = _first[page]
+    form_after[f, [want[name, 'It', ['empty']]], _shown[page, _press_on[first, '`name`:label']]]
+    gui.focused_id[]
+
+test a_press_on_a_label_gives_the_focus_to_the_part_of_its_control_that_takes_it[]
+    _by_label['country', combobox['country', combo_of[''], ['Chile', 'Peru']]] eq 'country:field:0'
+    _by_label['qty', stepper['qty', stepper_of[1.0]]] eq 'qty:field:0'
+    _by_label['pin', otp['pin', code_of['']]] eq 'pin:0'
+    _by_label['tel', masked['tel', masked_of['', 'phone'], 'phone']] eq 'tel:0'
+    _by_label['edge', toggle_group['edge', ['left', 'right'], _no_words[]]] eq 'edge:0'
+    _by_label['price', range_slider['price', 20.0, 80.0, 0.0, 100.0]] eq 'price:low'
+    --- (a field beside which the program put parts of its own keeps it)
+    _by_label['tags', gui.row[[gui.field['tags', ''], gui.button['tags:0', 'x']]]] eq 'tags'
+
+--- a form of a combobox and its button, below the list's room
+fn _found_page[s]
+    gui.column[[combobox['country', s, ['Chile', 'Peru']], gui.button['submit', 'Send']], gap = 200.0]
+
+fn _found_after[s, shown]
+    combobox_after['country', s, ['Chile', 'Peru'], shown]
+
+test a_form_sent_over_a_list_half_typed_in_gives_the_focus_back_to_its_field[]
+    wants = [want['country', 'A country', ['empty']]]
+    s = combo_of['']
+    first = _first[_found_page[s]]
+    s = _found_after[s, _shown[_found_page[s], _press_on[first, 'country:field:0']]]
+    s = _found_after[s, _shown[_found_page[s], _one_of[_text['Pe']]]]
+    s.open
+    seen = _shown[_found_page[s], []]
+    sent = _shown[_found_page[s], _press_on[seen, 'submit']]
+    s = _found_after[s, sent]
+    not s.open and s.query eq ''
+    f = form_after[form_of[map['country' = '']], wants, sent]
+    f.failed
+    s = _found_after[s, _shown[_found_page[s], _one_of[_text['Ch']]]]
+    s.query eq 'Ch' and s.open
 
 test fields_set_aside_together_take_no_input[]
     tree = fieldset['Delivery', [gui.field['street', ''], gui.button['send', 'Send']], disabled = true]
