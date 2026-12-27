@@ -103,7 +103,20 @@ The page stands 1.75 m away, a little below the eyes:
   sidebar) is split: the sidebar hangs on its own panel, turned towards the
   reader on the left, and the rest is the main panel.
 - **Raised panel.** A `modal`, `drawer` or `role=dialog` that is open is
-  drawn on a nearer panel.
+  drawn on a nearer panel. Under a dialog (a `modal`, or what says
+  `aria-modal`) the page is dimmed and answers no press until the dialog is
+  shut, as on the web: only the dialog's controls and the bar's are targets,
+  and a field that was being typed in sends its words and lets the focus go.
+  Under a drawer the page stays in use.
+- **Lists and calendars.** What opens over a panel, a select's choices or a
+  date's calendar, keeps to what the panel shows: a list near its foot opens
+  upward, and the panel of a short page shows more for as long as it is
+  open. It is pressed before anything it lies over, each choice a target of
+  its own (`choices:s:41:2`), and a press anywhere else shuts it.
+- **Tips.** What has a `tip`, a button, a tile or words, tells it in a box
+  over it once the pointer has rested on it for 0.7 seconds, and no more once
+  it is pressed. A button that is shut tells its tip too; it is drawn faint,
+  is not outlined, and sends nothing.
 - **Notices.** Toasts and `role=status` show above the page.
 - **Bar.** A bar under the page holds Move (the page's handle), ‹ Back, the
   title, Again (asks the server for the tree anew) and Centre (stands the
@@ -247,7 +260,8 @@ page as it draws an interpreted one.
 Each panel is laid by itself, and only when something in it changes:
 - its part of the tree changed (a new tree, values, changes);
 - a press in it on a control that keeps state (a field, a select, a
-  slider), or a press anywhere while it holds the focus;
+  slider), or a press anywhere while it holds the focus or a list or a
+  calendar is open over it;
 - typing in its field (in a headset the caret does not blink: a blink lays
   its field's part again);
 - a wheel over a part of it that scrolls itself.
@@ -359,11 +373,11 @@ tree's words node by node) and checks four things:
   channel under 0.12, and every word at 4.5:1 or more against it;
 - function (`--function`, slower): each button pressed with nothing sent
   (`drawn_dry`), what it would send held against the HTML click; a tab, a
-  radio option, a select opened and chosen by keys, a field brought up on
-  the drawn keyboard, a disclosure opened and shut, a table paged, sorted,
-  its columns moved and a row pressed, a link followed and Back taken.
-  Anything the sweep file's `never` names (an order's buttons) is drawn
-  and a target, and never pressed. On a page with a chart widget, its Stand
+  radio option, a select opened and a choice made by keys and by a press
+  on one, a field brought up on the drawn keyboard, a disclosure opened and
+  shut, a table paged, sorted, its columns moved and a row pressed, a link
+  followed and Back taken. Anything the sweep file's `never` names (an
+  order's buttons) is drawn and a target, and never pressed. On a page with a chart widget, its Stand
   out is pressed: its charts must stand on their own panel (each still a
   target there), be drawn there and bigger than in the page, legible (and
   in AR's theme with `--theme ar`), with a box left in the page that puts

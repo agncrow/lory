@@ -145,6 +145,14 @@ class Swept:
         if status >= 400:
             raise studio.Refused('the app answered %d at %s' % (status, url))
 
+    def opened_drawn(self, url):
+        """A drawn page opened, and the program that draws it there: that is a build of examples/drawn, which a clone
+        of Lory has none of, and without it the page stands black and nothing on it says why."""
+        self.opened(url)
+        if self.js("""(performance.getEntriesByType('resource').find((e) => new URL(e.name).pathname === '/_drawn/build/crow.js')
+          || {}).responseStatus || 0""") >= 400:
+            raise studio.Refused("Lory's drawn page is not built (cd examples/drawn && crow build --target web main.co, in Lory)")
+
     def close(self):
         self.chrome.close()
 
@@ -175,7 +183,7 @@ class Swept:
     # ---- the drawn page ----
 
     def drawn_page(self, url):
-        self.opened(url)
+        self.opened_drawn(url)
         ok = self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40)
         if not ok:
             raise studio.Refused('the drawn page drew nothing to press in 30 s')
@@ -252,7 +260,7 @@ class OnQuest(Swept):
         self.js(self.src + '\n1')
 
     def drawn_page(self, url):
-        self.opened(url)
+        self.opened_drawn(url)
         if not self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40):
             raise studio.Refused('the drawn page drew nothing to press in 30 s (is the headset\'s browser in front?)')
         try:
@@ -645,8 +653,9 @@ def function_checks(sw, a, page, never):
                 # (no click in the tree: a form's button sends its form's
                 # submit; any other sends nothing, as the HTML page's)
                 note('button', name, bool(ok), 'pressed dry: sent %s (no click of its own: a form\'s submit, or nothing, as the HTML page)' % (got[-1] if got else 'nothing'))
-        elif what == 'c' and tid.count(':') == 2 and 'c' not in seen_kinds:
-            # (tabs or a radio's option: chosen, and chosen back)
+        elif what == 'c' and tid.count(':') == 2 and 'c' not in seen_kinds and sum(t['id'].startswith('c:%s:' % key) for t in targets) > 1:
+            # (tabs or a radio's option: chosen, and chosen back; the only
+            # one there is, chosen as it is, says nothing of the others)
             ok, n0 = press(tid, True)
             got = sent_since(n0)
             if ok and any('__field:' in g for g in got):
@@ -658,10 +667,18 @@ def function_checks(sw, a, page, never):
                 # page's: a fault only where no option of the page sends)
                 quiet_option = (name, ok, got[-1] if got else 'nothing')
         elif what == 's' and 's' not in seen_kinds:
-            n_before = len(json.loads(sw.js('JSON.stringify(__sw.targets().map((t) => t.id))')))
+            def offered():
+                # (what its open list shows, each choice a target of its own)
+                sw.js('__sw.frames(6)')
+                return [i for i in json.loads(sw.js('JSON.stringify(__sw.targets().map((t) => t.id))')) if i.startswith('choices:%s:' % tid)]
             ok, n0 = press(tid, True)
-            sw.js('__sw.frames(6)')
-            opened = json.loads(sw.js('JSON.stringify(__sw.targets().map((t) => t.id))'))
+            choices = offered()
+            # (one that offers a single choice, a workspace's one project,
+            # has no other to send: shut again, and the next one asked)
+            if ok and len(choices) == 1:
+                sw.js("crow.give({type: 'key', key: 'Escape', code: 'Escape', shift: false, ctrl: false, alt: false, meta: false})")
+                sw.js('__sw.frames(4)')
+                continue
             # (the next choice by keys, or the one before where the last
             # is chosen: no change, nothing sent)
             for arrow in ('ArrowDown', 'ArrowUp'):
@@ -676,7 +693,18 @@ def function_checks(sw, a, page, never):
                 got = sent_since(n0)
                 if any('__select:' in g for g in got):
                     break
-            note('select', name, ok and any('__select:' in g for g in got), 'opened (%d targets, were %d) and a choice made by keys, dry: sent %s' % (len(opened), n_before, got[-1] if got else 'nothing'))
+            note('select', name, ok and any('__select:' in g for g in got), 'opened (%d choices) and a choice made by keys, dry: sent %s' % (len(choices), got[-1] if got else 'nothing'))
+            # (and by a press where a choice stands: the first or, where it
+            # is the one that is on, the second)
+            got = []
+            for one in choices[:2]:
+                press(tid, True)
+                offered()
+                ok, n0 = press(one, True)
+                got = sent_since(n0)
+                if any('__select:' in g for g in got):
+                    break
+            note('select', name, ok and any('__select:' in g for g in got), 'opened, and a choice pressed where it stands, dry: sent %s' % (got[-1] if got else 'nothing'))
             seen_kinds.add('s')
         elif what == 'f' and 'f' not in seen_kinds:
             ok, n0 = press(tid, True)
@@ -759,7 +787,11 @@ def stand_check(sw, base, page, a, args):
     def note(ok, words, says):
         (done if ok else out).append({'kind': 'stand out', 'words': words, 'says': says, 'ok': ok})
 
-    tid = so[0]['id']
+    # (found by its name as the page stands now: a link and Back have just
+    # had it read anew, and its nodes' keys are no page's before it)
+    named = "__sw.targets().find((t) => t.id.startsWith('so:') && t.name === %s)" % json.dumps(so[0]['name'])
+    sw.js('__sw.until(() => %s, 8000)' % named, timeout=60)
+    tid = sw.js('(%s || {id: %s}).id' % (named, json.dumps(so[0]['id'])))
     key = tid.split(':')[1]
     charts = lambda ts: [t for t in ts if t['id'].startswith('x:%s:' % key)]
     n0 = sw.js('drawn_sent.length')
@@ -812,7 +844,7 @@ def stand_check(sw, base, page, a, args):
         note(not bad, so[0]['name'], 'its panel in the ar theme%s' % ('' if not bad else ': %d faults (%s %s)' % (len(bad), bad[0]['kind'], bad[0]['words'][:30])))
     # (a link and Back: the charts stand out still, the surface's own)
     here = page['path']
-    links = [n for n in a['nodes'] if n.get('href') and n['href'].split('?')[0] != here and n['href'].startswith('/')]
+    links = [n for n in b['nodes'] if n.get('href') and n['href'].split('?')[0] != here and n['href'].startswith('/')]
     if links and not page.get('no_link'):
         sw.js('__sw.pumped(drawn_press(%s))' % json.dumps('g:%s' % links[0]['key']), timeout=60)
         went = sw.js("__sw.until(() => location.pathname === %s && __sw.targets().length > 0, 15000)" % json.dumps('/_drawn' + links[0]['href'].split('?')[0]))

@@ -55,6 +55,7 @@ use lory
 use lory.gui
 use lory.xr
 use lory.space
+use lory.solid
 use tree
 use vr
 use kite.wall
@@ -1067,39 +1068,45 @@ fn boxes_and[a, b]
     a
 
 --- the widgets of a panel drawn where its laying placed them (`bx`;
---- `shows`, the top and foot of the panel shown; `edges`, the planes its
---- window cuts what stands out of it by): a widget's charts by Kite's
---- wall, a picture as itself. What a part that scrolls itself hides is
---- not drawn, but in a sweep's frame (`swept`), which writes it down as it
---- does the part's own controls: cut where the part ends
-fn drawn_in[c, bx, shows, edges, swept = false]
+--- `shows`, the left, top, right and foot of the panel shown; `edges`, the
+--- planes its window cuts what stands out of it by; `over`, the boxes of
+--- what is open over the panel, a select's choices or a calendar): a
+--- widget's charts by Kite's wall, a picture as itself. What a part that
+--- scrolls itself hides is not drawn, but in a sweep's frame (`swept`),
+--- which writes it down as it does the part's own controls: cut where the
+--- part ends. `shut`: the page is dimmed under a dialog, and its charts
+--- with it, which answer no pointer then
+fn drawn_in[c, bx, shows, edges, over, shut = false, swept = false]
     i = 0
     for id in bx.ids
         b = bx.boxes[i]
-        top = max[shows[0], bx.shows[i][0]]
-        foot = min[shows[1], bx.shows[i][1]]
+        top = max[shows[1], bx.shows[i][0]]
+        foot = min[shows[3], bx.shows[i][1]]
         i = i + 1
         --- (charts laid for another width than they stand in are drawn
         --- anew, shown or not: the page is laid as tall as they are before
         --- the reader scrolls to them)
         if starts[id, 'x:']
             _charts_fit[slice[id, 2, len[id]], b]
-        within = [top, foot]
+        part = _clear_of[Part[b[0], top, b[0] + b[2], foot], b, over]
+        within = [part.top, part.foot]
         planes = edges
         if swept
-            within = shows
+            within = [shows[1], shows[3]]
         else if len[edges] eq 16
-            planes = _edges_in[edges, shows, top, foot]
-        if within[1] gt within[0] and b[1] + b[3] gt within[0] and b[1] lt within[1]
+            planes = _edges_in[edges, shows, b, part]
+        if within[1] gt within[0] and part.right gt part.left and b[1] + b[3] gt within[0] and b[1] lt within[1]
             key = slice[id, 2, len[id]]
             --- (what is drawn on the panel clipped to the part shown, and
             --- what stands out of it cut at the window's edges)
             kept = lory.clipped[c]
-            c = lory.clip[c, b[0], top, b[2], foot - top]
+            c = lory.clip[c, part.left, part.top, part.right - part.left, part.foot - part.top]
             if len[edges] eq 16
                 c = space.cut[c, planes]
             if starts[id, 'x:']
-                c = _charts_drawn[c, key, b, within, planes]
+                c = _charts_drawn[c, key, b, part, within, planes, shut]
+                if shut
+                    c = _veiled[c, part.left, max[part.top, b[1]], part.right, min[part.foot, b[1] + b[3]]]
             else
                 c = _picture_drawn[c, key, b]
             if len[edges] eq 16
@@ -1107,13 +1114,44 @@ fn drawn_in[c, bx, shows, edges, swept = false]
             c = lory.unclip[c, kept]
     c
 
---- the planes of a panel's window (`xr.edges`; `shows` its top and foot)
---- brought in to `top` and `foot`: what stands out of the page, a chart's
---- bars, is cut where its part of the page ends
-fn _edges_in[edges, shows, top, foot]
+--- the part of a widget that shows
+struct Part [left, top, right, foot]
+
+--- that part of a widget (its place `b`) with what is open over the panel
+--- left clear: the greatest piece over, under or beside it. A chart's bars
+--- stand out of the panel, before what is drawn on it: a list opened over
+--- them had them through its choices
+fn _clear_of[part, b, over]
+    for o in over
+        top = max[part.top, b[1]]
+        foot = min[part.foot, b[1] + b[3]]
+        past = o[0] + o[2]
+        under = o[1] + o[3]
+        if o[0] lt part.right and past gt part.left and o[1] lt foot and under gt top
+            left = part.left
+            right = part.right
+            part = Part[left, top, left, top]
+            most = 0.0
+            for one in [Part[left, top, right, o[1]], Part[left, under, right, foot], Part[left, top, o[0], foot], Part[past, top, right, foot]]
+                area = max[0.0, one.right - one.left] * max[0.0, one.foot - one.top]
+                if area gt most
+                    most = area
+                    part = one
+    part
+
+--- the planes of a panel's window (`xr.edges`; `shows` its left, top,
+--- right and foot) brought in to the part of a widget (`b`) that shows:
+--- what stands out of the page, a chart's bars, is cut where its part of
+--- the page ends (at its sides only where it does not show whole across)
+fn _edges_in[edges, shows, b, part]
+    along = edges[0] * edges[0] + edges[1] * edges[1] + edges[2] * edges[2]
     down = edges[8] * edges[8] + edges[9] * edges[9] + edges[10] * edges[10]
-    edges[11] = edges[11] - (top - shows[0]) * down
-    edges[15] = edges[15] - (shows[1] - foot) * down
+    if part.left gt b[0]
+        edges[3] = edges[3] - (part.left - shows[0]) * along
+    if part.right lt b[0] + b[2]
+        edges[7] = edges[7] - (shows[2] - part.right) * along
+    edges[11] = edges[11] - (part.top - shows[1]) * down
+    edges[15] = edges[15] - (shows[3] - part.foot) * down
     edges
 
 --- the words a widget's charts keep (Kite's wall keeps each chart's words
@@ -1148,7 +1186,18 @@ fn _charts_fit[key, b]
         _touch_later[key]
     key
 
-fn _charts_drawn[c, key, b, shows, edges]
+--- what stands out of a widget's part dimmed with the page under a
+--- dialog: a sheet of the theme's scrim just before it (the page's own is
+--- drawn on the panel, which a chart's bars stand before)
+fn _veiled[c, left, top, right, foot]
+    if not space.made['drawn:veil']
+        c = space.mesh[c, 'drawn:veil', solid.shape[solid.curtain[solid.geo[], [0.0, 1.0], [1.0, 1.0], 0.0, 0.0]]]
+    at = xr.spot[c, left, foot]
+    size = lory.scaling[right - left, foot - top, 1.0]
+    look = space.blended[space.shown[vr.theme[].look.scrim]]
+    space.draw[c, 'drawn:veil', lory.mul[at, lory.mul[lory.translation[0.0, 0.0, 40.0], size]], look]
+
+fn _charts_drawn[c, key, b, part, shows, edges, shut]
     w = w_of[key]
     s = said_of[w.mod_name]
     grids = _grids_at[key, w, s, b]
@@ -1161,7 +1210,7 @@ fn _charts_drawn[c, key, b, shows, edges]
     st.given = _given_at[key, w.version, lory.time[c]]
     x = lory.pointer_x[c]
     y = lory.pointer_y[c]
-    there = lory.pointing[c] and x gte b[0] and x lt b[0] + b[2] and y gte max[b[1], shows[0]] and y lt min[b[1] + b[3], shows[1]]
+    there = not shut and lory.pointing[c] and x gte part.left and x lt part.right and y gte max[b[1], shows[0]] and y lt min[b[1] + b[3], shows[1]]
     c = wall.drawn[c, st, grids, there, shows, edges]
     if there and wall.picked[].n gte 0
         remember['drawn.wpick', Pick[key, wall.picked[].id, wall.picked[].at]]
@@ -1426,7 +1475,7 @@ test a_widgets_table_is_drawn_as_a_table_of_the_page[]
 --- drawn in a panel that shows all of itself (none: nothing is drawn), in
 --- a sweep's frame (`swept`) or any other
 fn _feet[boxes, swept = false]
-    c = drawn_in[_frame[], boxes_of[boxes], [0.0, 1000000.0], slice[[0.0], 0, 0], swept = swept]
+    c = drawn_in[_frame[], boxes_of[boxes], [0.0, 0.0, 1000000.0, 1000000.0], slice[[0.0], 0, 0], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], swept = swept]
     out = tree.no_numbers[]
     i = lory.floats[] - 1
     while i lt len[c.verts]
@@ -1463,17 +1512,74 @@ test what_its_part_does_not_show_of_a_widget_is_not_drawn[]
     len[noted] eq len[alone]
     max[noted] eq 120.0
 
+--- what is open over a panel, a select's list or a calendar, is left clear
+--- by a widget it stands on: the widget is drawn as far as its greatest
+--- piece beside it goes, and not at all where none is left
+test a_widget_leaves_what_is_open_over_it_clear[]
+    _laid[named['widget x', 'why']]
+    boxes = map['' = [0.0]]
+    boxes['i:41'] = [10.0, 100.0, 300.0, 200.0]
+    bx = boxes_of[boxes]
+    whole = [0.0, 50.0, 400.0, 1000.0]
+    flat = slice[[0.0], 0, 0]
+    for one in [[[500.0, 0.0, 90.0, 900.0], [10.0, 50.0, 310.0, 1000.0]], [[10.0, 80.0, 90.0, 120.0], [100.0, 100.0, 310.0, 300.0]], [[0.0, 90.0, 400.0, 60.0], [10.0, 150.0, 310.0, 300.0]], [[200.0, 60.0, 900.0, 900.0], [10.0, 100.0, 200.0, 300.0]]]
+        c = drawn_in[_frame[], bx, whole, flat, [one[0]]]
+        len[c.verts] gt 0
+        slice[c.verts, 12, 16] eq one[1]
+    len[drawn_in[_frame[], bx, whole, flat, [[0.0, 90.0, 400.0, 260.0]]].verts] eq 0
+    --- (one over another: what both leave)
+    c = drawn_in[_frame[], bx, whole, flat, [[10.0, 80.0, 90.0, 120.0], [100.0, 280.0, 300.0, 90.0]]]
+    slice[c.verts, 12, 16] eq [100.0, 100.0, 310.0, 280.0]
+
+--- a chart of a page shut under a dialog is dimmed as the page's words
+--- are: a sheet of the theme's scrim stands before its bars, as large as
+--- what shows of the chart (it had lain over all of the panel's window, a
+--- band past the page's edges), and the pointer is on none of them
+test a_chart_under_a_dialog_is_dimmed_and_takes_no_pointer[]
+    _laid[named['widget x', 'why']]
+    remember['drawn.wsaid.chart', Said['ok', 'kite.charts', '', '', tree.no_texts[]]]
+    widget_of[_widget['chart', _chart_props[]], 700.0].tag eq 'column'
+    boxes = map['' = [0.0]]
+    boxes['x:41'] = [20.0, 100.0, 640.0, 200.0]
+    bx = boxes_of[boxes]
+    flat = slice[[0.0], 0, 0]
+    nothing = slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]
+    sheets = [0, 0]
+    for k in [0, 1]
+        c = _frame[]
+        c.px = 100.0
+        c.py = 200.0
+        c.there = true
+        c = drawn_in[c, bx, [0.0, 0.0, 700.0, 250.0], flat, nothing, shut = k eq 1]
+        placed = ''
+        for call in c.deep
+            if call[0] eq 'uniformMatrix4fv'
+                placed = call[3]
+                if '640 0 0 0 0 150 0 0' in placed
+                    sheets[k] = sheets[k] + 1
+        (placed eq 'f32:640 0 0 0 0 150 0 0 0 0 1 0 20 250 40 1') eq (k eq 1)
+        (wall.picked[].n gte 0) eq (k eq 0)
+    sheets eq [0, 1]
+
 --- what stands out of the page in such a part is cut where the part ends:
 --- a panel of a millimetre a pixel, 1.5 m up, its window from 100 to 700
---- down it, brought in to a part from 200 to 320
+--- down it and 400 wide, brought in to a part from 200 to 320 of a widget
+--- that begins at 50, left clear up to 150. (Where the widget shows whole
+--- across, the window's own side cuts it)
 test what_stands_out_of_a_part_is_cut_at_its_ends[]
-    window_cut = [0.001, 0.0, 0.0, 0.0, -0.001, 0.0, 0.0, 1.0, 0.0, -0.001, 0.0, 0.0014, 0.0, 0.001, 0.0, -0.0008]
-    part_cut = _edges_in[window_cut, [100.0, 700.0], 200.0, 320.0]
+    window_cut = [0.001, 0.0, 0.0, 0.0, -0.001, 0.0, 0.0, 0.0004, 0.0, -0.001, 0.0, 0.0014, 0.0, 0.001, 0.0, -0.0008]
+    part_cut = _edges_in[window_cut, [0.0, 100.0, 400.0, 700.0], [50.0, 90.0, 300.0, 500.0], Part[150.0, 200.0, 350.0, 320.0]]
     for one in [[90.0, 0.0, 0.0], [110.0, 1.0, 0.0], [210.0, 1.0, 1.0], [310.0, 1.0, 1.0], [330.0, 1.0, 0.0], [710.0, 0.0, 0.0]]
         high = 1.5 - 0.001 * one[0]
         in_window = window_cut[9] * high + window_cut[11] gte 0.0 and window_cut[13] * high + window_cut[15] gte 0.0
         in_window eq (one[1] eq 1.0)
         in_part = part_cut[9] * high + part_cut[11] gte 0.0 and part_cut[13] * high + part_cut[15] gte 0.0
+        in_part eq (one[2] eq 1.0)
+    for one in [[10.0, 1.0, 0.0], [140.0, 1.0, 0.0], [160.0, 1.0, 1.0], [390.0, 1.0, 1.0], [410.0, 0.0, 0.0]]
+        across = 0.001 * one[0]
+        in_window = window_cut[0] * across + window_cut[3] gte 0.0 and window_cut[4] * across + window_cut[7] gte 0.0
+        in_window eq (one[1] eq 1.0)
+        in_part = part_cut[0] * across + part_cut[3] gte 0.0 and part_cut[4] * across + part_cut[7] gte 0.0
         in_part eq (one[2] eq 1.0)
 
 --- a picture is asked for once, drawn as big as the view says (or as it

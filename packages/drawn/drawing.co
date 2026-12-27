@@ -15,6 +15,7 @@
 ---        first), else a button of a form submitting the form
 ---   g    a link: the page it names (`href`)
 ---   f    a field: `__field:<bind>` as it is typed; Enter submits its form
+---        (one whose own button is shut it does not)
 ---        (a field of a date or a time is Lory's picker, `picker_of`: its
 ---        calendar or its list of times under it, `__field:<bind>` sent
 ---        when a day or a time is chosen, written as an HTML input writes it)
@@ -180,6 +181,13 @@ fn raised[d]
         return true
     tree.opt[d, 'role', ''] eq 'dialog'
 
+--- whether what is raised keeps the page under it from being used, as the
+--- HTML page's dialog does, which lies over the whole window: a modal, or
+--- the runtime's question. A drawer stands beside the page, and the page
+--- goes on being used
+fn shuts_page[d]
+    d.tag eq 'modal' or tree.opt[d, 'aria-modal', ''] eq 'true'
+
 --- whether the node is a notice: a toast open, or a status (the
 --- runtime's notice is one), drawn on the bar
 fn notice[d]
@@ -294,6 +302,35 @@ fn form_over[root, path]
             if len[got] gt 0
                 found = got
     found
+
+--- the same for Enter in a field of it: nothing where the form's own
+--- button is shut, as a browser sends no form by Enter then
+fn entered_form[root, path]
+    found = no_sends[]
+    d = root
+    for i in concat[[-1], path]
+        if i gte 0 and i lt len[d.kids]
+            d = d.kids[i]
+        got = submit_of[d]
+        if len[got] gt 0
+            found = got
+            if _own_button[d] eq 'shut'
+                found = no_sends[]
+    found
+
+--- a form's own button, the first in it that submits it: `shut` or `open`
+--- ('' where it has none)
+fn _own_button[d]
+    for k in d.kids
+        if k.node eq 'element'
+            if k.tag eq 'button' and tree.opt[k, 'type', 'submit'] eq 'submit'
+                if _flag[k, 'disabled']
+                    return 'shut'
+                return 'open'
+            got = _own_button[k]
+            if got ne ''
+                return got
+    ''
 
 --- ---- the tree as controls ----
 
@@ -560,7 +597,10 @@ fn _hand_table[x, d, above]
     gui.column[parts, gap = 8.0]
 
 --- an element as controls: its kind's form, then the options any element
---- takes (a width, disabled, a tip)
+--- takes (a width, disabled). What has a tip and is no control is named
+--- (`tp:<key>`), for the pointer to be found on it: the page's drawing
+--- tells every tip itself, over the panels (main.co's `_tip_told`). gui's
+--- own opens as a panel is laid, and none is for a pointer that rests
 fn _element_of[x, d, above]
     n = _element_form[x, d, above]
     w = tree.opt[d, 'width', '']
@@ -573,9 +613,11 @@ fn _element_of[x, d, above]
         n = gui.filling[n]
     if _flag[d, 'disabled']
         n = gui.disabled[n]
-    tip = tree.opt[d, 'tip', '']
-    if tip ne '' and n.id ne ''
-        n = gui.tip[n, tip]
+    if tree.opt[d, 'tip', ''] ne '' and n.id eq '' and d.key gt 0 and n.tag in ['text', 'label', 'heading', 'note', 'panel', 'column', 'row', 'grid']
+        n.id = 'tp:`d.key`'
+    --- (a button of an icon alone is given one by gui)
+    if 'tip' in n.opts
+        n.opts = del[n.opts, 'tip']
     n
 
 fn _gap[x, d, otherwise]
@@ -593,28 +635,44 @@ fn kit_of[d]
     ''
 
 --- the kit's stat: Lory's statistic on a tile, its label over its value
---- as the page's own stands (the kit's manifest names `display.statistic`)
-fn _kit_stat[d]
+--- as the page's own stands (the kit's manifest names `display.statistic`).
+--- A value that is no line of words (a strip of figures, a chip) is drawn
+--- as it is, and so is what stands under the value (its notes)
+fn _kit_stat[x, d, above]
     label = ''
     value = ''
     --- (its value in its tone, as the page's: the colour its value's
     --- element names, up good and down bad, or else the stat's `tone-`)
     tone = _stat_tone[d]
+    plain = false
     seen = 0
-    kids = d.kids
-    i = 0
-    while i lt len[kids]
-        w = words_in[kids[i]]
-        if w ne ''
-            if seen eq 0
+    rest = _no_nodes[]
+    under = _under[x, d, above]
+    for k in d.kids
+        w = words_in[k]
+        if seen eq 0
+            if w ne ''
                 label = w
-            if seen eq 1
-                value = w
-                if tree.opt[kids[i], 'color', ''] ne ''
-                    tone = vr.tone_of[tree.opt[kids[i], 'color', '']]
-            seen = seen + 1
-        i = i + 1
-    gui.panel[[display.statistic[value, label, size = 22.0, tone = tone, label_first = true]], gap = 0.0, pad = 12.0]
+                seen = 1
+        else if seen eq 1 and _worded_only[k]
+            value = w
+            plain = true
+            if tree.opt[k, 'color', ''] ne ''
+                tone = vr.tone_of[tree.opt[k, 'color', '']]
+            seen = 2
+        else if not _elsewhere[k]
+            rest = push[rest, node_of[x, k, under]]
+            seen = 2
+    if not plain and len[rest] gt 0
+        return gui.panel[concat[[gui.text[label, 13.0, 'muted']], rest], gap = 4.0, pad = 12.0]
+    gui.panel[concat[[display.statistic[value, label, size = 22.0, tone = tone, label_first = true]], rest], gap = 4.0, pad = 12.0]
+
+--- whether an element is a line of words and nothing more: no link or
+--- press, no tip of its own
+fn _worded_only[d]
+    if d.node ne 'element' or not (d.tag eq 'p' or _inline[d.tag])
+        return false
+    _all_words[d] and len[d.evs] eq 0 and tree.opt[d, 'href', ''] eq '' and tree.opt[d, 'tip', ''] eq ''
 
 --- the tone a stat's class names, as Lory's tones are called: `ink` for
 --- plain or none, `warning` for a warning
@@ -836,7 +894,7 @@ fn _element_form[x, d, above]
     key = '`d.key`'
     part = kit_of[d]
     if part eq 'stat'
-        return _kit_stat[d]
+        return _kit_stat[x, d, above]
     if part eq 'group'
         return _kit_group[x, d, above]
     if part eq 'chip'
@@ -1667,7 +1725,7 @@ fn _sends_of[root, ev]
         if ev.act eq 'edit'
             out.sends = [Send['__field:`bind`', ev.words, true, false]]
         if ev.act eq 'submit'
-            out.sends = form_over[root, path]
+            out.sends = entered_form[root, path]
         return out
     if what eq 's' and ev.act eq 'choose'
         out.sends = [Send['__select:`bind`', ev.words, true, false]]
@@ -1800,6 +1858,14 @@ test each_control_sends_what_the_page_sends[]
     send_json[sent[root, _ev['s:`root.kids[3].key`', 'choose', 'SELL', 1.0]].sends[0]] eq '{"event": "__select:side", "value": "SELL"}'
     send_json[sent[root, _ev['t:`root.kids[4].key`', 'toggle', '', 1.0]].sends[0]] eq '{"event": "__field:live", "value": "true"}'
     len[sent[root, _ev['p:9999', 'press', '', 0.0]].sends] eq 0
+    --- (Enter sends no form whose own button, the first in it, is shut)
+    said = '{"node": "element", "kind": "button", "options": {}, "events": [], "children": [{"node": "text", "text": "Quote"}]}'
+    shut = replace[said, '"options": {}', '"options": {"disabled": "true"}']
+    for given in [[shut, 'none'], ['`shut`, `said`', 'none'], ['`said`, `shut`', 'one'], ['{"node": "element", "kind": "row", "options": {}, "events": [], "children": [`shut`]}', 'none']]
+        root = tree.node_sure[json[replace[_page[], said, given[0]]]]
+        field = root.kids[1].kids[0].key
+        sends = sent[root, _ev['f:`field`', 'submit', 'MSFT', 0.0]].sends
+        (len[sends] eq 1) eq (given[1] eq 'one')
     number_words[5.0] eq '5'
     number_words[2.5] eq '2.5'
 
@@ -1995,7 +2061,7 @@ test a_kits_group_inside_a_group_is_a_card_in_the_card[]
 --- page colours it: up good, down bad, a warning's; plain in the ink
 fn _stat_value_of[page]
     n = node_of[_ctx[], tree.read_node[json[page]], 0]
-    n.kids[0].kids[1].words
+    n.kids[0].kids[1].opts['tone']
 
 test a_kits_stat_draws_its_tone[]
     'success' in _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat tone-up"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {"color": "up"}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
@@ -2003,6 +2069,42 @@ test a_kits_stat_draws_its_tone[]
     'warning' in _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat tone-warning"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
     plain = _stat_value_of['{"node": "element", "kind": "stack", "options": {"class": "stat kit-stat"}, "events": [], "children": [{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Day"}]}, {"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "12.5"}]}]}']
     'ink' in plain and not ('success' in plain)
+
+--- a kit's stat draws all it holds: a value with no room on a line goes
+--- on on the next inside the tile, the notes under a value stand there,
+--- a value that is no line of words is drawn as it is, and a value with a
+--- tip (why it could not be asked) is one the pointer is found on
+test a_kits_stat_draws_all_it_holds[]
+    words = '"node": "element", "kind": "p", "events": []'
+    label = '{`words`, "options": {"color": "muted", "size": "xs"}, "children": [{"node": "text", "text": "Files"}]}'
+    path = '{`words`, "options": {"size": "s"}, "children": [{"node": "text", "text": "a/path/far/longer/than/the/tile/it/stands/in/is/wide"}]}'
+    of_two = '{`words`, "options": {"color": "muted", "size": "xs"}, "children": [{"node": "text", "text": "of two folders"}]}'
+    figure = '{"node": "element", "kind": "stack", "options": {"class": "kit-figure"}, "events": [], "children": [`label`, {`words`, "options": {"color": "up"}, "children": [{"node": "text", "text": "BUY"}]}]}'
+    strip = '{"node": "element", "kind": "row", "options": {}, "events": [], "children": [`figure`]}'
+    refused = '{`words`, "options": {"color": "down", "size": "s", "tip": "the store is shut"}, "children": [{"node": "text", "text": "files could not be asked"}]}'
+    opened = '"node": "element", "kind": "stack", "options": {"class": "stat kit-stat"}, "events": []'
+    root = tree.read_node[json['{"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{`opened`, "children": [`label`, `path`, `of_two`]}, {`opened`, "children": [`label`, `strip`]}, {`opened`, "children": [`label`, `refused`]}, {`opened`, "children": [`label`, {`words`, "options": {}, "children": []}]}]}']]
+    n = node_of[_ctx[], root, 0]
+    first = n.kids[0]
+    first.tag eq 'panel'
+    join[_shown_words[first, no_texts_of[]], '|'] eq 'Files|a/path/far/longer/than/the/tile/it/stands/in/is/wide|of two folders'
+    c = _frame['']
+    size = gui.size_of[c, first, room = 220.0]
+    size[0] lte 220.0
+    size[1] gt gui.size_of[c, first][1] + 50.0
+    join[_shown_words[n.kids[1], no_texts_of[]], '|'] eq 'Files|Files|BUY'
+    join[_shown_words[n.kids[2], no_texts_of[]], '|'] eq 'Files|files could not be asked'
+    n.kids[2].kids[1].id eq 'tp:`root.kids[2].kids[1].key`'
+    --- (a value of no words keeps the tile as tall as any)
+    gui.size_of[c, n.kids[3]][1] eq gui.size_of[c, node_of[_ctx[], tree.read_node[json['{`opened`, "children": [`label`, `label`]}']], 0]][1]
+
+--- the words a tree of controls shows, in order
+fn _shown_words[n, out]
+    if n.words ne ''
+        out = push[out, n.words]
+    for k in n.kids
+        out = _shown_words[k, out]
+    out
 
 --- the kit's go, a link of class `button kit-go`, is drawn as Lory's
 --- button of its words, not as words, and a press of it goes where it
@@ -2040,7 +2142,8 @@ test the_kits_button_shows_its_icon_in_lorys_button[]
     gui.shows_of[n.kids[1]] eq 'icon'
     n.kids[1].words eq 'Start session'
     n.kids[1].opts['icon'] eq 'play'
-    n.kids[1].opts['tip'] eq 'Start session'
+    --- (its tip is the page's drawing's to tell, not gui's)
+    not ('tip' in n.kids[1].opts)
     gui.shows_of[n.kids[2]] eq 'both'
     --- (the primary one filled with the accent, the others quiet)
     not ('look' in n.kids[1].nums)
