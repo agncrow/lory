@@ -23,7 +23,8 @@
     python3 studio.py device serve         the helper alone, for a Studio's page that some site serves
 
 Nothing is installed or downloaded: the browser is this Mac's Chrome
-(LORY_CHROME names another), the cable tool is `adb` where one is installed,
+(LORY_CHROME names another), held to this machine and to the page it is given
+(`held_to`), the cable tool is `adb` where one is installed,
 and the rest is Python's own library. The headset tools only read, but for
 `open` (a page shown), `record` and `eval` (scripts run in the page shown)
 and `awake` (the headset's wear sensor answered for: `rest` gives it back).
@@ -275,8 +276,21 @@ def pages(port):
 
 # ---- this Mac's Chrome, headless ----
 
+def held_to(*pages):
+    """The words that hold a browser to this machine. It uses no proxy, and any other host, named or
+    numbered, is one it cannot find: what a page asks for elsewhere (a map's pictures) is refused
+    before anything is sent, and so are the browser's own requests to its makers. The hosts of
+    `pages`, addresses it is to open besides (an app that another machine serves), are let by."""
+    hosts = ['127.0.0.1', 'localhost']
+    for page in pages:
+        host = urllib.parse.urlsplit(page or '').hostname or ''
+        if re.fullmatch('[a-z0-9.:_-]+', host) and host not in hosts:
+            hosts.append(host)
+    return ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND' + ''.join(', EXCLUDE ' + h for h in hosts)]
+
+
 class Chrome:
-    def __init__(self, show=False, size=(1280, 900)):
+    def __init__(self, show=False, size=(1280, 900), at=''):
         if not os.path.exists(CHROME):
             raise Refused('no Chrome at %s (LORY_CHROME names another)' % CHROME)
         ended_with()
@@ -286,7 +300,7 @@ class Chrome:
         args = [CHROME, '--remote-debugging-port=0', '--user-data-dir=' + self.dir, '--no-first-run', '--no-default-browser-check',
                 '--disable-extensions', '--mute-audio', '--hide-scrollbars', '--window-size=%d,%d' % size, '--ignore-gpu-blocklist',
                 '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
-                'about:blank']
+                *held_to(at), 'about:blank']
         if not show:
             args.insert(1, '--headless=new')
         self.p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1075,7 +1089,7 @@ class Walked:
             except (OSError, ValueError) as e:
                 raise Refused('the walk\'s recording "%s" cannot be read: %s' % (name, e))
         try:
-            self.chrome = Chrome(show=args.show)
+            self.chrome = Chrome(show=args.show, at=at)
             self.tab = self.chrome.tab()
             self.tab.ask('Page.enable')
             self.tab.ask('Runtime.enable')

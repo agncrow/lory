@@ -114,7 +114,7 @@ def norm_tokens(words):
 class Swept:
     def __init__(self, args):
         self.args = args
-        self.chrome = studio.Chrome(show=args.show, size=(1400, 1000))
+        self.chrome = studio.Chrome(show=args.show, size=(1400, 1000), at=args.at)
         self.tab = self.chrome.tab()
         self.tab.ask('Page.enable')
         self.tab.ask('Runtime.enable')

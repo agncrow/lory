@@ -34,6 +34,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BUILD = os.path.join(ROOT, 'examples', 'icons', 'main_web')
 PICTURE = os.path.join(ROOT, 'tests', 'icons', 'icons.png')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 # (at 1600 wide a half holds four cells across, and the sheet is about 6,250
 # pixels tall)
 WIDE, TALL = 1600, 6400
@@ -93,7 +96,7 @@ def main():
         quiet.extensions_map = dict(quiet.extensions_map, **{'.wasm': 'application/wasm'})
         server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(quiet, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        dom = subprocess.run([CHROME, '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        dom = subprocess.run([CHROME, '--headless=new', *HELD, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                               f'--window-size={WIDE},{TALL}', f'--user-data-dir={folder}/profile',
                               '--virtual-time-budget=20000', '--dump-dom',
                               f'http://127.0.0.1:{port}/drive.html'],

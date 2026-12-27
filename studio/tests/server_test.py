@@ -23,6 +23,8 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import studio  # noqa: E402
+# (a headset that somebody has on this Mac's cable is asked nothing: there is no cable tool here)
+studio.ADB = ''
 
 OURS = {'X-Lory-Studio': '1'}
 

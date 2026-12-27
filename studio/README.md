@@ -34,7 +34,10 @@ held to the ones kept:
     python3 studio/studio.py walk studio/walks/scene.json
 
 Nothing is installed or downloaded: the browser is this machine's Chrome
-(`LORY_CHROME` names another), and the rest is Python's own library.
+(`LORY_CHROME` names another), and the rest is Python's own library. That
+browser reaches this machine and the page it is given, and nothing else:
+what a page asks for elsewhere (a map's pictures) is refused before it is
+sent, and so are the browser's own requests to its makers.
 
 ## The page
 
@@ -875,12 +878,13 @@ with `record`, `cost` and `profile` to say what happened there.
     studio/walks/scene.json   the scene example walked (scene.shots/: its pictures)
     studio/walks/controls_ar.json   the controls example walked in a headset that shows the room (controls_ar.shots/)
 
-Its tests. These six run with no `crow` and no design but their own, a
+Its tests. These seven run with no `crow` and no design but their own, a
 Chrome where it is said (with none, what needs it is skipped):
 
     studio/tests/server_test.py    who may ask the helper, a design's files read, written and removed, new projects
     studio/tests/socket_test.py    a browser's debugging socket, a browser and a headset's cable, each stood in for
     studio/tests/tools_test.py     the programs the helper runs, stood in for: their time, their end, two asked at once
+    studio/tests/held_test.py      no browser a test starts reaches past this machine (a Chrome)
     studio/tests/headset_test.py   the Studio's page, its headset, recordings and walks (a Chrome)
     studio/tests/conform_test.py   what conform.py lets by and what it does not, small pages held to a design (a Chrome)
     studio/tests/play_test.py      what play.py says held and what it says did not, a small page played (a Chrome)

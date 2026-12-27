@@ -55,6 +55,9 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 EXAMPLE = os.path.join(ROOT, 'examples', 'charts')
 BUILD = os.path.join(EXAMPLE, 'main_web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 WIDE, TALL = 1600, 1100
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm',
          '.json': 'application/json', '.png': 'image/png', '.css': 'text/css; charset=utf-8'}
@@ -216,7 +219,7 @@ class Chrome:
         if not os.path.exists(CHROME):
             raise Refused('no Chrome at %s (LORY_CHROME names another)' % CHROME)
         self.dir = tempfile.mkdtemp(prefix='lory-charts-')
-        args = [CHROME, '--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + self.dir, '--no-first-run',
+        args = [CHROME, '--headless=new', *HELD, '--remote-debugging-port=0', '--user-data-dir=' + self.dir, '--no-first-run',
                 '--no-default-browser-check', '--disable-extensions', '--mute-audio', '--hide-scrollbars',
                 '--window-size=%d,%d' % (WIDE, TALL), '--force-device-scale-factor=1', '--force-color-profile=srgb',
                 '--ignore-gpu-blocklist', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',

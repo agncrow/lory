@@ -82,7 +82,9 @@ part computes to one answer in both of Crow's modes (interpreted and
 compiled), builds every example for the web, drives a dozen of them in
 headless Chrome, and walks the 3D and headset examples in a made-up
 headset. What cannot run where it is run, such as the browser's checks
-without Chrome, is left out and named at the end.
+without Chrome, is left out and named at the end. No test reaches past the
+machine it runs on: the browser is held there, and the map's tiles are
+made up.
 
 ## License
 

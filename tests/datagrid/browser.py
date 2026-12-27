@@ -44,6 +44,9 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BUILD = os.path.join(ROOT, 'examples', 'datagrid', 'main_web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 DRIVER = """<!DOCTYPE html><html><head><title>datagrid</title>
 <style>html,body{margin:0;height:100%;background:#000}canvas{display:block;width:100vw;height:100vh}</style>
@@ -218,7 +221,7 @@ def main():
         # (the page runs in real time, as a reader's does, until it reports)
         chrome_said = os.path.join(folder, 'chrome.txt')
         with open(chrome_said, 'w') as err:
-            chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+            chrome = subprocess.Popen([CHROME, '--headless=new', *HELD, '--no-first-run', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                                        '--window-size=1400,1400', '--force-device-scale-factor=1',
                                        '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
                                        '--disable-backgrounding-occluded-windows', f'--user-data-dir={folder}/profile',

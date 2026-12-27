@@ -48,6 +48,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 WIDGET = os.path.join(ROOT, 'packages', 'kit', 'widgets', 'chart.js')
 STYLES = os.path.join(ROOT, 'packages', 'kit', 'css', 'kit.css')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 # the stand-in for crow.js: `refuse` while a start is refused; a program
 # given charts whose words hold `bad` stops, as Crow's own does, and draws
@@ -282,7 +285,7 @@ def main():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('LORY_PORT') or 0)), Quiet)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--window-size=800,800',
+        chrome = subprocess.Popen([CHROME, '--headless=new', *HELD, '--no-first-run', '--window-size=800,800',
                                    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
                                    '--disable-backgrounding-occluded-windows', f'--user-data-dir={folder}/profile',
                                    f'http://127.0.0.1:{server.server_address[1]}/'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

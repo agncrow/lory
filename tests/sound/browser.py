@@ -33,6 +33,9 @@ import threading
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILT = os.path.join(HERE, '..', '..', 'examples', 'sound', 'main_web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 WIDE, TALL = 900, 760
 
 WATCH = """<!doctype html><html><head><meta charset="utf-8"><title>sound check</title>
@@ -116,7 +119,7 @@ def main():
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=site))
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--no-default-browser-check',
+        chrome = subprocess.Popen([CHROME, '--headless=new', *HELD, '--no-first-run', '--no-default-browser-check',
                                    '--autoplay-policy=no-user-gesture-required', '--mute-audio',
                                    f'--window-size={WIDE + 20},{TALL + 20}', f'--user-data-dir={folder}/profile',
                                    f'http://127.0.0.1:{port}/watch.html'],

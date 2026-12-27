@@ -34,6 +34,9 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WEB = os.path.join(ROOT, 'packages', 'drawn', 'web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 # the stand-in for crow.js, and for the browser's sockets: each made is kept
 # in `stand.sockets`, opened, spoken through and lost by the check below
@@ -233,7 +236,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{server.server_address[1]}'
     try:
-        chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--window-size=800,800',
+        chrome = subprocess.Popen([CHROME, '--headless=new', *HELD, '--no-first-run', '--window-size=800,800',
                                    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
                                    '--disable-backgrounding-occluded-windows', f'--user-data-dir={folder}/profile',
                                    f'{base}/_drawn/a?tab=1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

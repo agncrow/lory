@@ -38,6 +38,9 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BUILD = os.path.join(ROOT, 'examples', 'geometry', 'main_web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 # The page drives the program by hand (`manual`): frames stepped, input given
 # between them, the drawing kept after each stage. The scene's box is the
@@ -137,7 +140,7 @@ def page_said(build, module, driver):
         quiet.extensions_map = dict(quiet.extensions_map, **{'.wasm': 'application/wasm'})
         server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(quiet, directory=folder))
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        dom = subprocess.run([CHROME, '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        dom = subprocess.run([CHROME, '--headless=new', *HELD, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                               '--window-size=900,700', f'--user-data-dir={folder}/profile',
                               '--virtual-time-budget=20000', '--dump-dom',
                               f'http://127.0.0.1:{port}/drive.html'],

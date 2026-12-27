@@ -47,6 +47,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, '..', '..', 'packages', 'window', 'web')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# (held to this machine: it uses no proxy, and any other host is one it cannot find, so neither the page nor the
+# browser itself sends anything out)
+HELD = ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']
 
 # ---- the site ----
 
@@ -465,7 +468,7 @@ def main():
             servers.append(http.server.ThreadingHTTPServer(('127.0.0.1', at), Handler))
             threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
         other['port'] = servers[1].server_address[1]
-        chrome = subprocess.Popen([CHROME, '--headless=new', '--no-first-run', '--no-default-browser-check',
+        chrome = subprocess.Popen([CHROME, '--headless=new', *HELD, '--no-first-run', '--no-default-browser-check',
                                    '--window-size=920,900', f'--user-data-dir={folder}/profile',
                                    f'http://127.0.0.1:{servers[0].server_address[1]}/watch.html'],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
