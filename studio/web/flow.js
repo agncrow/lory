@@ -1007,20 +1007,18 @@
       const desc = told[n];
       const lead = {};
       for (const [name, text] of Object.entries(f.files)) lead[name] = lead_of(text);
-      // (the inputs a test enters, in the order the file lists them)
-      const order = [];
-      for (const l of String(f.files['samples/inputs.yaml'] || '').split('\n')) { const m = /^\s+([A-Za-z0-9_-]+):/.exec(l); if (m) order.push(m[1]); }
       const elements = (desc.pages || []).flatMap((p) => p.elements || []);
       // (a number, and a table's row place, kept as a number: the file writes it plain; so is one the
       // file writes so, as what a dialog asks, which no element of the page is)
       let plain = {};
-      try { plain = (S.parse(f.files['samples/inputs.yaml'] || '') || {}).inputs || {}; } catch (e) { /* the reader says what is wrong with it */ }
+      try { plain = entered_in(S.parse(f.files['samples/inputs.yaml'] || '')); } catch (e) { /* the reader says what is wrong with it */ }
       const kept_as = (k, v) => { const e = elements.find((x) => x.id === k); return (e && (e.type === 'number' || e.type === 'table')) || typeof plain[k] === 'number' ? typed(v, 'number') : v; };
-      const inputs = {};
+      // (in the order the file lists them)
+      const inputs = {}, order = Object.keys(plain);
       for (const k of order) if (k in (desc.inputs || {})) inputs[k] = kept_as(k, desc.inputs[k]);
       for (const [k, v] of Object.entries(desc.inputs || {})) if (!(k in inputs)) inputs[k] = kept_as(k, v);
       F.apps[a.id] = {
-        at: a.at, desc, lead, inputs, has_inputs: 'samples/inputs.yaml' in f.files, journeys: {},
+        at: a.at, desc, lead, inputs, unsaid: order.filter((k) => !(k in inputs)), has_inputs: 'samples/inputs.yaml' in f.files, journeys: {},
         flows: (desc.flows || []).map((fl) => {
           // (a key of the reader's this page does not know: the flow kept by hand, and said so)
           const strange = unknown_keys(fl);
@@ -1060,19 +1058,31 @@
     // change keeps its lines and its quoting, as the file had them; a new page as this writer writes it)
     if (file.startsWith('pages/')) { const p = app.pages.find((x) => x.file === file); return !p ? null : (typeof p.text === 'string' && S.rewrite(p.text, { page: tidy_page(p.body) }, entry_lines)) || yaml({ page: tidy_page(p.body) }, false, lead); }
     if (A.journeys[file]) return A.journeys[file];
-    if (file === 'samples/inputs.yaml') return inputs_text((st.texts[app.at] || {})[file], A.inputs, lead);
+    if (file === 'samples/inputs.yaml') return inputs_text((st.texts[app.at] || {})[file], A.inputs, lead, A.unsaid);
     const fl = A.flows.find((x) => x.file === file);
     if (fl) return fl.kept ? fl.kept.text : parts_kept(fl, yaml(flow_file(fl.o, fl.order), true, lead));
     return null;
   }
-  // (what the tests enter, over the file's text: a value that did not change stays as the file writes it)
-  function inputs_text(text, inputs, lead) {
+  // (what samples/inputs.yaml holds: its entries stand under `inputs:`, or alone, as the reader takes both)
+  const entered_in = (v) => { const own = v && v.inputs !== undefined ? v.inputs : v; return own && typeof own === 'object' && !Array.isArray(own) ? own : {}; };
+  // (what the tests enter, over the file's text: a value that did not change stays as the file writes
+  // it. So does one the reader gave nothing of, in its place: `unsaid`, one no element has, and every
+  // one where it did not answer, as of a design with one file it cannot read)
+  function inputs_text(text, inputs, lead, unsaid) {
     let old = null;
     try { old = typeof text === 'string' ? S.parse(text) : null; } catch (e) { /* not read: written anew, which Save does not do over it */ }
     if (!old) return yaml({ inputs }, false, lead);
-    const was = old.inputs || {}, same_as = (k, v) => (Object.prototype.hasOwnProperty.call(was, k) && String(was[k]) === String(v) ? was[k] : v);
-    const now = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, same_as(k, v)]));
-    return S.rewrite(text, { ...old, inputs: now }, entry_lines);
+    const was = entered_in(old), had = Object.keys(was), same_as = (k, v) => (Object.prototype.hasOwnProperty.call(was, k) && String(was[k]) === String(v) ? was[k] : v);
+    const now = {}, stays = (k) => unsaid.includes(k) && !(k in inputs);
+    let i = 0; // (the file's entries gone past)
+    const past = (to) => { for (; i < had.length && (i < to || stays(had[i])); i++) if (stays(had[i])) now[had[i]] = was[had[i]]; };
+    for (const [k, v] of Object.entries(inputs)) {
+      past(had.indexOf(k));
+      now[k] = same_as(k, v);
+      if (had[i] === k || !(had[i] in inputs)) i++; // (itself, or the one it was called before)
+    }
+    past(had.length);
+    return S.rewrite(text, had.length && was === old ? now : { ...old, inputs: now }, entry_lines);
   }
   // (an entry changed or new in a file written over its text: its lines as this page's writer
   // writes them, at the file's place: `pad` before each, `lead` (a list item's dash) before the first)

@@ -10,7 +10,9 @@ kind of thing, leaves nothing behind that names or says the old one.
    Design page opened in a headless Chrome.
 2. COMMENTS: one thing of a flow changed, taken out or moved changes its own
    lines and no other's, and so does each value of each flow, changed in
-   turn, and one the tests enter; a comment stands with what is under it.
+   turn, and one the tests enter, whether they stand under `inputs:` or
+   alone, one the reader says nothing of staying where it is; a comment
+   stands with what is under it.
 3. ELEMENTS: a dialog, a switch a timer runs on, a table whose row is picked
    and an input are each given another id in Details. The flows, their steps
    and what the tests enter follow, the numbered parts of the dialog with it;
@@ -94,8 +96,14 @@ def made_ready(copy, other):
            ('    - { id: prices, shape: rows, reach: flow }\n    - { id: priced, shape: rows, reach: flow }\n', '    - { id: prices, shape: rows, reach: flow }   # for priced alone\n    # shown\n    - { id: priced, shape: rows, reach: flow }\n'))
     # (a column written the other way round, as a hand may)
     change(os.path.join(at, 'flows', 'list-things.yaml'), ('{ column: day, label: Day }', '{ label: Day, column: day }'))
-    change(os.path.join(at, 'samples', 'inputs.yaml'), ("  things-recount-dialog-1: 2\n", "  # (what is left, asked in a dialog)\n  things-recount-dialog-1: 2   # of the row picked\n"))
+    # (with it an entry no element has, of which the reader says nothing)
+    change(os.path.join(at, 'samples', 'inputs.yaml'), ("  things-recount-dialog-1: 2\n", "  # (for a page still to be made)\n  shelf-name: 'Oak'   # as typed\n  # (what is left, asked in a dialog)\n  things-recount-dialog-1: 2   # of the row picked\n"))
     change(os.path.join(other, 'design', 'app.yaml'), ('  id: kit-sample\n', '  id: %s\n' % OTHER))
+    # (the second app's stand alone in their file, not under `inputs:`, which the reader takes too)
+    entered = os.path.join(other, 'design', 'samples', 'inputs.yaml')
+    alone = studio.read(entered).replace('inputs:\n', '').replace('\n  ', '\n')
+    with open(entered, 'w', encoding='utf-8') as f:
+        f.write(alone)
 
 
 class Namer(Saver):
@@ -199,10 +207,12 @@ def comments(me, ck):
     after('a part taken out', 'o.asks = []', ('  # what is asked: the prices first\n  asks:\n' + prices + '\n    # the two of them together\n' + priced, ''))
     each = me.js('%s(%s)' % (EACH, json.dumps(APP)))
     ck.that(each['n'] > 400 and not each['bad'], 'each of %d values of the flows, changed in turn, changes its own line alone (%s)' % (each['n'], '; '.join(each['bad'][:4]) or 'none another'))
-    entered = me.on_disk('samples/inputs.yaml')
-    got = me.js('''(() => { const A = LoryFlow.state.apps[%s], was = A.inputs["things-recount-dialog-1"]; A.inputs["things-recount-dialog-1"] = 3;
-      try { return text_of(design.model.apps.find((a) => a.id === %s), "samples/inputs.yaml"); } finally { A.inputs["things-recount-dialog-1"] = was; } })()''' % (json.dumps(APP), json.dumps(APP)))
-    ck.that(got == entered.replace('dialog-1: 2 ', 'dialog-1: 3 '), 'a value the tests enter changes its own line alone%s' % differs(entered.replace('dialog-1: 2 ', 'dialog-1: 3 '), got))
+    # (the second app's entries stand alone in their file; the first's hold one the reader says nothing of)
+    for app, what in [(APP, 'a value the tests enter'), (OTHER, 'one of a file that holds nothing else')]:
+        entered = me.js('design.texts[design.model.apps.find((a) => a.id === %s).at]["samples/inputs.yaml"]' % json.dumps(app))
+        got = me.js('''(() => { const A = LoryFlow.state.apps[%s], was = A.inputs["things-recount-dialog-1"]; A.inputs["things-recount-dialog-1"] = 3;
+          try { return text_of(design.model.apps.find((a) => a.id === %s), "samples/inputs.yaml"); } finally { A.inputs["things-recount-dialog-1"] = was; } })()''' % (json.dumps(app), json.dumps(app)))
+        ck.that(got == entered.replace('dialog-1: 2', 'dialog-1: 3'), '%s changes its own line alone%s' % (what, differs(entered.replace('dialog-1: 2', 'dialog-1: 3'), got)))
     after('a new one', 'o.gives.push({ id: "more", shape: "rows", reach: "flow" })', ('    - { id: priced, shape: rows, reach: flow }\n', '    - { id: priced, shape: rows, reach: flow }\n    - { id: more, shape: rows, reach: flow }\n'))
 
 
