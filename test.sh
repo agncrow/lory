@@ -58,12 +58,14 @@ if [ -n "$linked" ] || [ -n "${MAGPIE:-}" -a -n "${MYNA:-}" ]; then
 else
     left_out+=("the design package's checks (Myna and Magpie are not linked in packages/kit/sample)")
 fi
-# (the kit sample's pages, as Build wrote them, are tested as the Studio
-# tests a page: from the app's folder, in a Myna workspace of their own)
+# (the kit sample's pages, as Build wrote them, and what its own tests ask
+# of them are tested as the Studio tests a page: from the app's folder, in
+# a Myna workspace of their own)
 if [ -n "$linked" ]; then
-    for file in packages/kit/sample/generated/*.co; do
+    for file in packages/kit/sample/generated/*.co packages/kit/sample/tests/*.co; do
         grep -q '^test ' "$file" || continue
-        step "kit sample: $(basename "$file"), from its folder" bash -c "cd packages/kit/sample && rm -rf .steps && mkdir .steps && trap 'rm -rf .steps' EXIT && MYNA_DATA=.steps/myna '$CROW' test 'generated/$(basename "$file")'"
+        inside="${file#packages/kit/sample/}"
+        step "kit sample: $inside, from its folder" bash -c "cd packages/kit/sample && rm -rf .steps && mkdir .steps && trap 'rm -rf .steps' EXIT && MYNA_DATA=.steps/myna '$CROW' test '$inside'"
     done
 else
     left_out+=("the kit sample's pages (Myna and Magpie are not linked in packages/kit/sample)")

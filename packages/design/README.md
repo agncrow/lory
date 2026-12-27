@@ -208,7 +208,11 @@ An action may instead start on a change of an input the flow takes
 (`trigger: { change: INPUT }`): Crow's `change = handler` on a bound input,
 run once the change is written (a select as it is moved, a field when it
 is left or Enter is pressed). One change, one action; a password's change
-starts none.
+starts none. Where the action refuses it (custom code that answers
+`error[...]`, a write that is refused, a reader who may not), a choice (a
+select, tabs, a radio, a slider, a tick) goes back to what it stood on, so
+that no page shows as set what was not; what is typed in a field stays as
+it was typed, to be mended.
 
 A write, change or remove, custom code or the frame's handler may say
 `clears: [INPUT ids]`: once it is done (never when it was refused) each
@@ -786,10 +790,11 @@ Where two questions are asked again by one press, one handler raises both.
 
 **A select's choices.** A select shows a column of an output as its
 choices (`{ element: q-kind, reads: kinds, column: option }`); Build writes
-`q_kind_choices[r_kinds]`, the column's values as text. A select whose
+a view of its own for it, `_q_kind[]`, its choices `q_kind_choices[asked]`,
+the column's values as text. A select whose
 component takes choices and that no flow shows "has no choices"; a column
 the question does not ask for is refused as for a stat. Tabs and a radio
-take their choices the same way (`q_kind_choices[r_kinds]`), and a
+take their choices the same way, and a
 pagination its pages (`{pages}` in its manifest); a radio with
 `trigger: { change: q-kind }` acts on the choice as it is made.
 
@@ -1012,7 +1017,7 @@ it answers, and gives no output of one row", "and O lists no C".
 **Tabs.** The kit's `tabs` is an input whose value is the tab shown: its
 tabs are a column of an output, as a select's choices are (`{ element:
 m-tab, reads: tabs, column: option }`), its first tab its `default` in
-`takes` (Build writes `m_tab_choices[r_tabs]`, as for a select), and a
+`takes` (Build writes `m_tab_choices[asked]`, as for a select), and a
 part is shown while it holds one (`while: { holds: m-tab,
 is: Versions }`, any input and value alike). The checker: "holds a value,
 which the flow does not take as an input", "and says none". Where a part is shown
@@ -1081,8 +1086,9 @@ reads O, which is not one row".
 ```
 
 `picked` and `unpicked` name a table the flow takes as a row; `rows` and
-`no-rows` an output of rows the flow asks or gives (an output that could
-not be asked has no rows). Build writes a derive `<element>_showing` and a
+`no-rows` an output of rows the flow asks or gives (one that could not be
+asked has neither rows nor none: "Not asked", below). Build writes a derive
+`<element>_showing` and a
 view that draws nothing while it is false; a group whose every element is
 shown while something holds is drawn only while one is. A show that says
 only `while:` reads nothing (a button, words); a step that says it changes
@@ -1121,6 +1127,29 @@ while "X": ...", "a row of T is picked, which no flow of the page takes as
 a row", "I holds a value, which no flow of the page takes as an input",
 "O has rows, which nothing gives", "which is one value, not rows", "and is
 a dialog, open while its parts are shown".
+
+**Not asked.** A question may fail: a table that cannot be read, a door
+that does not answer, custom code that answers `error[...]`. Whatever a
+page draws from its output says so where it stands, by the output's name,
+and the reason is under the pointer: "days could not be asked". That is
+every element that reads one: a table, a chart, a list, a trace's spans,
+tiles and code cells, a figure or a line of words (of the output, or of
+the row picked in a table whose question failed), an input whose choices it
+gives, a slider whose ends it gives, and a dialog or a drawer handed the
+row. A button whose words it gives says its label. The rest of the page is
+drawn as it is, and an element keeps its id.
+
+What is shown `while:` such an output has rows, or has none, is told
+neither: the first element of a group that names it says it could not be
+asked, in its place, and the group's others that name it are not drawn (a
+page that said "No runs yet" would say what is not so, and one that drew
+none of them would not say why). A group that names it itself is drawn as
+its card with those words alone. A layer is not opened to say it: they
+stand on the page, where the layer does, until something else opens it.
+Tiles whose bars or cells could not be asked say so, tile by tile, the
+others drawn; a candle chart whose marks could not be draws its bars, and
+says it beside its title. An output an action gives is no question of the
+page: until the action has run it has no rows.
 
 **A group's columns read from an output.** A group laid as a grid may take
 how many columns it has from what a flow gives, a number in the first row
@@ -1706,7 +1735,8 @@ something of the page is drawn by it). Then:
   editor may.");
 - an input whose change starts an action (`trigger: { change }`: a select,
   tabs, a slider) stays as it is, since what it holds is read by every flow
-  that takes it: the action is refused at its handler (next);
+  that takes it: the action is refused at its handler (next), which puts a
+  choice back to what it stood on;
 - the server's refusal, whatever the page sends: a write, change or
   remove goes through `table_rows.written_by[access.app_role,
   <flow>_may_run[], ...]` in `design.rows`, which writes nothing for a
