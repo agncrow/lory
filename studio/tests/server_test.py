@@ -18,6 +18,7 @@ import threading
 import time
 import tracemalloc
 import unittest
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -204,6 +205,53 @@ class DesignFiles(Served):
         self.assertEqual(self.ask('/spec/write', {'at': 0, 'name': 'pages/home.yaml', 'text': 'x'})[0], 409)
         self.assertEqual(self.ask('/spec/query', {'at': 0, 'name': 'queries/one.sql', 'text': 'x'})[0], 409)
         self.assertFalse(os.path.exists(os.path.join(self.folder, 'app')))
+
+
+class AnotherDesign(Served):
+    """The Studio started again on other designs while a page of the first stands open: its number is another's now."""
+
+    def setUp(self):
+        super().setUp()
+        self.first, self.design = self.design, os.path.join(self.folder, 'other', 'design')
+        self.put('app.yaml', 'application:\n  id: other\n')
+        self.put('pages/home.yaml', 'page:\n  id: home\n  label: The other\'s\n')
+
+        class Tools:
+            run = describe = lambda self, design, *more: {'design': design}
+        self.tools = Tools()
+
+    def on(self, *designs):
+        self.server = studio.serving('', 0, studio.Headset(), list(designs), self.tools)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def asked(self):
+        """What each ask of design 0, read from the first's folder, is answered."""
+        mine = {'at': 0, 'of': self.first}
+        got = {path: self.ask(path, body) for path, body in (('/spec/write', dict(mine, name='pages/home.yaml', text='mine')), ('/spec/query', dict(mine, name='queries/one.sql', text='mine')),
+                                                             ('/flow/run', mine), ('/spec/remove', dict(mine, name='pages/home.yaml')))}
+        of = '?at=0&of=' + urllib.parse.quote(self.first)
+        return dict(got, **{path: self.ask(path + of + '&name=app.yaml') for path in ('/spec/all', '/spec/kit', '/spec/read', '/spec/queries', '/flow/describe')})
+
+    def test_an_ask_that_names_a_folder_not_open_now_is_refused(self):
+        self.on(self.design)
+        for path, (code, said) in self.asked().items():
+            self.assertEqual(code, 409, path)
+            self.assertIn(self.first, said, path)
+        self.assertIn('The other\'s', studio.read(os.path.join(self.design, 'pages', 'home.yaml')))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.folder, 'other'))), ['design'])
+
+    def test_and_is_answered_for_that_folder_wherever_it_stands_in_the_list(self):
+        self.on(self.design, self.first)
+        for path, (code, said) in self.asked().items():
+            self.assertEqual(code, 200, (path, said))
+            self.assertNotIn(os.path.dirname(self.design), json.dumps(said), path)
+            self.assertNotIn('id: other', json.dumps(said), path)
+        self.assertIn('The other\'s', studio.read(os.path.join(self.design, 'pages', 'home.yaml')))
+        self.assertEqual(os.listdir(os.path.join(self.first, 'pages')), [])
+        self.assertEqual(studio.read(os.path.join(self.folder, 'app', 'queries', 'one.sql')), 'mine')
 
 
 class NewProjects(unittest.TestCase):

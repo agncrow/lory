@@ -540,6 +540,21 @@ class Projects:
         with self.lock:
             return list(self.spec)
 
+    def of(self, at, folder=''):
+        """The design an ask is of: the one at its place in the list, or the FOLDER the page read it
+        from, where the ask says that too, wherever it stands now. A page left open while the Studio is
+        started again on other designs knows the places of the old ones: what it saves is none of theirs."""
+        listed = self.listed()
+        if folder:
+            for one in listed:
+                if os.path.realpath(one) == os.path.realpath(folder):
+                    return one
+            raise Refused('this Studio does not have %s open now: nothing there is read or written until it is opened again' % folder)
+        try:
+            return listed[int(at)]
+        except (ValueError, IndexError, TypeError):
+            raise Refused('there is no design folder ' + str(at))
+
     def offered(self):
         """What the New project screen offers: where a project is made, the workspaces, the device types."""
         found = []
@@ -689,11 +704,10 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                 return self.send(403, 'the helper answers the Studio\'s page of this Mac only')
             if not spec and path != '/spec/list':
                 return self.send(409, 'no design folder was named: python3 studio.py serve --spec FOLDER (once an application), or a project made or opened')
+            def design(at):
+                return projects.of(at, str(body.get('of') or query.get('of', [''])[0]))
             def folder_of(at):
-                try:
-                    root = os.path.realpath(spec[int(at)])
-                except (ValueError, IndexError):
-                    raise Refused('there is no design folder ' + str(at))
+                root = os.path.realpath(design(at))
                 # (a project moved or thrown away while a page still shows
                 # it: a Save would make its folder again, with one file in it)
                 if not os.path.isdir(root):
@@ -727,21 +741,14 @@ def handler(build, headset, spec=(), tools=None, projects=None):
                     # (every .yaml of design N in one answer, read only:
                     # the page opens in one request a design, not one a file)
                     at = query.get('at', ['0'])[0]
-                    try:
-                        one = spec[int(at)]
-                    except (ValueError, IndexError):
-                        raise Refused('there is no design folder ' + str(at))
+                    one = design(at)
                     out = {'folder': one, 'files': {name: text_of(at, name) for name in yaml_files(one)}}
                     # (and the kit's manifests: what the page's palette and
                     # property panel offer, read from them, never listed in
                     # the page's own code)
                     out['kit'] = kit_files(one)
                 elif path == '/spec/kit':
-                    try:
-                        one = spec[int(query.get('at', ['0'])[0])]
-                    except (ValueError, IndexError):
-                        raise Refused('there is no design folder ' + query.get('at', ['0'])[0])
-                    out = kit_files(one)
+                    out = kit_files(design(query.get('at', ['0'])[0]))
                 elif path == '/spec/queries':
                     # (the app's queries: queries/*.sql beside its design,
                     # what an import of data.yaml reads its source with)
@@ -810,10 +817,7 @@ def handler(build, headset, spec=(), tools=None, projects=None):
             if tools is None:
                 return self.send(409, 'the helper was given no design package')
             def design(at):
-                try:
-                    return spec[int(at)]
-                except (ValueError, IndexError, TypeError):
-                    raise Refused('there is no design folder ' + str(at))
+                return projects.of(at, str(body.get('of') or query.get('of', [''])[0]))
             try:
                 if path == '/flow/describe':
                     one = design(query.get('at', ['0'])[0])

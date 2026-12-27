@@ -48,7 +48,13 @@ window.design = st;
 
 // ---- the helper ----
 
+// (the folder each design was read from, by its number: an ask of a design says both, `at` and `of`, as a
+// helper started again on other designs while this page stood open gives the number to another of them)
+let FOLDERS = [];
 async function helper(path, body) {
+  const of = FOLDERS[body ? body.at : (/[?&]at=(\d+)/.exec(path) || [])[1]];
+  if (of && body) body = { ...body, of };
+  else if (of && !/[?&]of=/.test(path)) path += '&of=' + encodeURIComponent(of);
   const r = await fetch(HELPER + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Lory-Studio': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!r.ok) throw new Error(await r.text());
   return r;
@@ -68,15 +74,16 @@ async function load(want) {
   // (a design is read in one answer)
   const folders = await Promise.all(listed.folders.map(async (f, at) => {
     let files = null, kit = null;
+    const one = '?at=' + at + '&of=' + encodeURIComponent(f.folder);
     try {
-      const all = await (await helper('/spec/all?at=' + at)).json();
+      const all = await (await helper('/spec/all' + one)).json();
       if (all && all.files) { files = all.files; kit = all.kit || null; }
     } catch (e) { /* read a file at a time, below */ }
     // (the kit's manifests beside the design: what the palette and the property panel offer)
-    if (!kit) { try { kit = await (await helper('/spec/kit?at=' + at)).json(); } catch (e) { /* a helper with no kit */ } }
+    if (!kit) { try { kit = await (await helper('/spec/kit' + one)).json(); } catch (e) { /* a helper with no kit */ } }
     if (!files) {
       files = {};
-      const read = await Promise.all(f.files.map(async (name) => (await helper('/spec/read?at=' + at + '&name=' + encodeURIComponent(name))).text()));
+      const read = await Promise.all(f.files.map(async (name) => (await helper('/spec/read' + one + '&name=' + encodeURIComponent(name))).text()));
       f.files.forEach((name, i) => { files[name] = read[i]; });
     }
     const ordered = {};
@@ -84,6 +91,7 @@ async function load(want) {
     return { at, folder: f.folder, files: ordered, kit };
   }));
   st.model = S.build(folders);
+  FOLDERS = folders.map((f) => f.folder);
   st.texts = {}; // (each design's files as they were read, or written since: the Data page changes data.yaml and samples/ over them)
   for (const f of folders) st.texts[f.at] = f.files;
   st.met.clear();

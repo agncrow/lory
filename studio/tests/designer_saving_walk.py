@@ -28,13 +28,16 @@ nothing on disk that the page has not read is written over unseen.
 7. The page opened again on a data.yaml that a hand broke: a table is added
    and saved twice, and the broken file stands as it was. A design with a
    file that is no text: the status says it is not read.
-8. A copy of the project opened beside it, whose application has the same id,
+8. The helper stopped and started again on another project while the page
+   stands open with work not saved: Save writes nothing there and says so, and
+   writes the page's own once its project is open again, wherever in the list.
+9. A copy of the project opened beside it, whose application has the same id,
    is said and not shown: a flow changed and saved is the project's own, and
    the copy stands as it was.
-9. The page opened with `?helper=` asks the helper it names where that is
+10. The page opened with `?helper=` asks the helper it names where that is
    one of this machine, and never another's, whose answers it would show and
    frame as its own helper's.
-10. The helper and Chrome are stopped; the copy is kept, and its place said.
+11. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -347,6 +350,30 @@ def cannot_be_read(me, ck, go):
     ck.that('not read' in me.status(), 'a file that is no text: the status says the design is not read (%s)' % me.status()[:90])
 
 
+def started_again(me, ck, again):
+    """The Studio started again on another project while the page stands open, then on both."""
+    two = os.path.join(os.path.dirname(me.copy), 'another project')
+    subprocess.run(['cp', '-R', '-P', me.copy, two], check=True)
+
+    def held():
+        return {n: studio.read(os.path.join(two, 'design', n)) for n in studio.yaml_files(os.path.join(two, 'design'))}
+    theirs = held()
+    me.element('clock', 'clock-on')
+    me.type('props.label', 'Counting, for this project alone')
+    me.new_page('Only here')
+    me.js('add_element("text")')
+    mine = sorted(me.to_save())
+    again(two)
+    first, second = me.save(), me.save()
+    ck.that(held() == theirs, 'the Studio started again on another project: nothing of this page\'s is written into it')
+    ck.that(first.startswith('not saved') and me.copy in first and second.startswith('not saved') and sorted(me.to_save()) == mine, 'and the status says whose is not open (%s)' % first[-170:])
+    again(two, me.copy)
+    said = me.save()
+    ck.that('Counting, for this project alone' in me.on_disk('pages/clock.yaml') and 'id: only-here' in me.on_disk('pages/only-here.yaml') and not me.to_save(), 'its own open again, second in the list, it is saved there (%s)' % said)
+    ck.that(held() == theirs, 'and the other stands as it was')
+    again(me.copy)
+
+
 def copy_beside(me, ck, go):
     """A copy of the project opened beside it: two designs of one application id."""
     flow, two = 'flows/add-thing.yaml', os.path.join(os.path.dirname(me.copy), 'a copy beside it')
@@ -440,10 +467,17 @@ def main():
                 me.wait('!!(window.design.model && window.LoryFlow && Object.values(LoryFlow.state.apps).some((x) => x.desc))', 90, 'the design')
             me.begin(copy)
 
+        def again(first, *beside):
+            # (the helper stopped and started on the same port, as the page knows it)
+            nonlocal helper
+            stop_helper(helper)
+            helper, _ = start_helper(first, a.crow, os.path.abspath(a.tools), a.drawn, beside, port)
+
         go()
         me.wait(OPENED, 60, 'the flows')
         for name, part in [('changed while it is written', lambda: changed_while_written(me, ck)), ('made again', lambda: made_again(me, ck)), ('another hand', lambda: another_hand(me, ck)),
-                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('a copy beside', lambda: copy_beside(me, ck, go)), ('a helper named', lambda: helper_named(me, ck, go)),
+                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('started again', lambda: started_again(me, ck, again)),
+                           ('a copy beside', lambda: copy_beside(me, ck, go)), ('a helper named', lambda: helper_named(me, ck, go)),
                            ('cannot be read', lambda: cannot_be_read(me, ck, go))]:
             try:
                 part()

@@ -462,7 +462,11 @@ measures over it and none of its controls (the Design page frames it so).
 `?flow=APP.FLOW` opens the page on a flow; `?theme=light` draws the page light;
 `?helper=` names the helper to ask, one of this machine alone (`localhost`,
 `127.0.0.1`, `[::1]`): any other address is left aside.
-The helper's asks for it (header `X-Lory-Studio: 1`):
+The helper's asks for it (header `X-Lory-Studio: 1`). A design is named by
+its place in the list, `at`; the page says its folder too, `of` (in the
+address, or in the body of a POST), and is answered for that folder wherever
+it stands in the list, or refused where it is not open: a page left open
+while the Studio is started again on other designs writes into none of them.
 
     GET  /spec/list                      the designs open: {folders: [{folder, files}]}
     GET  /spec/all?at=N                  every .yaml of design N in one answer: {folder, files: {name: text}, kit}
