@@ -48,8 +48,10 @@ use motion
 ---                      only while the pointer is over it (`arrows_on_hover`)
 ---   initial            the slide it starts on (0)
 ---   rtl, vertical, vertical_swiping
----                      right to left; slides one above another; swiped up
----                      and down
+---                      right to left: the first slide at the right, the
+---                      next to its left, the dots so too (a slide's number
+---                      is its place in the list either way); slides one
+---                      above another; swiped up and down
 ---   adaptive_height    as tall as the slide shown
 ---   lazy               slides drawn only once near: 'ondemand', or one more
 ---                      a second outwards too: 'progressive' ('': all)
@@ -314,16 +316,51 @@ fn _lazy_right[k]
         return (s.show - 1) / 2 + 1 + _one_if[_int_of[s.padding] gt 0]
     s.show
 
+--- a slide's own number, from the index of a slot of the track (a clone's
+--- is its slide's); -1 where no slide stands there
+fn _own_number[k, index]
+    if index gte 0 and index lt k.count
+        return index
+    if k.count eq 0 or not k.s.infinite
+        return -1
+    ((index % k.count) + k.count) % k.count
+
 --- the slides near `current` not yet loaded
 fn _on_demand[k, current, loaded]
     out = _no_ints[]
-    i = current - _lazy_left[k]
-    last = current + _lazy_right[k]
-    while i lt last
-        if not (i in loaded)
-            out = push[out, i]
-        i = i + 1
+    for i in range[current - _lazy_left[k], current + _lazy_right[k]]
+        one = _own_number[k, i]
+        if one gte 0 and not (one in loaded) and not (one in out)
+            out = push[out, one]
     out
+
+--- the slides in sight at `at` ms loaded too: more of them than `show`
+--- are, where each is as wide as it is, where the last page is filled by
+--- the slides before it, and while the track is dragged or moves
+fn _sighted[k, at]
+    s = k.s
+    if s.lazy eq '' or s.fade
+        return k
+    pad = _padding_px[s, k.list_width]
+    room = k.list_width
+    if s.vertical
+        room = k.slide_height * s.show + 2.0 * pad
+    from = pad + track_drawn[k, at]
+    loaded = k.loaded
+    for index in _order[k]
+        long = _slot_wide[k, index]
+        if s.vertical
+            --- (one not drawn yet is as tall as the first)
+            long = _own[k.heights, index, k.count]
+            if long lte 0.0
+                long = k.slide_height
+        one = _own_number[k, index]
+        if long gt 0.0 and from + long gt 0.5 and from lt room - 0.5 and one gte 0 and not (one in loaded)
+            loaded = push[loaded, one]
+        from = from + long
+    k = _tell_loaded[k, loaded]
+    k.loaded = loaded
+    k
 
 fn _joined[xs, ys]
     out = xs
@@ -331,18 +368,14 @@ fn _joined[xs, ys]
         out = push[out, y]
     out
 
---- the slides to the right of the shown one and to its left
+--- the slides after the shown one and before it
 fn _on_right[k]
     s = k.s
     if s.center
         right = (s.show - 1.0) / 2.0 + 1.0
         if _int_of[s.padding] gt 0
             right = right + 1.0
-        if s.rtl and s.show % 2 eq 0
-            right = right + 1.0
         return right
-    if s.rtl
-        return 0.0
     s.show - 1.0
 
 fn _on_left[k]
@@ -351,11 +384,9 @@ fn _on_left[k]
         left = (s.show - 1.0) / 2.0 + 1.0
         if _int_of[s.padding] gt 0
             left = left + 1.0
-        if not s.rtl and s.show % 2 eq 0
+        if s.show % 2 eq 0
             left = left + 1.0
         return left
-    if s.rtl
-        return s.show - 1.0
     0.0
 
 --- which way a slide lies from the one shown, the short way round
@@ -368,8 +399,8 @@ fn _sibling[k, target, current]
         return 'right'
     'left'
 
---- the track's slides in the order they stand, by index (a clone's below 0
---- or past the last), reversed right to left
+--- the track's slides in the order they stand from its beginning (its
+--- right end, right to left), by index (a clone's below 0 or past the last)
 fn _order[k]
     s = k.s
     n = k.count
@@ -389,15 +420,7 @@ fn _order[k]
     while i lt n
         out = push[out, i]
         i = i + 1
-    out = _joined[out, post]
-    if s.rtl
-        back = _no_ints[]
-        i = len[out] - 1
-        while i gte 0
-            back = push[back, out[i]]
-            i = i - 1
-        return back
-    out
+    _joined[out, post]
 
 --- a slide's own width and height, by its index (a clone's are its slide's)
 fn _own[xs, index, n]
@@ -428,6 +451,17 @@ fn _along[k, order, at]
             x = x + _slot_wide[k, order[i]]
         i = i + 1
     x
+
+--- how long all the slides are, once round
+fn _turn_long[k]
+    long = 0.0
+    if k.s.variable
+        for i in range[k.count]
+            long = long + _slot_wide[k, i]
+        return long
+    if k.s.vertical
+        return k.count * k.slide_height
+    k.count * k.slide_width
 
 --- the offset of the track that shows slide `index`
 fn _track_left[k, index]
@@ -557,10 +591,7 @@ fn _swiped_count[k]
         i = i + 1
     if not found
         return 0
-    from = k.current
-    if s.rtl
-        from = k.count - k.current
-    crossed = abs[reached - from]
+    crossed = abs[reached - k.current]
     if crossed eq 0
         return 1
     crossed
@@ -568,7 +599,8 @@ fn _swiped_count[k]
 --- ---- the carousel's state, made and changed ----
 
 fn _fresh[s, count, wide, heights, widths, at]
-    Carousel[_resolved[s, count], count, s.initial, s.initial, false, '', false, false, false, false, false, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, false, true, 0.0, 0.0, wide, 0.0, -1.0, _no_ints[], true, true, _unsent[], _no_timers[], 0, 0, 0, 0, false, _no_callbacks[], _no_told[], _no_ints[], widths, heights, at, false, false, 0.0, at, _no_floats[], at, '', '', false, false]
+    first = _first_shown[_resolved[s, count], count]
+    Carousel[_resolved[s, count], count, first, first, false, '', false, false, false, false, false, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, false, true, 0.0, 0.0, wide, 0.0, -1.0, _no_ints[], true, true, _unsent[], _no_timers[], 0, 0, 0, 0, false, _no_callbacks[], _no_told[], _no_ints[], widths, heights, at, false, false, 0.0, at, _no_floats[], at, '', '', false, false]
 
 --- something told at the carousel's time
 fn _tell[k, what, a, b]
@@ -780,6 +812,14 @@ fn _called_back[k, cb]
         return k
     k
 
+--- the slide a carousel begins on: the one asked for, or the last there is;
+--- where it does not go round, no further on than its last move takes it
+fn _first_shown[s, count]
+    at = _clamp[s.initial, 0, max[0, count - 1]]
+    if not s.infinite and not s.fade and not s.center
+        at = min[at, max[0, count - s.show]]
+    at
+
 --- the sizes measured afresh, the slide shown kept and its slides near
 --- loaded, the track set there where `track`; `mount`: as the carousel is first drawn, at its
 --- initial slide
@@ -800,9 +840,8 @@ fn _updated[k, track, after_it, mount]
         k.slide_height = _own[k.heights, 0, k.count]
     k.list_height = k.slide_height * s.show
     if mount
-        k.current = s.initial
-        if s.rtl
-            k.current = k.count - 1 - s.initial
+        k.current = _first_shown[s, k.count]
+        k.target = k.current
         k.loaded = _no_ints[]
     k.loaded = _joined[k.loaded, _on_demand[k, k.current, k.loaded]]
     if k.autoplaying eq '' and s.autoplay and not mount
@@ -923,6 +962,9 @@ fn _slide_to[k, index, still]
     n = k.count
     if n eq 0
         return k
+    if s.infinite and (index lt 0 - n or index gte 2 * n)
+        --- (further than once round: the slide it comes to)
+        index = ((index % n) + n) % n
     animation = index
     target = index
     if not s.infinite
@@ -980,6 +1022,12 @@ fn _slide_to[k, index, still]
         if animation_left eq final_left
             animation = final
         animation_left = final_left
+    else if animation lt 0
+        --- (the way round: to where what it will stand at is a turn before,
+        --- or after, so that nothing jumps as it is set there)
+        animation_left = final_left + _turn_long[k]
+    else if animation gte n
+        animation_left = final_left - _turn_long[k]
     loaded = k.loaded
     if s.lazy ne ''
         loaded = _joined[loaded, _on_demand[k, animation, k.loaded]]
@@ -1097,34 +1145,28 @@ fn _paused[k, how]
             k.dirty = true
     k
 
---- autoplay's tick: a move on, the other way right to left; none at the end
---- of a carousel that does not wrap
+--- autoplay's tick: a move on; none at the end of a carousel that does not
+--- wrap
 fn _played[k]
-    s = k.s
-    if s.rtl
-        return _slide_to[k, k.current - s.scroll, false]
     if _can_go_next[k, k.current]
-        return _slide_to[k, k.current + s.scroll, false]
+        return _slide_to[k, k.current + k.s.scroll, false]
     k
 
 --- one more slide loaded each way from the one shown, each second, until
 --- all are
 fn _progressive[k]
     more = _no_ints[]
-    i = k.current
-    going = true
-    while going and i lt k.count + _pre[k]
-        if not (i in k.loaded)
-            more = push[more, i]
-            going = false
-        i = i + 1
-    i = k.current - 1
-    going = true
-    while going and i gte 0 - _pre[k]
-        if not (i in k.loaded)
-            more = push[more, i]
-            going = false
-        i = i - 1
+    for way in [1, -1]
+        going = true
+        i = k.current
+        steps = 0
+        while going and steps lt k.count
+            one = _own_number[k, i]
+            if one gte 0 and not (one in k.loaded) and not (one in more)
+                more = push[more, one]
+                going = false
+            i = i + way
+            steps = steps + 1
     if len[more] gt 0
         k.loaded = _joined[k.loaded, more]
         k.dirty = true
@@ -1178,8 +1220,6 @@ fn _swipe_move[k, x, y]
     way = -1.0
     if x gt k.start_x
         way = 1.0
-    if s.rtl
-        way = 0.0 - way
     if s.vertical_swiping
         way = -1.0
         if y gt k.start_y
@@ -1196,8 +1236,6 @@ fn _swipe_move[k, x, y]
                 k = _tell_words[k, 'edge', direction]
                 k.edge_dragged = true
     dragged = from + length * way
-    if not s.vertical and s.rtl
-        dragged = from - length * way
     if s.vertical
         dragged = from + length * (k.list_height / k.list_width) * way
     if s.vertical_swiping
@@ -1360,6 +1398,9 @@ fn _clicked[k]
 fn pointed[k, what, device, x, y, at]
     k = advanced[k, at]
     s = k.s
+    if s.rtl
+        --- (right to left, a drag to the right goes on)
+        x = 0.0 - x
     if s.plain or s.unmoved or not s.touch_move
         return _committed[k]
     if what eq 'down'
@@ -1449,6 +1490,7 @@ fn dots_of[k]
     else
         count = 0 + ceil[(n - s.show + 0.0) / s.scroll] + 1
     active = -1
+    passed = -1
     i = 0
     while i lt count
         right = (i + 1) * s.scroll - 1
@@ -1457,12 +1499,16 @@ fn dots_of[k]
         left = right - (s.scroll - 1)
         if not s.infinite
             left = _clamp[left, 0, n - 1]
-        on = k.current eq left
         if s.infinite
-            on = k.current gte left and k.current lte right
-        if on and active lt 0
+            if k.current gte left and k.current lte right and active lt 0
+                active = i
+        else if k.current gte left and left gt passed
+            --- (between two dots' slides, the one it has passed)
             active = i
+            passed = left
         i = i + 1
+    if not s.infinite and not _can_go_next[k, k.current]
+        active = count - 1
     Dots[count, active]
 
 --- whether the arrows are shown, and each is pressable
@@ -1479,18 +1525,15 @@ fn next_off[k]
 fn _slot_of[k, index, loaded]
     s = k.s
     n = k.count
-    at = index
-    if s.rtl
-        at = n - 1 - index
-    cloned = at lt 0 or at gte n
+    cloned = index lt 0 or index gte n
     active = false
     center = false
     if s.center
         half = s.show / 2
-        center = (at - k.current) % n eq 0
-        active = at gt k.current - half - 1 and at lte k.current + half
+        center = (index - k.current) % n eq 0
+        active = index gt k.current - half - 1 and index lte k.current + half
     else
-        active = k.current lte at and at lt k.current + s.show
+        active = k.current lte index and index lt k.current + s.show
     focused = k.target
     if k.target lt 0
         focused = k.target + n
@@ -1501,14 +1544,12 @@ fn _slot_of[k, index, loaded]
         alpha = 0.0
         if k.current eq index
             alpha = 1.0
-    Slot[index, active, center, cloned, at eq focused, loaded, alpha]
+    Slot[index, active, center, cloned, index eq focused, loaded, alpha]
 
 --- the track's slides, in the order they stand
 fn slots_of[k]
     s = k.s
     n = k.count
-    first = k.current - _lazy_left[k]
-    last = k.current + _lazy_right[k]
     lazy = s.lazy ne ''
     pre = _no_slots[]
     mid = _no_slots[]
@@ -1520,34 +1561,22 @@ fn slots_of[k]
         mid = push[mid, _slot_of[k, i, loaded]]
         if cloned
             if n - i lte _pre[k]
-                key = 0 - (n - i)
-                if key gte first
-                    loaded = true
-                pre = push[pre, _slot_of[k, key, loaded]]
+                pre = push[pre, _slot_of[k, i - n, loaded]]
             if i lt _pre[k]
-                key = n + i
-                if key lt last
-                    loaded = true
-                post = push[post, _slot_of[k, key, loaded]]
+                post = push[post, _slot_of[k, n + i, loaded]]
         i = i + 1
     out = pre
     for one in mid
         out = push[out, one]
     for one in post
         out = push[out, one]
-    if s.rtl
-        back = _no_slots[]
-        i = len[out] - 1
-        while i gte 0
-            back = push[back, out[i]]
-            i = i - 1
-        return back
     out
 
 --- where the track stands, as the track's style says it (0 for a
---- fade's, which has none), and whether it moves there; an offset that is
---- no number (a centred slide of its own width past the track's end) is
---- a transform the browser ignores, so the track stands at 0
+--- fade's, which has none; from the right side, right to left), and
+--- whether it moves there; an offset that is no number (a centred slide of
+--- its own width past the track's end) is a transform the browser ignores,
+--- so the track stands at 0
 fn track_left[k]
     if not k.transform or k.left ne k.left
         return 0.0
@@ -1657,8 +1686,9 @@ fn carousel[c, id, slides, s]
             kept.down = false
         else
             kept.pressed = _pressed_on[kept.pressed]
-            gone = _gone_to[seen, kept.pointer, kept.device, k.start_x, k.start_y, lory.px[c]]
-            if abs[gone[0]] gt 10.0 or (s.vertical_swiping and abs[gone[1]] gt 10.0)
+            gone = _gone_to[seen, kept.pointer, kept.device, kept.press_x, kept.press_y, lory.px[c]]
+            --- (where nothing is dragged, a press is a press)
+            if k.dragging and (abs[gone[0]] gt 10.0 or (s.vertical_swiping and abs[gone[1]] gt 10.0))
                 kept.pressed = _dragged_off[kept.pressed]
     sizes = recall[_sizes_key[id], _no_sizes[]]
     wide = s.wide
@@ -1684,6 +1714,7 @@ fn carousel[c, id, slides, s]
             k.heights = heights
             k.widths = widths
         kept.k = _carried[k, at]
+    kept.k = _sighted[kept.k, at]
     remember[_kept_key[id], kept]
     tree = _drawn_carousel[c, id, slides, kept, sizes, at]
     if s.wide gt 0.0
@@ -1762,11 +1793,20 @@ fn _told_out[d, id, k]
         if one.what eq 'after'
             d.told = push[d.told, gui.Event[id, 'settle', '', one.a + 0.0]]
         if one.what eq 'swipe' or one.what eq 'edge'
-            d.told = push[d.told, gui.Event[id, one.what, one.words, 0.0]]
+            d.told = push[d.told, gui.Event[id, one.what, _way_seen[one.words, k.s.rtl], 0.0]]
         if one.what eq 'lazy'
             d.told = push[d.told, gui.Event[id, 'load', _listed[one.slides], len[one.slides] + 0.0]]
         i = i + 1
     d
+
+--- the way a swipe went, as the reader sees it: right to left, the
+--- carousel's own left and right are the other way round
+fn _way_seen[way, rtl]
+    if rtl and way eq 'left'
+        return 'right'
+    if rtl and way eq 'right'
+        return 'left'
+    way
 
 --- whole numbers as words, a space apart
 fn _listed[xs]
@@ -1823,17 +1863,23 @@ fn _drawn_carousel[c, id, slides, kept, sizes, at]
     if arrows_shown[k] and (not s.arrows_on_hover or kept.hovered or kept.focused)
         previous = gui.drawn['`id`:previous', 0.0, _arrow_size[], _arrow_size[], _arrow_painted, words = id]
         next_one = gui.drawn['`id`:next', 1.0, _arrow_size[], _arrow_size[], _arrow_painted, words = id]
-        block = gui.overlay[gui.overlay[block, previous, anchor = 'left'], next_one, anchor = 'right']
+        back_at = 'left'
+        on_at = 'right'
+        if s.rtl
+            back_at = 'right'
+            on_at = 'left'
+        block = gui.overlay[gui.overlay[block, previous, anchor = back_at], next_one, anchor = on_at]
     catcher = _across[gui.drawn[id, k.current + 0.0, 0.0, tall, _caught, words = id], s.vertical_swiping]
     shown = gui.column[[catcher, block], gap = 0.0 - tall]
     dots = dots_of[k]
     if dots.count eq 0
         return shown
     marks = slice[[gui.space[0.0]], 0, 0]
-    i = 0
-    while i lt dots.count
+    for place in range[dots.count]
+        i = place
+        if s.rtl
+            i = dots.count - 1 - place
         marks = push[marks, gui.drawn['`id`:dot:`i`', i + 0.0, _dot_size[], _dot_size[], _dot_painted, lo = _one_if[i eq dots.active] + 0.0, words = id]]
-        i = i + 1
     gui.column[[shown, gui.row[marks, gap = 0.0, justify = 'center']], gap = _dots_gap[]]
 
 --- the slides the track stands, each its slide (a group's slides in rows,
@@ -1864,21 +1910,34 @@ fn _group_node[slides, s, index]
     r = 0
     while r lt max[1, s.rows]
         cells = slice[[gui.space[0.0]], 0, 0]
-        j = first + r * per_row
-        while j lt min[len[slides], first + (r + 1) * per_row]
-            cells = push[cells, slides[j]]
-            j = j + 1
+        for place in range[per_row]
+            j = first + r * per_row + place
+            if s.rtl
+                --- (the first at the right, a short row's gap at the left)
+                j = first + (r + 1) * per_row - 1 - place
+            if j lt len[slides]
+                cells = push[cells, slides[j]]
+            else if s.rtl and first + r * per_row lt len[slides]
+                cells = push[cells, gui.space[0.0]]
         if len[cells] gt 0
             rows = push[rows, gui.grid[cells, columns = per_row, gap = 0.0]]
         r = r + 1
     gui.column[rows, gap = 0.0]
 
+--- whether the track is drawn from its right end: right to left, but where
+--- its slides stand one above another
+fn _turned[s]
+    s.rtl and not s.vertical
+
 --- the track: slides side by side (each as wide as a slide, or its own
---- width), one above another (vertical), or one over another (a fade,
---- the slide shown last, each at its opacity), moved to where it is drawn
+--- width; the first at the right, right to left), one above another
+--- (vertical), or one over another (a fade, the slide shown last, each at
+--- its opacity), moved to where it is drawn
 fn _track_node[k, slides, id, at]
     s = k.s
     slots = slots_of[k]
+    if _turned[s]
+        slots = reverse[slots]
     pad = _padding_px[s, k.list_width]
     offset = track_drawn[k, at]
     if s.fade
@@ -1894,15 +1953,20 @@ fn _track_node[k, slides, id, at]
         i = i + 1
     if s.vertical
         return gui.moved[gui.sized[gui.column[cells, gap = 0.0], k.list_width], 0.0, pad + offset]
-    dx = pad + offset
-    foot = gui.moved[gui.drawn['', -1.0, 1.0, 0.0, _probed, words = id], 0.0 - dx, 0.0]
+    wide = max[1.0, len[slots] * k.slide_width]
     if s.variable
         wide = 0.0
         for one in slots
             wide = wide + _slot_wide[k, one.index]
-        strip = gui.sized[gui.column[[gui.row[cells, gap = 0.0, align = 'start'], foot], gap = 0.0], max[1.0, wide]]
+        wide = max[1.0, wide]
+    dx = pad + offset
+    if _turned[s]
+        --- (as far from the list's right side as it would stand from its left)
+        dx = k.list_width - dx - wide
+    foot = gui.moved[gui.drawn['', -1.0, 1.0, 0.0, _probed, words = id], 0.0 - dx, 0.0]
+    if s.variable
+        strip = gui.sized[gui.column[[gui.row[cells, gap = 0.0, align = 'start'], foot], gap = 0.0], wide]
         return gui.moved[strip, dx, 0.0]
-    wide = max[1.0, len[slots] * k.slide_width]
     strip = gui.sized[gui.column[[gui.grid[cells, columns = max[1, len[cells]], gap = 0.0], foot], gap = 0.0], wide]
     gui.moved[strip, dx, 0.0]
 
@@ -2314,6 +2378,8 @@ fn _swiped_by[device]
 fn _slot_at[k, x, y, at]
     order = _order[k]
     offset = track_drawn[k, at]
+    if _turned[k.s]
+        x = k.list_width - 2.0 * _padding_px[k.s, k.list_width] - x
     i = 0
     while i lt len[order]
         if k.s.fade
@@ -2376,7 +2442,7 @@ fn _arrow_painted[d]
     k = kept.k
     forward = d.num gt 0.5
     off = (forward and next_off[k]) or (not forward and previous_off[k])
-    d = _chevron_drawn[d, forward, off, false]
+    d = _chevron_drawn[d, forward ne k.s.rtl, off, false]
     if _chosen_here[d] and not off
         at = _now_drawn[]
         k = advanced[k, at]
@@ -4656,6 +4722,299 @@ test a_page_that_slept_wakes_to_the_slide_it_left[]
     goes_on = slide_of['slept']
     log['slept an hour: at `left_at`, woke at `woke_at` with `told` events, 1.5 s later at `goes_on`']
     left_at eq 1 and woke_at eq 1 and told eq 0 and goes_on eq 2
+
+--- a frame at `t` of a carousel of `n` buttons, each `tall` high, over what is given
+fn _buttons_in[id, n, s, t, given, tall = 40.0]
+    c = _screen[t, given, '[]']
+    kids = slice[[gui.space[0.0]], 0, 0]
+    for i in range[n]
+        kids = push[kids, gui.column[[gui.button['`id`:`i`', 'Choice `i`'], gui.space[max[0.0, tall - 40.0 + 10.0 * i]]], gap = 0.0]]
+    _whole[c, carousel[c, id, kids, s]]
+
+--- frames of it 16 ms apart, nothing done in them
+fn _rested[id, n, s, from, upto]
+    t = from
+    shown = _buttons_in[id, n, s, t, '[]']
+    while t lt upto
+        t = t + 16.0
+        shown = _buttons_in[id, n, s, t, '[]']
+    shown
+
+--- a button on a slide is pressed though the pointer moved a little on the
+--- way, or a ray trembled, also where nothing is dragged: a carousel of no
+--- more slides than it shows, or one a mouse does not drag
+test a_control_on_slides_that_stay_is_pressed[]
+    for case in ['few', 'not dragged', 'not swiped', 'a ray']
+        gui.unfocus[]
+        s = settings[show = 3]
+        n = 2
+        if case eq 'not dragged'
+            s = settings[show = 3, infinite = false, draggable = false]
+            n = 6
+        if case eq 'not swiped'
+            s = settings[show = 3, infinite = false, swipe = false]
+            n = 6
+        id = 'stay `case`'
+        shown = _rested[id, n, s, 1000.0, 1032.0]
+        b = _box_of[shown, '`id`:1']
+        x = b[0] + 30.0
+        y = b[1] + 10.0
+        told = 0
+        for i in range[4]
+            t = 1048.0 + 16.0 * i
+            acts = [_one_event[_pointer['down', 'mouse', x, y]], _one_event[_pointer['move', 'mouse', x + 2.0, y]], '[]', _one_event[_pointer['up', 'mouse', x + 2.0, y]]]
+            act = acts[i]
+            c = _screen[t, act, '[]']
+            if case eq 'a ray'
+                rays = [_one_event[_ray['down']], '[]', '[]', _one_event[_ray['up']]]
+                act = rays[i]
+                c = _headset[t, (x + i - 500.0) / 750.0, (275.0 - y) / 750.0, act]
+            kids = slice[[gui.space[0.0]], 0, 0]
+            for j in range[n]
+                kids = push[kids, gui.button['`id`:`j`', 'Choice `j`']]
+            shown = _whole[c, carousel[c, id, kids, s]]
+            for ev in shown.events
+                if ev.id eq '`id`:1' and ev.act eq 'press'
+                    told = told + 1
+        log['on slides that stay: `case`: pressed `told`']
+        told eq 1
+
+--- right to left the first slide stands at the right and the next to its
+--- left, though it does not go round; the arrow at the left, the left arrow
+--- key and a drag to the right go on, and a slide's number is its place in
+--- the list for whoever asks, sends it there or hears of it
+test right_to_left_begins_at_the_right_and_goes_on_to_the_left[]
+    gui.unfocus[]
+    for turned in [true, false]
+        id = 'way `turned`'
+        s = settings[show = 2, infinite = false, dots = true, rtl = turned]
+        way = 1.0
+        if turned
+            way = -1.0
+        shown = _rested[id, 5, s, 1000.0, 1032.0]
+        list = _box_of[shown, '`id`:list']
+        first = _box_of[shown, '`id`:0']
+        second = _box_of[shown, '`id`:1']
+        dot = _box_of[shown, '`id`:dot:0']
+        last_dot = _box_of[shown, '`id`:dot:3']
+        on = _box_of[shown, '`id`:next']
+        begins = slide_of[id]
+        lit = dots_of[state_of[id]].active
+        stood = first[0] gte list[0] and second[0] gte list[0] and first[0] + first[2] lte list[0] + list[2] + 1.0 and second[0] + second[2] lte list[0] + list[2] + 1.0
+        its_way = way * (second[0] - first[0]) gt 100.0 and way * (last_dot[0] - dot[0]) gt 40.0 and way * (on[0] - list[0] - list[2] / 2.0) gt 0.0
+        --- (the arrow)
+        shown = _buttons_in[id, 5, s, 1048.0, _click[on[0] + 20.0, on[1] + 20.0]]
+        went_to = -1.0
+        for ev in shown.events
+            if ev.id eq id and ev.act eq 'change'
+                went_to = ev.num
+        shown = _rested[id, 5, s, 1064.0, 1800.0]
+        by_arrow = slide_of[id]
+        --- (the key, the way the arrow points)
+        key = 'ArrowRight'
+        if turned
+            key = 'ArrowLeft'
+        x = list[0] + list[2] / 2.0
+        y = list[1] + 60.0
+        shown = _buttons_in[id, 5, s, 1816.0, _click[x, y]]
+        shown = _buttons_in[id, 5, s, 1832.0, _key[key]]
+        shown = _rested[id, 5, s, 1848.0, 2600.0]
+        by_key = slide_of[id]
+        --- (a drag, against that way)
+        shown = _buttons_in[id, 5, s, 2616.0, _one_event[_touch['down', 1, x, y]]]
+        shown = _buttons_in[id, 5, s, 2632.0, _one_event[_touch['move', 1, x - 200.0 * way, y]]]
+        shown = _buttons_in[id, 5, s, 2648.0, '[]']
+        dragged = _box_of[shown, '`id`:2'][0]
+        shown = _buttons_in[id, 5, s, 2664.0, _one_event[_touch['up', 1, x - 200.0 * way, y]]]
+        swiped = ''
+        for ev in shown.events
+            if ev.id eq id and ev.act eq 'swipe'
+                swiped = ev.words
+        shown = _rested[id, 5, s, 2680.0, 3400.0]
+        by_drag = slide_of[id]
+        at_end = next_off[state_of[id]] and not previous_off[state_of[id]]
+        full = _box_of[shown, '`id`:3'][2] gt 0.0 and _box_of[shown, '`id`:4'][2] gt 0.0
+        went = go_to[id, 1]
+        shown = _rested[id, 5, s, 3416.0, 4200.0]
+        sent = slide_of[id]
+        sent_to = _box_of[shown, '`id`:1']
+        log['turned `turned`: begins at `begins`, dot `lit`; the arrow to `by_arrow` (told `went_to`), the key to `by_key`, a drag `swiped` to `by_drag`; sent to `sent`']
+        stood and its_way and begins eq 0 and lit eq 0
+        by_arrow eq 1 and went_to eq 1.0 and by_key eq 2 and by_drag eq 3 and at_end and full
+        sent eq 1 and abs[sent_to[0] - first[0]] lt 1.0 and abs[dragged - (first[0] - 200.0 * way)] lt 1.0
+        (turned and swiped eq 'right') or (not turned and swiped eq 'left')
+
+--- right to left too, a fade shows the first slide first, and one as tall as
+--- the slide shown is as tall as that; a slide centred is in the middle,
+--- its next at its left; one over another stand in their order downwards
+test right_to_left_shows_the_first_slide_first_in_every_kind[]
+    for case in ['fade', 'tall', 'centred', 'upright', 'rows', 'round']
+        gui.unfocus[]
+        s = settings[fade = true, rtl = true]
+        if case eq 'tall'
+            s = settings[adaptive_height = true, rtl = true]
+        if case eq 'centred'
+            s = settings[center = true, show = 3, rtl = true]
+        if case eq 'upright'
+            s = settings[vertical = true, show = 2, rtl = true, infinite = false]
+        if case eq 'rows'
+            s = settings[rows = 1, per_row = 3, rtl = true, infinite = false]
+        if case eq 'round'
+            s = settings[show = 3, rtl = true]
+        id = 'kind `case`'
+        shown = _rested[id, 5, s, 1000.0, 1064.0]
+        list = _box_of[shown, '`id`:list']
+        middle = list[0] + list[2] / 2.0
+        a = _box_of[shown, '`id`:0']
+        b = _box_of[shown, '`id`:1']
+        at = slide_of[id]
+        ok = at eq 0
+        if case eq 'fade'
+            ok = ok and a[2] gt 0.0 and b[2] eq 0.0
+        if case eq 'tall'
+            --- (its button and the first slide's room under it)
+            ok = ok and abs[list[3] - a[3]] lt 2.0
+        if case eq 'centred'
+            ok = ok and abs[a[0] + a[2] / 2.0 - middle] lt 100.0 and b[0] lt a[0]
+        if case eq 'upright'
+            ok = ok and a[1] lt b[1] and abs[a[0] - b[0]] lt 1.0 and a[1] - list[1] lt 5.0
+        if case eq 'rows' or case eq 'round'
+            ok = ok and b[0] lt a[0] and a[0] gt middle and b[0] gte list[0] - 1.0
+        log['right to left: `case`: at `at`, the first at `a[0]`, `a[1]`, the second at `b[0]`, `b[1]`']
+        ok
+
+--- drawn only when near, a slide in sight is drawn all the same: slides as
+--- wide as they are, a last page filled by the slides before it, and those
+--- a drag uncovers; each told once, by its own number
+test slides_in_sight_are_drawn_though_loaded_when_near[]
+    for case in ['widths', 'last page', 'dragged']
+        gui.unfocus[]
+        id = 'near `case`'
+        s = settings[lazy = 'ondemand', variable = true]
+        n = 9
+        if case ne 'widths'
+            s = settings[lazy = 'ondemand', show = 4, scroll = 2]
+            n = 11
+        loads = slice[[''], 0, 0]
+        moves = _rested[id, n, s, 1000.0, 1000.0]
+        t = 1000.0
+        blank = 0
+        seen_most = 0
+        while t lt 2400.0
+            given = '[]'
+            if case eq 'last page' and t eq 1048.0
+                went = previous_slide[id]
+            if case eq 'dragged' and t gte 1048.0 and t lt 1112.0
+                act = 'move'
+                if t eq 1048.0
+                    act = 'down'
+                if t eq 1096.0
+                    act = 'up'
+                given = _one_event[_touch[act, 1, 600.0 - (t - 1048.0) * 6.0, 40.0]]
+            c = _screen[t, given, '[]']
+            kids = slice[[gui.space[0.0]], 0, 0]
+            for i in range[n]
+                wide = 0.0
+                if case eq 'widths'
+                    wide = 150.0
+                kid = gui.button['`id`:`i`', 'Choice `i`']
+                if wide gt 0.0
+                    kid = gui.sized[kid, wide]
+                kids = push[kids, kid]
+            tree = carousel[c, id, kids, s]
+            --- (as it is drawn: none of those in sight is left blank)
+            k = state_of[id]
+            x = track_drawn[k, t]
+            in_sight = 0
+            for one in slots_of[k]
+                if x + _slot_wide[k, one.index] gt 1.0 and x lt k.list_width - 1.0
+                    in_sight = in_sight + 1
+                    if not one.loaded
+                        blank = blank + 1
+                x = x + _slot_wide[k, one.index]
+            seen_most = max[seen_most, in_sight]
+            shown = _whole[c, tree]
+            for ev in shown.events
+                if ev.id eq id and ev.act eq 'load'
+                    loads = concat[loads, split[ev.words, ' ']]
+            t = t + 16.0
+        once = true
+        own = true
+        for i in range[len[loads]]
+            own = own and int[loads[i]] gte 0 and int[loads[i]] lt n
+            for j in range[i]
+                once = once and loads[j] ne loads[i]
+        loaded = join[loads, ' ']
+        log['near: `case`: `seen_most` in sight, `blank` blank, loaded `loaded`']
+        blank eq 0 and seen_most gte 4 and once and own and len[loads] lt n
+
+--- a dot is always lit: between two dots' slides the one passed, and at the
+--- end of a carousel that does not go round its last
+test a_dot_is_lit_wherever_it_stands[]
+    s = settings[show = 4, scroll = 3, infinite = false, dots = true]
+    k = mount_at[s, 5, 600.0, [40.0, 40.0, 40.0, 40.0, 40.0], slice[[0.0], 0, 0], 0.0]
+    k = advanced[acted[k, 'next', 0, 100.0], 2000.0]
+    k.current eq 1 and dots_of[k].count eq 2 and dots_of[k].active eq 1
+    s = settings[scroll = 3, infinite = false, dots = true]
+    heights = for i in range[12]
+        40.0
+    said = for at in [0, 1, 2, 3, 5, 8, 9, 10, 11]
+        k = mount_at[s, 12, 600.0, heights, slice[[0.0], 0, 0], 0.0]
+        dots_of[advanced[acted[k, 'go', at, 100.0], 2000.0]].active
+    dots_of[k].count eq 5 and said eq [0, 0, 0, 1, 1, 2, 3, 3, 4]
+
+--- moved the way round from its first page, or its last, it stands at the
+--- end of the move where the move took it, also where the slides do not
+--- come out even or are as wide as they are
+test a_move_round_ends_where_it_stands[]
+    n = 11
+    heights = for i in range[n]
+        40.0
+    widths = for i in range[n]
+        100.0 + 10.0 * i
+    for own in [false, true]
+        for back in [true, false]
+            s = settings[show = 4, scroll = 2, variable = own]
+            k = mount_at[s, n, 600.0, heights, widths, 0.0]
+            asked = 'previous'
+            if not back
+                k = advanced[acted[k, 'go_now', 10, 50.0], 90.0]
+                asked = 'next'
+            k = acted[k, asked, 0, 100.0]
+            towards = _first_in_sight[k]
+            moving = track_moving[k]
+            k = advanced[k, 2000.0]
+            stands = _first_in_sight[k]
+            log['round: widths of their own `own`, back `back`: towards slide `towards`, stands at `stands`']
+            moving and not track_moving[k] and stands eq towards
+
+--- the slide at the beginning of the list, with the track at its offset
+fn _first_in_sight[k]
+    x = track_left[k]
+    for one in slots_of[k]
+        x = x + _slot_wide[k, one.index]
+        if x gt 1.0
+            return _own_number[k, one.index]
+    -1
+
+--- begun at a slide past the last page of one that does not go round, or
+--- past its last slide, it stands at the last there is, its room filled; and
+--- a program's number past the end is the slide it comes to going round
+test a_slide_past_the_end_is_the_last_there_is[]
+    heights = for i in range[7]
+        40.0
+    none = slice[[0.0], 0, 0]
+    s = settings[initial = 6, show = 3, infinite = false, dots = true]
+    k = mount_at[s, 7, 600.0, heights, none, 0.0]
+    k.current eq 4 and track_left[k] eq -800.0 and dots_of[k].active eq 4
+    k = advanced[acted[k, 'previous', 0, 100.0], 2000.0]
+    k.current eq 3 and track_left[k] eq -600.0
+    k = mount_at[settings[initial = 9], 7, 600.0, heights, none, 0.0]
+    k.current eq 6 and track_left[k] eq -4200.0
+    k = advanced[acted[k, 'go', 23, 100.0], 2000.0]
+    k.current eq 2 and k.target eq 2
+    k = advanced[acted[k, 'go_now', -9, 2100.0], 4000.0]
+    k.current eq 5
 
 --- ---- a finger that scrolls what they stand in, tested ----
 

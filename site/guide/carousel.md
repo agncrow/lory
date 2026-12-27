@@ -61,6 +61,9 @@ A program moves a carousel itself with `carousel.next_slide`,
 `carousel.previous_slide`, `carousel.go_to`, `carousel.play` and
 `carousel.pause`, and gives it settings for page widths with
 `carousel.breakpoint` and `carousel.responsive`.
+A slide's number, in `go_to`, `slide_of` and the events, is its place in the
+list, also right to left, where the first slide stands at the right and the
+next to its left.
 
 On a touch screen a finger that goes across first is the carousel's, and one
 that goes up or down first scrolls the page it stands in and presses nothing
