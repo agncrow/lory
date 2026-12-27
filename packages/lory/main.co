@@ -39,7 +39,8 @@ struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw,
 --- `button`, the wheel's `dx` and `dy`, the `key` and its `code`, the
 --- `words` typed, the modifiers, and which pointer (`device`: mouse,
 --- touch, pen, ray; `id`) — of a wheel, whether it is a trackpad's swipe
---- (`trackpad`) or a wheel's notch (`mouse`); a pinch is a wheel with Ctrl.
+--- (`trackpad`) or a wheel's notch (`mouse`); a pinch is a wheel with Ctrl,
+--- and with Shift a mouse's goes across (`dx`), whichever the browser.
 --- A headset's ray is where the hand that pressed its trigger points, its
 --- `id` the hand (`left`, `right`), and moves in each frame it is held
 struct Ev [on, x, y, button, dx, dy, key, code, words, shift, ctrl, alt, meta, device, id]
@@ -258,6 +259,11 @@ fn _event[j]
         ev.dy = 0.0 + j.dy
         ev.shift = _flag[j.shift]
         ev.ctrl = _flag[j.ctrl]
+        --- (Shift turns a mouse's wheel across: a Mac and Chrome tell it so,
+        --- Firefox elsewhere as a turn down with Shift held)
+        if ev.shift and not ev.ctrl and ev.dx eq 0.0
+            ev.dx = ev.dy
+            ev.dy = 0.0
         --- (`trackpad` for a swipe, `mouse` for a wheel's notches)
         ev.device = 'mouse'
         if j.device.ok
@@ -1019,6 +1025,58 @@ fn measure[c, words, size, face = '']
         w = w + g[4] * scale
     w
 
+--- words no wider than `room` pixels at `size`: as they are where they
+--- fit, else as many of their letters as leave room for the ellipsis after
+--- them (the ellipsis alone where there is no room for one)
+fn cut_to[c, words, size, room, face = '']
+    if measure[c, words, size, face = face] lte room + 0.01
+        return words
+    left = room - measure[c, '…', size, face = face]
+    kept = ''
+    wide = 0.0
+    for ch in split[words, '']
+        wide = wide + measure[c, ch, size, face = face]
+        if wide gt left
+            return '`kept`…'
+        kept = '`kept``ch`'
+    '`kept`…'
+
+--- names cut to stand side by side in `room` pixels, each with `beside`
+--- more (a chart's legend): as they are where they all fit, else each at
+--- most its share of the row (what a short one leaves goes to the long
+--- ones), and never cut under `least`, where the last ones may find no room
+fn names_fitted[c, names, size, room, beside, least = 0.0]
+    n = len[names]
+    left = room - beside * n
+    wides = slice[[0.0], 0, 0]
+    total = 0.0
+    for name in names
+        w = measure[c, name, size]
+        wides = push[wides, w]
+        total = total + w
+    if total lte left + 0.01
+        return names
+    most = left / max[1, n]
+    long = n
+    going = true
+    while going
+        short = 0.0
+        over = 0
+        for w in wides
+            if w lte most
+                short = short + w
+            else
+                over = over + 1
+        going = over gt 0 and over lt long
+        if going
+            long = over
+            most = (left - short) / over
+    most = max[most, least]
+    out = slice[[''], 0, 0]
+    for name in names
+        out = push[out, cut_to[c, name, size, most]]
+    out
+
 --- the height of a line of text at `size` pixels
 fn line_height[c, size, face = '']
     if _in_mono[c.held, face]
@@ -1734,6 +1792,16 @@ fn _wheels[c]
             out = push[out, [ev.x, ev.y, ev.dx, ev.dy]]
     out
 
+fn _wheel_frame[dx, dy, shift, ctrl]
+    json['{"t": 0, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": [{"type": "wheel", "device": "mouse", "x": 100, "y": 100, "dx": `dx`, "dy": `dy`, "shift": `shift`, "ctrl": `ctrl`}], "pointers": [], "controllers": [], "said": []}']
+
+--- Shift and a mouse's wheel go across, whichever way the browser tells
+--- it; with Ctrl it is a pinch, up and down as it is
+test shift_turns_a_wheel_across_in_every_browser[]
+    for one in [['120', '0', 'true', 'false', '120', '0'], ['0', '120', 'true', 'false', '120', '0'], ['0', '-40', 'false', 'false', '0', '-40'], ['0', '40', 'true', 'true', '0', '40'], ['30', '40', 'true', 'false', '30', '40']]
+        got = _wheels[begin[_wheel_frame[one[0], one[1], one[2], one[3]]]][0]
+        assert[got[2] eq float[one[4]] and got[3] eq float[one[5]], '`one` `got`']
+
 --- in a headset a thumbstick pushed is a wheel turned where the ray meets
 --- the panel, as far as the frame's time and the push say: pushed away,
 --- up the page; a stick at rest (within its wander) turns nothing
@@ -1833,6 +1901,26 @@ test words_in_the_monospace_face_are_measured_and_laid_from_its_atlas[]
     _calls_of[batch[plain], '#90', 'bindTexture'] eq 1
     right = text_right[c, 100.0, 0.0, 'ii', 48.0, white[], face = 'mono']
     right.verts[0] eq 100.0 - 58.0 - 7.0
+
+--- (a letter 11 pixels wide at 20, where no atlas is made: 0.55 of the size)
+test words_are_cut_to_the_room_they_have[]
+    c = _a_frame[]
+    cut_to[c, 'a name', 20.0, 66.0] eq 'a name'
+    cut_to[c, 'a name', 20.0, 65.0] eq 'a na…'
+    cut_to[c, 'a name', 20.0, 22.0] eq 'a…'
+    cut_to[c, 'a name', 20.0, 12.0] eq '…'
+    cut_to[c, 'a name', 20.0, 0.0] eq '…'
+    cut_to[c, '', 20.0, 0.0] eq ''
+
+--- names in a row: each its share where they do not all fit, a short one's
+--- rest the long ones'
+test names_side_by_side_share_the_row[]
+    c = _a_frame[]
+    names_fitted[c, ['one', 'two'], 20.0, 86.0, 10.0] eq ['one', 'two']
+    names_fitted[c, ['a long one', 'two'], 20.0, 120.0, 10.0] eq ['a lon…', 'two']
+    names_fitted[c, ['two', 'a long one', 'another one'], 20.0, 195.0, 10.0] eq ['two', 'a lon…', 'anoth…']
+    names_fitted[c, ['a long one', 'another one'], 20.0, 20.0, 10.0, least = 33.0] eq ['a …', 'an…']
+    len[names_fitted[c, [], 20.0, 0.0, 10.0]] eq 0
 
 --- until the page has made the monospace atlas, words asked in it are
 --- the font's, measured and laid so, and the frame asks the page for it,
