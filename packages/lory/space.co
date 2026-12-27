@@ -3712,9 +3712,11 @@ fn _node_matrix[node]
         s = lory.scaling[v[0], v[1], v[2]]
     lory.mul[t, lory.mul[r, s]]
 
---- each mesh a scene's nodes place, with the matrix that places it (`deep`
---- is how many nodes hold this one, one in another: no more than there are,
---- or a node holds itself)
+--- each node a scene's nodes hold, its mesh (-1: none) and the matrix that
+--- places it. `deep` is how many nodes hold this one, one in another: no
+--- more than there are, or a node holds itself. A node under several is
+--- placed under each, but no more than a hundred times over for all there
+--- are: a few that each name the next one twice would be placed without end
 struct Placed [mesh, matrix]
 
 fn _placed[nodes, at, parent, deep]
@@ -3726,12 +3728,17 @@ fn _placed[nodes, at, parent, deep]
     if not (_fits[node.matrix, 16] and _fits[node.translation, 3] and _fits[node.rotation, 4] and _fits[node.scale, 3])
         return error['node `at` is put nowhere: its numbers are too few']
     here = lory.mul[parent, _node_matrix[node]]
-    out = []
+    shape = -1
     if node.mesh.ok
-        out = push[out, Placed[int[node.mesh], here]]
+        shape = int[node.mesh]
+        if shape lt 0
+            return error['node `at` has mesh `shape`']
+    out = [Placed[shape, here]]
     for k in _list[node.children]
         for p in _placed[nodes, int[k], here, deep + 1]
             out = push[out, p]
+        if len[out] gt 100 * len[nodes]
+            return error['node `at` holds more than `len[nodes]` nodes a hundred times over']
     out
 
 fn _size_of[kind]
@@ -3827,7 +3834,8 @@ fn _read_gltf[c, h, m, body]
     placed = []
     for r in roots
         for p in _placed[nodes, r, lory.identity[], 0]
-            placed = push[placed, p]
+            if p.mesh gte 0
+                placed = push[placed, p]
     --- (a buffer object per view of the file's buffers a part reads, and
     --- a texture per image)
     view_ids = map[]
@@ -4351,6 +4359,14 @@ test a_model_whose_file_is_not_there_is_never_ready_and_stops_nothing[]
     for cut_words in [replace[plain_scene, '"mesh": 0', '"mesh": 3'], replace[plain_scene, '"nodes": [0]', '"nodes": [7]'], replace[plain_scene, '[{}]', '[]']]
         r = _file_read['cut', _a_file[cut_words]]
         assert[not r.ok]
+    --- (nor one whose nodes each name the next one twice: twelve would be
+    --- placed four thousand times, and thirty without end)
+    twice = for k in range[11]
+        '{"children": [`k + 1`, `k + 1`]}'
+    links = join[twice, ', ']
+    for last_one in ['{"mesh": 0}', '{}']
+        r = _file_read['odd', _a_file['"scenes": [{"nodes": [0]}], "nodes": [`links`, `last_one`], "materials": [{}]']]
+        assert[not r.ok]
     --- (nor one with too few numbers for a place or a colour, or words
     --- there, nor one whose nodes hold one another)
     for odd_words in [replace[plain_scene, '"mesh": 0', '"mesh": 0, "translation": [1, 2]'], replace[plain_scene, '"mesh": 0', '"mesh": 0, "scale": [1, "a", 1]'], replace[plain_scene, '[{}]', '[{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1]}}]'], replace[plain_scene, '{"mesh": 0}', '{"children": [1]}, {"mesh": 0, "children": [0]}']]
@@ -4383,6 +4399,11 @@ test a_model_s_parts_stand_where_the_scene_its_file_shows_puts_them[]
     len[first] eq 1
     first[0].matrix[12] eq 5.0
     len[_file_read['none', _a_file['"scenes": [{}], `nodes`']].held.meshes['none'].parts] eq 0
+    --- (a node two others hold stands under each)
+    shared = '"nodes": [{"translation": [1, 0, 0], "children": [2]}, {"translation": [2, 0, 0], "children": [2]}, {"mesh": 0}], "materials": [{}]'
+    under_each = _file_read['shared', _a_file[shared]].held.meshes['shared'].parts
+    len[under_each] eq 2
+    under_each[0].matrix[12] eq 1.0 and under_each[1].matrix[12] eq 2.0
 
 test a_model_s_numbers_and_pictures_are_beside_it_or_at_an_address_of_their_own[]
     painted = _a_file['"scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}], "textures": [{"source": 0}], "images": [{"uri": "a.png"}]']
