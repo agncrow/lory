@@ -211,6 +211,16 @@ esac'''
             t.join()
         return said
 
+    def test_two_that_ask_for_a_design_at_once_start_the_reader_once(self):
+        tools = self.tools('sleep 0.4; cat "$4/app.yaml" > /dev/null && echo \'{"faults": [], "app": {"id": "app"}}\'')
+        said = self.at_once(*[lambda: tools.describe(self.design)] * 3)
+        self.assertEqual([s if isinstance(s, Exception) else s['app'] for s in said], [{'id': 'app'}] * 3)
+        self.assertEqual(len(self.started()), 1)
+        # (and again once a file it reads has changed, or where it gave no answer)
+        self.put('app/design/app.yaml', APP % 22)
+        self.at_once(*[lambda: tools.describe(self.design)] * 2)
+        self.assertEqual(len(self.started()), 2)
+
     def test_questions_asked_at_once_are_answered_each_for_its_own_inputs(self):
         tools = self.tools(self.ECHO)
         said = self.at_once(*[lambda n=n: tools.try_question(self.design, 'f', 'q', {'x': n}) for n in range(4)] + [lambda: tools.call(self.design, 'f', 'q', {'x': 9})])

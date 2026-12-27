@@ -177,6 +177,7 @@ class Tools:
         self.busy = ''       # 'run' or 'play' while one is going: the machine's heavy work, one at a time
         self.playing = {}    # app -> what the player is doing now: {flows, surfaces, done, began}
         self.described = {}  # (design, among) -> (what its files were, the reader's answer): asked again only once a file changes
+        self.reading = {}    # (design, among) -> (what its files were, a lock held while the reader is at them)
         self.going = set()   # the programs at work now, ended with the Studio
         self.over = False    # the Studio is ending: nothing more is started
         self.scratch = {}    # a scratch folder (.try, .steps) -> how many are using it
@@ -308,7 +309,17 @@ class Tools:
         # (the reader takes seconds a design: its answer is kept until a file it reads changes, so
         # a page opened again, and the designs a Save did not touch, are answered at once)
         key = (design, None if among is None else tuple(among))
+        # (one who asks while the reader is at the same files waits for its answer, and starts no other:
+        # the page opened while the helper reads its designs ahead)
         stood = self._files_of([design], among or ())
+        with self.lock:
+            if self.reading.get(key, (None,))[0] != stood:
+                self.reading[key] = (stood, threading.Lock())
+            turn = self.reading[key][1]
+        with turn:
+            return self._described(design, among, key, stood)
+
+    def _described(self, design, among, key, stood):
         with self.lock:
             kept = self.described.get(key)
         if kept and kept[0] == stood:
