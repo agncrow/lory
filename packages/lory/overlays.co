@@ -207,6 +207,71 @@ fn _aside[n, k]
     n.nums['alpha'] = k / 0.45
     n
 
+--- an overlay on its way out that had the focus as it began to go: where
+--- the focus has been left since, and whether gui moves it in the frame
+--- being built (it lets it go as its control is set aside, or Tab is typed)
+struct Leave [left, moving]
+
+struct Leaves [by]
+
+fn _leaves[]
+    recall['lory.overlays.leaves', Leaves[map['' = Leave['', false]]]]
+
+--- where the focus goes while the overlay `id` is on its way out, kept
+--- each frame (`body` is what it holds). gui gives it back once an
+--- overlay is gone where nothing has it by then, but it is let go as the
+--- overlay begins to go: a dialog still open under this one takes it to
+--- its own first control, and Tab to the page's first
+fn _lets_go[c, id, body]
+    held = _leaves[]
+    on = gui.focused_id[]
+    if on ne '' and _holds[body, on]
+        held.by[id] = Leave['', true]
+        remember['lory.overlays.leaves', held]
+        return id
+    if id in held.by
+        l = held.by[id]
+        if l.moving
+            l.left = on
+        l.moving = on eq l.left and _tab_typed[c]
+        held.by[id] = l
+        remember['lory.overlays.leaves', held]
+    id
+
+fn _tab_typed[c]
+    evs = lory.events[c]
+    if not evs.ok
+        return false
+    typed = false
+    for e in evs
+        if e.on eq 'key' and e.key eq 'Tab'
+            typed = true
+    typed
+
+--- the overlay `id` gone: the focus is let go for gui to give it back to
+--- what had it before the overlay, unless nothing had, or the reader (by a
+--- press) or the program has put it elsewhere since
+fn _gives_back[id]
+    held = _leaves[]
+    if id in held.by
+        l = held.by[id]
+        held.by = del[held.by, id]
+        remember['lory.overlays.leaves', held]
+        state = recall['lory.gui', gui._fresh[]]
+        if id in state.before and (l.moving or state.focus eq l.left)
+            if state.before[id] ne ''
+                gui.unfocus[]
+    id
+
+--- whether the control `id` is the node or one of those in it
+fn _holds[n, id]
+    found = n.id eq id
+    k = 0
+    while k lt len[n.kids] and not found
+        found = _holds[n.kids[k], id]
+        k = k + 1
+    found
+
 --- ---- a dialog and an alert dialog ----
 
 --- the curve and the time a dialog opens and closes on
@@ -232,6 +297,7 @@ fn dialog[c, id, title, kids, open, words = '', wide = 440.0, dismiss = true]
     seen = motion.presence[c, 'lory.overlays/`id`', open, dialog_time[], dialog_time[], _dialog_curve[]]
     if not seen.present
         _height_let_go[id]
+        _gives_back[id]
         return gui.space[0.0]
     page = menus._page[c]
     wide = min[wide, page[0] - 16.0]
@@ -242,6 +308,8 @@ fn dialog[c, id, title, kids, open, words = '', wide = 440.0, dismiss = true]
         parts = push[parts, n]
     held = _within[id, gui.column[parts, gap = 12.0], page[1] - 16.0 - 48.0]
     body = gui.overlay[held, _closer[id, ''], anchor = 'top_right']
+    if not open
+        _lets_go[c, id, body]
     box = gui.layer[id, [_come[body, seen.value, 0.96, open]], place = 'center', modal = open, dismiss = dismiss and open, focused = open, wide = wide, pad = 24.0]
     gui.column[[_scrim[c, id, seen.value], box], gap = 0.0]
 
@@ -256,6 +324,7 @@ fn alert_dialog[c, id, title, words, act, open, cancel = 'Cancel', danger = fals
     seen = motion.presence[c, 'lory.overlays/`id`', open, dialog_time[], dialog_time[], _dialog_curve[]]
     if not seen.present
         _height_let_go[id]
+        _gives_back[id]
         return gui.space[0.0]
     page = menus._page[c]
     wide = min[wide, page[0] - 16.0]
@@ -270,6 +339,8 @@ fn alert_dialog[c, id, title, words, act, open, cancel = 'Cancel', danger = fals
         under = 78.0
     said = gui.column[[gui.heading[title], gui.text[words, tone = 'muted']], gap = 12.0]
     body = gui.column[[_within[id, said, page[1] - 16.0 - 48.0 - 12.0 - under], buttons], gap = 12.0]
+    if not open
+        _lets_go[c, id, body]
     box = gui.layer[id, [_come[body, seen.value, 0.96, open]], place = 'center', modal = open, dismiss = false, focused = open, wide = wide, pad = 24.0]
     gui.column[[_scrim[c, id, seen.value], box], gap = 0.0]
 
@@ -1194,6 +1265,7 @@ fn sheet_time[]
 fn sheet[c, id, kids, open, side = 'right', size = 320.0, title = '', dismiss = true]
     seen = motion.presence[c, 'lory.overlays/`id`', open, sheet_time[], sheet_time[], 'cubic-bezier(0.4, 0, 0.2, 1)']
     if not seen.present
+        _gives_back[id]
         return gui.space[0.0]
     page = menus._page[c]
     wide = min[size, page[0]]
@@ -1223,6 +1295,7 @@ fn sheet[c, id, kids, open, side = 'right', size = 320.0, title = '', dismiss = 
         dy = -tall * away
     body = gui.moved[body, dx, dy]
     if not open
+        _lets_go[c, id, body]
         body = _aside[body, 1.0]
     layer = gui.layer[id, [body], place = side, modal = open, dismiss = dismiss and open, focused = open, wide = wide, bare = true, pad = 0.0]
     gui.column[[_scrim[c, id, seen.value], layer], gap = 0.0]
@@ -1327,11 +1400,12 @@ fn dim_time[]
 fn dim_depth[]
     0.85
 
---- what each dimmer holds between frames: the box of what it dims
-struct Dims [by]
+--- what each dimmer holds between frames: the box of what it dims, and
+--- the control in it that had the focus as the dimmer came
+struct Dims [by, had]
 
 fn _dims[]
-    recall['lory.overlays.dims', Dims[map['' = [0.0, 0.0, 0.0, 0.0]]]]
+    recall['lory.overlays.dims', Dims[map['' = [0.0, 0.0, 0.0, 0.0]], map['' = '']]]
 
 fn _dimmed_box[id]
     held = _dims[]
@@ -1343,10 +1417,12 @@ fn _dimmed_box[id]
 --- their box, its `words` in its middle; the controls under it are not
 --- reached, by the pointer or the keys (Enter held on the button that
 --- brought it does not press it again), and a press on it tells `dismiss`
---- (`press`) where it is `closable`
+--- (`press`) where it is `closable`. The control under it that had the
+--- focus has it again as it goes, unless the reader went elsewhere
 fn dimmer[c, id, kids, active, words = '', inverted = false, closable = true]
     seen = motion.presence[c, 'lory.overlays/`id`', active, dim_time[], dim_time[], 'linear']
     base = gui.column[kids]
+    _dimmed_focus[id, base, active]
     if active
         base = _aside[base, 1.0]
     probed = gui.overlay[gui.overlay[base, _dim_probe[id, 0.0], anchor = 'top_left'], _dim_probe[id, 1.0], anchor = 'bottom_right']
@@ -1356,18 +1432,41 @@ fn dimmer[c, id, kids, active, words = '', inverted = false, closable = true]
     dim = gui.drawn['`id`:dim', seen.value, box[2], box[3], _dim_drawn, lo = _one[inverted], hi = _one[closable and active], words = words]
     gui.overlay[probed, dim, anchor = 'top_left']
 
+--- the focus of what a dimmer covers: gui lets it go as its control is
+--- set aside, so which had it is kept while the dimmer is there, and it is
+--- given back as it goes, where nothing (or the dimming) has it
+fn _dimmed_focus[id, base, active]
+    held = _dims[]
+    on = gui.focused_id[]
+    if active
+        if on ne '' and _holds[base, on]
+            held.had[id] = on
+            remember['lory.overlays.dims', held]
+        return id
+    if id in held.had
+        back = held.had[id]
+        held.had = del[held.had, id]
+        remember['lory.overlays.dims', held]
+        if (on eq '' or on eq '`id`:dim') and _holds[base, back]
+            state = recall['lory.gui', gui._fresh[]]
+            state.focus = back
+            remember['lory.gui', state]
+    id
+
 --- the whole page dimmed while it is `active`, its `kids` in its middle
 --- (a page dimmer): the page is not reached; Escape and a
 --- press on the dimming tell `dismiss` where it is `closable`
 fn page_dimmer[c, id, kids, active, inverted = false, closable = true]
     seen = motion.presence[c, 'lory.overlays/`id`', active, dim_time[], dim_time[], 'linear']
     if not seen.present
+        _gives_back[id]
         return gui.space[0.0]
     shade = 1.0
     if inverted
         shade = 2.0
     shown = gui.faded[gui.column[kids, align = 'center'], seen.value]
     if not active
+        _lets_go[c, id, shown]
         shown = _aside[shown, seen.value]
     inside = gui.layer[id, [shown], place = 'center', modal = active, dismiss = closable and active, focused = active, bare = true, pad = 0.0]
     gui.column[[_scrim[c, id, seen.value, shade = shade], inside], gap = 0.0]
@@ -2134,9 +2233,10 @@ test a_banners_acts_are_on_the_page_whatever_its_words[]
         b = gui.show[c, gui.column[[banner[c, 'lost', 'Offline', acts]]]].boxes
     b['lost:retry'][1] eq 24.0 + 12.0 + 3.0
 
---- the button that brought a dimmer keeps the focus under it, but Enter
---- on it presses nothing until the dimmer goes, and Tab passes what is
---- under it
+--- the button that brought a dimmer has no focus under it, so that Enter
+--- presses nothing until the dimmer goes, and Tab passes what is under it;
+--- as it goes the button has the focus again, and Enter presses it — but
+--- where the reader has gone to another control, that one keeps it
 test the_keys_do_not_reach_what_a_dimmer_covers[]
     _begun[]
     _dim_page[9000.0, '[]', false]
@@ -2144,12 +2244,81 @@ test the_keys_do_not_reach_what_a_dimmer_covers[]
     _focus_now[] eq 'inside'
     _dim_page[9032.0, '[]', true]
     _told_words[_dim_page[9600.0, _typed_key['Enter'], true]] eq ''
-    _focus_now[] eq 'inside'
-    gui.unfocus[]
+    _focus_now[] eq ''
     _dim_page[9616.0, _typed_key['Tab'], true]
     _focus_now[] eq 'seg:dim'
-    gui.focus_only['inside']
     _told_words[_dim_page[9632.0, _typed_key['Enter'], false]] eq 'inside/press/Inside/0'
+    _dim_page[9648.0, '[]', true]
+    _dim_page[9664.0, _typed_key['Tab'], true]
+    _dim_page[9680.0, _typed_key['Tab'], true]
+    _focus_now[] eq 'after'
+    _dim_page[9696.0, '[]', false]
+    _focus_now[] eq 'after'
+    _dim_page[10300.0, '[]', false]
+    _focus_now[] eq 'after'
+
+fn _two_dialogs[t, given, first, second]
+    c = _frame_at[t, given]
+    outer = dialog[c, 'outer', 'First', [gui.field['x', 'a'], gui.button['more', 'More']], first]
+    inner = dialog[c, 'inner', 'Second', [gui.field['y', 'b'], gui.button['done', 'Done']], second]
+    gui.show[c, gui.column[[gui.button['before', 'Before'], gui.button['opener', 'Open'], outer, inner]]]
+
+--- a dialog gone gives the focus back to the control that opened it: the
+--- button of a dialog still open under it, not that dialog's first
+--- control
+test a_dialog_over_a_dialog_gives_the_focus_back_to_the_button_that_opened_it[]
+    _begun[]
+    gui.focus_only['opener']
+    _two_dialogs[0.0, '[]', false, false]
+    _two_dialogs[16.0, '[]', true, false]
+    _two_dialogs[300.0, _typed_key['Tab'], true, false]
+    _focus_now[] eq 'more'
+    _two_dialogs[316.0, '[]', true, true]
+    _focus_now[] eq 'y'
+    for t in [600.0, 616.0, 632.0, 900.0]
+        _two_dialogs[t, '[]', true, false]
+    _focus_now[] eq 'more'
+    _two_dialogs[1000.0, '[]', false, false]
+    _two_dialogs[1300.0, '[]', false, false]
+    _focus_now[] eq 'opener'
+
+--- the focus once a dialog that `opener` opened is gone, `given` having
+--- happened while it was on its way out, and the focus put on `gone_to`
+--- then (none: '')
+fn _focus_after[given, gone_to]
+    _begun[]
+    gui.focus_only['opener']
+    for t in [0.0, 16.0, 300.0]
+        _two_dialogs[t, '[]', t gt 0.0, false]
+    _two_dialogs[316.0, '[]', false, false]
+    _two_dialogs[332.0, given, false, false]
+    if gone_to ne ''
+        gui.focus_only[gone_to]
+    _two_dialogs[348.0, '[]', false, false]
+    _two_dialogs[600.0, '[]', false, false]
+    _focus_now[]
+
+fn _row_dialog[t, open]
+    c = _frame_at[t, '[]']
+    kids = [gui.button['before', 'Before']]
+    if open or t eq 0.0
+        kids = push[kids, gui.button['row', 'Take it away']]
+    gui.show[c, gui.column[push[kids, dialog[c, 'sure', 'Sure?', [gui.button['yes', 'Yes']], open]]]]
+
+test tab_typed_while_a_dialog_goes_does_not_lose_the_button_that_opened_it[]
+    _focus_after['[]', ''] eq 'opener'
+    _focus_after[_typed_key['Tab'], ''] eq 'opener'
+    --- (but a control gone to since keeps the focus)
+    _focus_after['[]', 'before'] eq 'before'
+    --- (and where the button went with the dialog, nothing has it)
+    _begun[]
+    gui.focus_only['row']
+    for t in [0.0, 16.0, 300.0]
+        _row_dialog[t, t gt 0.0]
+    _focus_now[] eq 'yes'
+    for t in [316.0, 332.0, 600.0, 616.0]
+        _row_dialog[t, false]
+    _focus_now[] eq ''
 
 --- in a headset a dialog is drawn on the page's panel, takes the focus,
 --- and its close button, pressed by a ray, tells as on a screen
