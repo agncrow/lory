@@ -1733,9 +1733,18 @@ fn _step_drawing[d]
     d.c = c
     d
 
+--- whether the stepper holds no number to step from: emptied, and none
+--- written in it since (one out of the range is a number, though not yet
+--- its value)
+fn _none_held[s]
+    if not s.empty
+        return false
+    v = _stepper_number[s.text]
+    s.text eq '' or v ne v
+
 --- whether a step that way would move the number (none held: it would)
 fn _can_step[s, lo, hi, step, up]
-    if s.empty
+    if _none_held[s]
         return true
     now_at = _stepped_from[s]
     next = _stepped_by[now_at, step, up]
@@ -1788,11 +1797,50 @@ fn _stepper_set[s, words, lo, hi]
         s.text = words
     s
 
+--- a number's words `was` once its field says `words`, the caret `at` in
+--- them: what was typed or pasted taken as `number_typed` takes it (a
+--- point where there is one already, or where no decimals are kept, is
+--- refused, and does not cut the number there), and where the caret is
+fn _number_edited[was, words, at, places]
+    a = _letters_of[was]
+    b = _letters_of[words]
+    most = min[len[a], len[b]]
+    --- (what stood after the caret first: typing leaves it after what it
+    --- put in, which may be as what it stands beside is)
+    tail = 0
+    while tail lt min[most, len[b] - at] and a[len[a] - 1 - tail] eq b[len[b] - 1 - tail]
+        tail = tail + 1
+    head = 0
+    while head lt most - tail and a[head] eq b[head]
+        head = head + 1
+    while tail lt most - head and a[len[a] - 1 - tail] eq b[len[b] - 1 - tail]
+        tail = tail + 1
+    past = len[b] - tail
+    if past eq head
+        --- (only taken out of)
+        kept = number_kept[words, places = places]
+        return Typed['changed', kept, min[at, len[kept]]]
+    data = _written_out[join[slice[b, head, past], '']]
+    got = number_typed[data, was, head, len[a] - tail, places = places]
+    if at gte past
+        got.caret = got.caret + at - past
+    else
+        got.caret = min[at, got.caret]
+    got.caret = min[got.caret, len[got.words]]
+    got
+
+--- a number written with an exponent in all its digits (`1.5e3`: 1500; its
+--- digits alone would be another number), other words as they are
+fn _written_out[words]
+    if not matches[trim[words], '^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)[eE][-+]?[0-9]+$']
+        return words
+    number_text[js_number[words]]
+
 --- the stepper stepped once, up or down
 fn _stepper_stepped[s, lo, hi, step, places, up]
     if not _can_step[s, lo, hi, step, up]
         return s
-    if s.empty
+    if _none_held[s]
         return _stepper_set[s, number_text[_clamped[0.0, lo, hi], places = _places_now[s, places]], lo, hi]
     now_at = _stepped_from[s]
     stepped = _stepped_by[now_at, step, up]
@@ -1848,11 +1896,14 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
     stepped = false
     edited = false
     typed = ''
+    caret = 0
     for e in shown.events
         if e.id eq field and e.act eq 'edit'
             typed = e.words
             edited = true
-            s = _stepper_set[s, number_kept[e.words, places = places], lo, hi]
+            got = _number_edited[s.text, typed, _caret_of[field, typed], places]
+            caret = got.caret
+            s = _stepper_set[s, got.words, lo, hi]
         if (e.id eq '`id`:up' or e.id eq '`id`:down') and e.act eq 'press'
             s = _stepper_stepped[s, lo, hi, step, places, e.id eq '`id`:up']
             stepped = true
@@ -1910,13 +1961,11 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
     --- end: a step, or the words written anew as it is come back to; a
     --- press on a button keeps the focus in the field.
     --- What was typed and is kept but for a character stays in the field
-    --- as it is, its caret where it was.)
+    --- as it is, its caret after what of it is kept.)
     if focus and (stepped or pressed_button or (not was and s.text ne before))
         s = _given[s, id, s.text]
     else if focus and edited and s.text ne typed
-        chars = split[typed, '']
-        kept = number_kept[join[slice[chars, 0, _caret_of[field, typed]], ''], places = places]
-        _focus_at[field, s.text, min[len[kept], len[s.text]]]
+        _focus_at[field, s.text, caret]
     s
 
 --- ---- a password field with its reveal ----
@@ -3756,6 +3805,50 @@ test a_character_a_stepper_refuses_leaves_the_caret_where_it_was[]
     s.text eq '57'
     s = _signed_after[s, _shown[_signed[s], _one_of[_text['9']]]]
     s.text eq '597'
+
+--- a stepper of `places` decimals, empty, its field pressed and each of
+--- the frames' keys typed: its words, a bar where the caret stands
+fn _figures[places, frames]
+    s = stepper_of[0.0, places = places, empty = true]
+    first = _first[stepper['sum', s]]
+    s = stepper_after['sum', s, _shown[stepper['sum', s], _press_on[first, 'sum:field:0']], places = places]
+    i = 0
+    while i lt len[frames]
+        s = stepper_after['sum', s, _shown[stepper['sum', s], frames[i]], places = places]
+        i = i + 1
+    chars = _letters_of[s.text]
+    at = _caret_of['sum:field:`s.gen`', s.text]
+    before = join[slice[chars, 0, at], '']
+    after = join[slice[chars, at, len[chars]], '']
+    '`before`|`after`'
+
+test a_point_a_number_has_no_room_for_leaves_its_digits_as_they_were[]
+    --- (where it keeps no decimals, and where it has its point already)
+    _figures[0, [[_text['57']], _lefts[1], [_text['.']]]] eq '5|7'
+    _figures[0, [[_text['12']], _lefts[1], [_text['5.7']]]] eq '15|2'
+    _figures[2, [[_text['12.34']], [_key['Home'], _key['ArrowRight'], _text['.']]]] eq '1|2.34'
+    _figures[2, [[_text['1.5']], _lefts[2], [_text['.']]]] eq '1|.5'
+    _figures[2, [[_text['57']], _lefts[1], [_text['.']]]] eq '5.|7'
+    --- (the caret moved on in the same frame, and a decimal too many)
+    _figures[0, [[_text['12']], [_text['a7'], _key['Home']]]] eq '|127'
+    _figures[2, [[_text['12.34']], _lefts[2], [_text['9']]]] eq '12.9|3'
+
+test a_number_pasted_with_an_exponent_is_that_number[]
+    _figures[2, [[_text['1.5e3']]]] eq '1500|'
+    _figures[2, [[_text['-25E-1 ']]]] eq '-2.5|'
+    _figures[0, [[_text['1e5']]]] eq '100000|'
+    --- (an e typed among the digits is refused)
+    _figures[0, [[_text['1']], [_text['e']], [_text['5']]]] eq '15|'
+
+test a_step_from_a_number_out_of_the_range_is_from_it_though_none_was_held[]
+    s = stepper_of[5.0]
+    first = _first[_qty[s]]
+    s = _qty_after[s, _shown[_qty[s], _press_on[first, 'qty:field:0']]]
+    s = _qty_after[s, _shown[_qty[s], _one_of[_key['Backspace']]]]
+    s.empty
+    s = _qty_after[s, _shown[_qty[s], _one_of[_text['500']]]]
+    s = _qty_after[s, _shown[_qty[s], _one_of[_key['ArrowDown']]]]
+    s.text eq '10' and s.value eq 10.0 and not s.empty
 
 test a_stepper_set_aside_or_under_a_layer_is_not_stepped[]
     s = stepper_of[5.0]
