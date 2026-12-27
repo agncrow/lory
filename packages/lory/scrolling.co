@@ -2077,7 +2077,7 @@ fn _pages_drawn_along[p, x, y, t]
     if p.at lt 0
         return p
     if abs[up] gte abs[left] and (page_free[p] or not _inner_at_edge[p, up])
-        if not _finger_scrolls[f, abs[up]]
+        if not _finger_scrolls[f, abs[up], t]
             return p
         was = p.y
         in_was = p.inner[p.at]
@@ -2100,14 +2100,14 @@ fn _pages_drawn_along[p, x, y, t]
             if abs[left] gte 8.0
                 p.finger = _no_finger[]
             return p
-        if page_slide[p] gte 0 and abs[left] gte p.view_w / 20.0 and _finger_scrolls[f, abs[left]]
+        if page_slide[p] gte 0 and abs[left] gte p.view_w / 20.0 and _finger_scrolls[f, abs[left], t]
             p.finger = _no_finger[]
             p.trigger = 'touch'
             if left gt 0.0
                 return page_slide_right[p, t]
             return page_slide_left[p, t]
         return p
-    if abs[up] gte p.view_h / 20.0 and _finger_scrolls[f, abs[up]]
+    if abs[up] gte p.view_h / 20.0 and _finger_scrolls[f, abs[up], t]
         p.finger = _no_finger[]
         p.trigger = 'touch'
         if up gt 0.0
@@ -2232,12 +2232,13 @@ fn _turned_inside[windows, x, y, dy]
 --- a finger set down on what scrolls: its id ('': none), where it was when
 --- what it scrolls last followed it (CSS pixels), whether it scrolls it,
 --- the controls there that keep a finger to themselves, those that keep one
---- drawn to a side (a carousel), whether it stands on one of these, and
---- whether it was set down this frame (what it pressed is known in the next)
-struct Finger [id, x, y, going, keeps, sides, on_side, fresh]
+--- drawn to a side (a carousel, a row that is swiped), whether it stands on
+--- one of these, whether it was set down this frame (what it pressed is
+--- known in the next), and when it was
+struct Finger [id, x, y, going, keeps, sides, on_side, fresh, since]
 
 fn _no_finger[]
-    Finger['', 0.0, 0.0, false, _texts[], _texts[], false, false]
+    Finger['', 0.0, 0.0, false, _texts[], _texts[], false, false, 0.0]
 
 --- the finger after an event of the frame's: set down in `box`, where it
 --- shows (`around`), nothing lies over it and nothing inside it (`windows`)
@@ -2256,29 +2257,36 @@ fn _finger_after[c, f, box, around, windows, e]
     for w in windows
         if w[5] gt 0.5 and _over_box[w, x, y]
             return f
-    Finger[e.id, x, y, false, _texts[], _texts[], false, true]
+    Finger[e.id, x, y, false, _texts[], _texts[], false, true, lory.time[c]]
 
 --- whether what it was set down on scrolls by the finger, `gone` CSS
 --- pixels from there: from its eighth pixel on, but where it moves
 --- something itself (a slider, a control the program draws, an item it
---- drags). What it had pressed is let go
-fn _finger_scrolls[f, gone]
+--- drags, as `drag.co` tells it since the finger was set down). What it had
+--- pressed is let go, and `drag.co` told that the finger scrolls
+fn _finger_scrolls[f, gone, t]
     if f.going
         return true
     if f.fresh or gone lt 8.0
         return false
     held = recall['lory.gui', gui._fresh[]]
-    drags = split[recall['lory.fingers', gui.Event['', '', '', 0.0]].words, ' ']
-    if held.drag ne '' or held.press in f.keeps or f.id in drags
+    told = recall['lory.fingers', gui.Event['', '', '', 0.0]]
+    drags = told.num gte f.since and f.id in split[told.words, ' ']
+    if held.drag ne '' or held.press in f.keeps or drags
         return false
     held.press = ''
     remember['lory.gui', held]
+    remember['lory.fingers/scrolling', gui.Event['', 'scroll', f.id, t]]
     true
 
 --- the controls in `n` that keep a finger to themselves: a slider, and
 --- what the program draws; one of these marked `pans` keeps it only where
---- it is drawn to a side, as a carousel does
+--- it is drawn to a side, as a carousel does, and so do `drag.co`'s cards
+--- and rows and what it drags across alone
 fn _finger_keepers[f, n]
+    if n.id ne '' and 'drag' in n.opts
+        if n.opts['drag'] in ['cards', 'row'] or ('drag_axis' in n.opts and n.opts['drag_axis'] eq 'x')
+            f.sides = push[f.sides, n.id]
     if n.id ne '' and (n.tag eq 'slider' or n.tag eq 'drawn')
         if 'pans' in n.opts
             f.sides = push[f.sides, n.id]
@@ -2735,7 +2743,7 @@ fn _area_drawn_along[a, x, y, across, t]
         --- (what it stands in goes on by this finger)
         a.finger = _no_finger[]
         return a
-    if not _finger_scrolls[f, gone]
+    if not _finger_scrolls[f, gone, t]
         return a
     was = a.top
     a = area_to[a, a.top + f.y - y, t]
@@ -4492,7 +4500,8 @@ test a_finger_that_moves_a_control_scrolls_nothing_round_it[]
     on = [[b[0] + 60.0, b[1] + b[3] / 2.0], [b[0] + 80.0, b[1] - 20.0], [b[0] + 100.0, b[1] - 40.0], [b[0] + 100.0, b[1] - 40.0]]
     one = _drawn_in[first.a, 100.0, none, on]
     one.a.top eq 0.0 and 'loud change' in one.told
-    remember['lory.fingers', gui.Event['', 'drag', '6 7', 0.0]]
+    --- (the frame it is set down in, at 216 ms, tells it of an item)
+    remember['lory.fingers', gui.Event['', 'drag', '6 7', 216.0]]
     one = _drawn_in[first.a, 200.0, none, [[60.0, 100.0], [60.0, 60.0], [60.0, 60.0]], id = 7]
     one.a.top eq 0.0
     remember['lory.fingers', gui.Event['', 'drag', '', 0.0]]
@@ -4694,3 +4703,58 @@ test a_pinch_scrolls_nothing[]
     p = _framed[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], _frame_of[0.0, []]]
     p = _framed[p, _frame_of[16.0, [pinch]]]
     p.at eq 0
+
+--- ---- a finger that something else may take, and what comes late ----
+
+--- one frame of `a` over a column of what `drag.co` swipes, 300 high, the
+--- finger doing `on` at (x, y) ('': nothing)
+fn _over_rows[a, t, on, x, y]
+    given = slice[[''], 0, 0]
+    if on ne ''
+        given = ['{"type": "`on`", "device": "touch", "id": 4, "x": `x`, "y": `y`, "button": 0}']
+    c = _frame_of[t, given]
+    a = area_scrolled[c, a]
+    row = gui.column[[gui.space[60.0]]]
+    row.id = 'a row'
+    row.opts['drag'] = 'row'
+    shown = gui.show_at[c, area_view[a, 'over rows', 300.0, [row, gui.space[900.0]]], 0.0, 0.0, 900.0, gui.dark[]]
+    ended = lory.end[shown.canvas]
+    a.delay = a.delay + 0.0 * ended
+    area_heard[a, shown, 'over rows']
+
+--- a finger drawn across a row that `drag.co` swipes is the row's, though
+--- it goes 9 pixels up too, and it scrolls the area for the rest of its way
+--- neither; drawn up, it is the area's, and `drag.co` is told so
+test a_finger_on_a_swiped_row_is_the_rows_or_the_areas[]
+    remember['lory.fingers/scrolling', gui.Event['', '', '', 0.0]]
+    a = _over_rows[_over_rows[area_of[], 0.0, '', 0.0, 0.0], 8.0, '', 0.0, 0.0]
+    a = _over_rows[a, 16.0, 'down', 400.0, 30.0]
+    a.finger.id eq '4'
+    a = _over_rows[a, 32.0, 'move', 370.0, 21.0]
+    a = _over_rows[a, 48.0, 'move', 360.0, 0.0]
+    a.top eq 0.0
+    recall['lory.fingers/scrolling', gui.Event['', '', '', 0.0]].words eq ''
+    a = _over_rows[a, 64.0, 'up', 360.0, 0.0]
+    a = _over_rows[a, 80.0, 'down', 400.0, 30.0]
+    a = _over_rows[a, 96.0, 'move', 395.0, 20.0]
+    a = _over_rows[a, 112.0, 'move', 350.0, 10.0]
+    a.top eq 20.0
+    told = recall['lory.fingers/scrolling', gui.Event['', '', '', 0.0]]
+    told.words eq '4' and told.num eq 96.0
+    a = _over_rows[a, 128.0, 'up', 350.0, 10.0]
+
+--- a finger that dragged on a page left since holds back none set down
+--- after it, though the browser gives both one number
+test a_finger_set_down_after_a_drag_scrolls[]
+    remember['lory.fingers', gui.Event['', 'drag', '4', 10.0]]
+    a = _over_rows[_over_rows[area_of[], 0.0, '', 0.0, 0.0], 8.0, '', 0.0, 0.0]
+    a = _over_rows[a, 16.0, 'down', 400.0, 200.0]
+    a = _over_rows[a, 32.0, 'move', 400.0, 170.0]
+    a.top eq 30.0
+    a = _over_rows[a, 48.0, 'up', 400.0, 170.0]
+    remember['lory.fingers', gui.Event['', 'drag', '4', 64.0]]
+    a = _over_rows[a, 64.0, 'down', 400.0, 200.0]
+    a = _over_rows[a, 80.0, 'move', 400.0, 170.0]
+    a.top eq 30.0
+    a = _over_rows[a, 96.0, 'up', 400.0, 170.0]
+    remember['lory.fingers', gui.Event['', 'drag', '', 0.0]]
