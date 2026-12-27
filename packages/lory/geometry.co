@@ -2061,17 +2061,19 @@ fn _extruded_into[g, o, depth, steps, bevel, thickness, size, offset, bevel_segm
     holes = []
     for h in o.holes
         holes = push[holes, path_points[h, curve_segments]]
-    --- (an outline going anticlockwise is turned round, and with it any hole
-    --- going clockwise; one already going clockwise keeps its holes as they are)
+    --- (the outline is turned to go clockwise and its holes the other way,
+    --- whichever way each was drawn: the wall of a hole going round as its
+    --- outline does would face into the solid, and its bevel cut the wrong
+    --- way)
     if not _clockwise[contour]
         contour = _reversed_points[contour]
-        turned = []
-        for h in holes
-            if _clockwise[h]
-                turned = push[turned, _reversed_points[h]]
-            else
-                turned = push[turned, h]
-        holes = turned
+    turned = []
+    for h in holes
+        if _clockwise[h]
+            turned = push[turned, _reversed_points[h]]
+        else
+            turned = push[turned, h]
+    holes = turned
     contour = _merged[contour]
     merged = []
     for h in holes
@@ -2770,6 +2772,9 @@ fn _tetra_surface[samples, slopes, n, step, half, level, four]
             outside = push[outside, g]
     if len[inside] eq 0 or len[inside] eq 4
         return [[], []]
+    from = _grid_point[inside[0], n, step, half]
+    to = _grid_point[outside[0], n, step, half]
+    way = [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
     cuts = []
     if len[inside] eq 1 or len[inside] eq 3
         lone = inside
@@ -2779,37 +2784,42 @@ fn _tetra_surface[samples, slopes, n, step, half, level, four]
             rest = inside
         for r in rest
             cuts = push[cuts, _crossing[samples, slopes, n, step, half, level, lone[0], r]]
-        return _facing_out[[cuts[0], cuts[1], cuts[2]]]
+        return _facing_out[[cuts[0], cuts[1], cuts[2]], way]
     a = _crossing[samples, slopes, n, step, half, level, inside[0], outside[0]]
     b = _crossing[samples, slopes, n, step, half, level, inside[0], outside[1]]
     c = _crossing[samples, slopes, n, step, half, level, inside[1], outside[1]]
     d = _crossing[samples, slopes, n, step, half, level, inside[1], outside[0]]
-    one = _facing_out[[a, b, c]]
-    two = _facing_out[[a, c, d]]
+    one = _facing_out[[a, b, c], way]
+    two = _facing_out[[a, c, d], way]
     [concat[one[0], two[0]], concat[one[1], two[1]]]
 
---- a triangle's corners in the order that faces it the way its corners
---- do, as [positions, normals]
-fn _facing_out[three]
+--- a triangle's corners in the order that faces it `way`, out of the
+--- surface, as [positions, normals]. (A corner inside and one outside tell
+--- which way that is, whatever the normals are: where the field bends
+--- sharply between two grid points its slope there may point back in. A
+--- triangle turned by the slopes was a hole in the surface, and a corner
+--- lit by such a one is dark: it faces as its triangle does)
+fn _facing_out[three, way]
     p0 = three[0][0]
     p1 = three[1][0]
     p2 = three[2][0]
     e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]
     e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]]
     flat = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
-    f0 = three[0][1]
-    f1 = three[1][1]
-    f2 = three[2][1]
-    toward = (f0[0] + f1[0] + f2[0]) * flat[0] + (f0[1] + f1[1] + f2[1]) * flat[1] + (f0[2] + f1[2] + f2[2]) * flat[2]
     order = [0, 1, 2]
-    if toward lt 0.0
+    if way[0] * flat[0] + way[1] * flat[1] + way[2] * flat[2] lt 0.0
         order = [0, 2, 1]
+        flat = [0.0 - flat[0], 0.0 - flat[1], 0.0 - flat[2]]
+    wide = sqrt[flat[0] * flat[0] + flat[1] * flat[1] + flat[2] * flat[2]]
     positions = []
     normals = []
     for k in order
         corner = three[k]
+        facing = corner[1]
+        if facing[0] * flat[0] + facing[1] * flat[1] + facing[2] * flat[2] lt 0.0
+            facing = [flat[0] / wide, flat[1] / wide, flat[2] / wide]
         positions = push[push[push[positions, corner[0][0]], corner[0][1]], corner[0][2]]
-        normals = push[push[push[normals, corner[1][0]], corner[1][1]], corner[1][2]]
+        normals = push[push[push[normals, facing[0]], facing[1]], facing[2]]
     [positions, normals]
 
 --- a field of balls (metaballs): at each grid point the sum over the
@@ -3233,6 +3243,34 @@ test an_extrusion_is_its_two_faces_then_its_sides_each_facing_out[]
     --- (bevelled: three rounds at each end make seven layers of sides)
     vertex_count[extrude[[outline[path_through[[-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5]]]]]] eq 180
 
+--- how much a closed solid holds: its faces' pyramids from the origin
+--- summed up, one that faces in taking away what it covers
+fn _room_in[g]
+    p = g.positions
+    held = 0.0
+    for t in range[int[len[p] / 9]]
+        a = t * 9
+        b = a + 3
+        c = a + 6
+        held = held + p[a] * (p[b + 1] * p[c + 2] - p[b + 2] * p[c + 1]) + p[a + 1] * (p[b + 2] * p[c] - p[b] * p[c + 2]) + p[a + 2] * (p[b] * p[c + 1] - p[b + 1] * p[c])
+    held / 6.0
+
+test a_hole_s_walls_face_into_it_whichever_way_it_was_drawn[]
+    onward = path_through[[0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]]
+    back = path_through[[0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 4.0, 0.0]]
+    hole_onward = path_through[[1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0]]
+    hole_back = path_through[[1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0, 1.0]]
+    --- (four by four by two, less the two by two hole through it)
+    abs[_room_in[extrude[[holed[outline[onward], hole_onward]], 2.0, 1, false]] - 24.0] lt 0.000001
+    abs[_room_in[extrude[[holed[outline[onward], hole_back]], 2.0, 1, false]] - 24.0] lt 0.000001
+    abs[_room_in[extrude[[holed[outline[back], hole_onward]], 2.0, 1, false]] - 24.0] lt 0.000001
+    abs[_room_in[extrude[[holed[outline[back], hole_back]], 2.0, 1, false]] - 24.0] lt 0.000001
+    --- (and bevelled, all four are one solid)
+    round = _room_in[extrude[[holed[outline[onward], hole_back]], 2.0]]
+    abs[_room_in[extrude[[holed[outline[back], hole_back]], 2.0]] - round] lt 0.000001
+    abs[_room_in[extrude[[holed[outline[back], hole_onward]], 2.0]] - round] lt 0.000001
+    abs[_room_in[extrude[[holed[outline[onward], hole_onward]], 2.0]] - round] lt 0.000001
+
 test polyhedra_lie_on_their_sphere_and_are_flat_until_cut[]
     g = icosahedron[2.0, 1]
     vertex_count[g] eq 240
@@ -3344,6 +3382,28 @@ test an_svg_path_s_numbers_may_stand_with_nothing_between_them[]
     --- (Windows line ends part them as any space does)
     lines = svg_paths['M1 2\r\nL3\r\n4']
     lines[0].pieces[0].numbers eq [1.0, 2.0, 3.0, 4.0]
+
+test a_field_that_bends_between_its_grid_points_marches_to_a_closed_surface[]
+    --- (two balls on a grid of eight a side: the slopes about their middles
+    --- are thousands, and between two grid points they point back in)
+    g = marched[ball_field[[0.896113467173, -0.653236564857, -0.740124798839, 0.559295619117, -0.226577046667, -0.080233592431, 0.492216386929, 0.741850219157], 8, 4.0], 8, 4.0, 1.0]
+    p = g.positions
+    --- (the faces of a closed surface, each as long as it is large, end
+    --- where they began when put one after another)
+    round = [0.0, 0.0, 0.0]
+    lit = true
+    for t in range[int[len[p] / 9]]
+        k = t * 9
+        e1 = [p[k + 3] - p[k], p[k + 4] - p[k + 1], p[k + 5] - p[k + 2]]
+        e2 = [p[k + 6] - p[k], p[k + 7] - p[k + 1], p[k + 8] - p[k + 2]]
+        flat = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+        round = [round[0] + flat[0], round[1] + flat[1], round[2] + flat[2]]
+        for j in range[3]
+            i = k + j * 3
+            if g.normals[i] * flat[0] + g.normals[i + 1] * flat[1] + g.normals[i + 2] * flat[2] lt -0.000000001
+                lit = false
+    abs[round[0]] + abs[round[1]] + abs[round[2]] lt 0.000001
+    lit
 
 test a_field_of_one_ball_marches_to_a_closed_sphere[]
     n = 14
