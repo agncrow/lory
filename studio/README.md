@@ -161,10 +161,21 @@ a designer:
 
 Save writes each file into its own application's folder, where it was
 read (a definition's workflow under `journeys/`); `app.yaml` keeps its own
-lines wherever what they say did not change. What is wrong is
+lines wherever what they say did not change. It looks at the disk first:
+where a file is not what the page read or last wrote, or one stands where
+a new one would, nothing is saved and the status names the file; the next
+Save writes the page's own, and the other is kept in the design's
+`.removed/`. A file the page could not read is never written over, and
+while the helper cannot tell what stands on disk (a file of the design
+that is no text) nothing is saved. A file changed while Save was writing it
+stays to be saved. Of two designs open with one application id the first is
+shown; the other is said under Problems, with its folder, and is neither
+shown nor written. What is wrong is
 listed as it is made: an id used twice, a step naming what the design
 lacks, a `press` on what is not pressed, a flow run where its element is
-not, a flow that ends with nothing to see.
+not, a flow that ends with nothing to see. An element, an output, a page or
+a flow given another id in Details is followed by all that names it: flows,
+dialogs, `after:`, journeys, and what the tests enter.
 
 `web/spec.js` reads, writes and checks those files (a small part of YAML:
 maps, lists, words, `[a, b]`, comments). `web/page.js` draws the page.
@@ -224,7 +235,11 @@ spec.js, so the structure stays as it was, and both are written over the
 text they were read from (`LorySpec.rewrite`): an element or an entry that
 did not change keeps its lines, its comments and its quoting (Code's
 `"Versions: the file's commits"` stays in its double quotes), so editing
-one element changes that element's lines alone.
+one element changes that element's lines alone. The comments above an entry
+go where it goes, the comment at the end of a line stays on it, a map or a
+list on one line stays on one line, and a key renamed in a map keeps its
+line. What the page writes is read back as it was typed, by spec.js and by
+the design package's own reader (`yaml.co`) alike.
 
 What the page only reads of such a definition is the reader's too: the
 problem list (describe's faults, each at the file and the element, group,
@@ -424,7 +439,9 @@ Studio's alone: read, checked and stepped through by spec.js
   it failed on. **Run all** in the rail plays every flow (about 13 s a
   flow), starting the preview first when it is not running or is older than
   the definition. The rail shows each flow's last outcome: its unit test and
-  its play; a flow never run shows nothing. The player and a run take turns:
+  its play; a flow never run shows nothing, and one the player left out (its
+  `on:` lacks the display, or its steps write the app's own rows) shows a
+  dash and is counted apart from those that failed. The player and a run take turns:
   the helper refuses one while the other is going.
 - **Looks.** A Button card's panel shows the looks its kit component lets it
   pick (from `/flow/describe`'s components: for a button, `shows` text, icon
@@ -442,7 +459,9 @@ Studio's alone: read, checked and stepped through by spec.js
 The Bench takes `plain=1`: the eye's view alone, filling the window, with no
 measures over it and none of its controls (the Design page frames it so).
 
-`?flow=APP.FLOW` opens the page on a flow; `?theme=light` draws the page light.
+`?flow=APP.FLOW` opens the page on a flow; `?theme=light` draws the page light;
+`?helper=` names the helper to ask, one of this machine alone (`localhost`,
+`127.0.0.1`, `[::1]`): any other address is left aside.
 The helper's asks for it (header `X-Lory-Studio: 1`):
 
     GET  /spec/list                      the designs open: {folders: [{folder, files}]}
@@ -879,6 +898,10 @@ These drive the Design page in a Chrome, with a `crow`, over a copy of a design:
     studio/tests/designer_rebuild_walk.py   four of Myna's flows made again by the controls alone, built and tested
     studio/tests/designer_tables_walk.py   the Data page's Build, a table's Remove and Rename
     studio/tests/designer_myna_walk.py   Myna's lets-go, readers, a page and its reach changed by hand line for line, Save with a key it does not know
+    studio/tests/designer_files_check.py   what the page writes into a design's files read back as it was typed, the rest of each file kept
+    studio/tests/designer_saving_walk.py   a change made while Save writes, a file another hand changed, one that cannot be read or written: nothing lost
+    studio/tests/designer_names_walk.py   an element, an output, a flow or a key given another name, followed everywhere; what goes with a thing taken out
+    studio/tests/designer_played_walk.py   a flow the step player left out told apart from one that failed
 
 ### Groups
 
