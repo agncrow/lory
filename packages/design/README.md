@@ -1843,19 +1843,23 @@ flow:
 ```
 
 `days` is `each` (every day), `weekdays` (Monday to Friday) or `market`
-(the days the NYSE trades, from finch's market package); `at` is HH:MM on
-a 24-hour clock; `zone` is a named time zone. Its action is custom code
-handed the app's data folder, giving the rows of the table it `writes`
-(one data.yaml declares, `writes: true`), which design.rows writes whole.
-Build writes it as a program of its own, `scheduled/<flow>.co`, and lists
-it in `schedules.json`; Myna's scheduler (`myna/schedules.co`, run by
-`myna/scheduler.co`) runs each when it is due, in the app's folder, and
-keeps each run in the app's data, table `_schedule_runs`: flow, at,
-took_ms, said (the program's `said:` line), fault (its `fault:` line, or
-why it could not run). A run that fails is kept with its fault, and the
-next still runs; a run is not run twice for one due time. A question of
-any page over the table a schedule writes reads the last run too, so it is
-asked again when a run ends, and answers no rows before the first run.
+(the days the NYSE trades, from finch's market package); `at` is HH:MM
+on a 24-hour clock; `zone` is a named time zone. Its action is custom
+code handed the app's data folder, giving the rows of the table it
+`writes` (one data.yaml declares, `writes: true`), which design.rows
+writes whole: a cell they leave empty (a join's row with no partner) is
+written as a column they do not give is (0, no, or no words), each row
+says its key, one handed with `_removed` true stays removed, and
+`frame.new[]` writes nothing. Build writes it as a program of its own,
+`scheduled/<flow>.co`, and lists it in `schedules.json`; Myna's
+scheduler (`myna/schedules.co`, run by `myna/scheduler.co`) runs each
+when it is due, in the app's folder, and keeps each run in the app's
+data, table `_schedule_runs`: flow, at, took_ms, said (the program's
+`said:` line), fault (its `fault:` line, or why it could not run). A run
+that fails is kept with its fault, and the next still runs; a run is not
+run twice for one due time. A question of any page over the table a
+schedule writes reads the last run too, so it is asked again when a run
+ends, and answers no rows before the first run.
 
 **What the checker says of them.** Of a timer: an `every` under the
 floor, 1 second, or no whole number; no `while`, or a `while` that is no
@@ -1938,14 +1942,15 @@ set, where it is no address of the source's kind, or where a sqlite file
 is not there: reading never makes a database), reads the query (held
 again to reading only, and to the values it is handed), and writes the
 table by design.rows' `import_written`: every column the rows give is one
-the table declares and every one it declares is given, the key is there,
-each column holds its kind (from its first hundred rows; a NULL cell is
-no fault; a yes-no column may come as 1 and 0, as SQLite keeps it, and is
-written as yes or no), and no needed column of words is empty. The rows
-are written in the kinds declared, whatever this run's happen to hold: a
-number whose every value is whole is written as a number, and a column of
-NULLs alone in its kind, since a column keeps the kind it was first
-written in. Rows with
+the table declares and every one it declares is given, the key is there
+(a NULL in a key of one column is refused: rows with no key would be
+written over each other), each column holds its kind (from its first
+hundred rows; a NULL cell is no fault; a yes-no column may come as 1 and
+0, as SQLite keeps it, and is written as yes or no), and no needed column
+of words is empty. The rows are written in the kinds declared, whatever
+this run's happen to hold: a number whose every value is whole is written
+as a number, and a column of NULLs alone in its kind, since a column
+keeps the kind it was first written in. Rows with
 no columns at all (custom code's `frame.new[]`) write nothing. It says `said: N rows
 of T imported from S`, or `fault: …` and ends with 1. An import on a
 schedule is listed in `schedules.json` beside the flows' (`"kind":

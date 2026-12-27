@@ -60,6 +60,17 @@ fn latest_read[dir]
 fn column_of[f, c]
     return f.`c`
 
+--- a column's cell as text, '' where it is empty: a NULL an import copied,
+--- a row a join found no partner for, a row written before its table had
+--- the column. (Asked of the cell itself: the text of an empty one is no
+--- text but a failure where the program is interpreted, and compiled it
+--- is the words "error: null")
+fn cell_words[xs, i]
+    x = xs[i]
+    if not x.ok
+        return ''
+    return '`x`'
+
 --- text as a whole number; `fallback` where it is none
 fn whole_or[t, fallback]
     n = int[t]
@@ -145,7 +156,7 @@ fn place_of[f, key, picked]
     ks = column_of[f, key]
     i = 0
     while i lt len[f]
-        if '`ks[i]`' eq picked
+        if cell_words[ks, i] eq picked
             return i
         i = i + 1
     return -1
@@ -161,7 +172,7 @@ fn has_key[f, key_cols, named]
     ks = column_of[f, key_cols[0]]
     i = 0
     while i lt len[f]
-        if '`ks[i]`' eq named[0]
+        if cell_words[ks, i] eq named[0]
             places = push[places, i]
         i = i + 1
     j = 1
@@ -169,7 +180,7 @@ fn has_key[f, key_cols, named]
         ks = column_of[f, key_cols[j]]
         still = slice[places, 0, 0]
         for at in places
-            if '`ks[at]`' eq named[j]
+            if cell_words[ks, at] eq named[j]
                 still = push[still, at]
         places = still
         j = j + 1
@@ -184,7 +195,7 @@ fn next_of[f, c]
     top = 0
     i = 0
     while i lt len[f]
-        n = whole_or['`xs[i]`', 0]
+        n = whole_or[cell_words[xs, i], 0]
         if n gt top
             top = n
         i = i + 1
@@ -341,13 +352,18 @@ fn in_turn[turns, asked]
 --- scheduled/<flow>.co hands them here). Every column is one the table
 --- declares, the key's columns are there, each cell is of its column's
 --- kind and no needed column is left empty; a declared column the rows do
---- not give is written empty. A row whose key the table has already is
---- written again (the latest of each key is what a page reads). Answers
---- how many rows it wrote, 0 for none.
+--- not give, and a cell they leave empty (a join's row with no partner),
+--- is written empty, but a row says its whole key. A row whose key the
+--- table has already is written again (the latest of each key is what a
+--- page reads); one handed with `_removed` true, as the table's own
+--- removed rows are read, stays removed. Answers how many rows it wrote,
+--- 0 for none (no rows, or `frame.new[]`, which has no columns either).
 fn all_written[dir, decl, f]
     tname = decl.tname
     names = decl.names
     kinds = decl.kinds
+    if len[f.columns] eq 0
+        return 0
     for c in f.columns
         if c ne '_removed' and place_in[names, c] lt 0
             return error['`tname` has no column `c`']
@@ -358,6 +374,7 @@ fn all_written[dir, decl, f]
     if n eq 0
         return 0
     cells = no_vals[slice[names, 0, 0]]
+    gone = slice[[false], 0, 0]
     i = 0
     while i lt n
         row = no_vals[names]
@@ -366,16 +383,26 @@ fn all_written[dir, decl, f]
             v = empty_of[kinds[j]]
             if names[j] in f.columns
                 xs = column_of[f, names[j]]
-                v = '`xs[i]`'
+                x = xs[i]
+                if x.ok
+                    v = '`x`'
+                else if names[j] in decl.key_cols
+                    return error['row `i + 1` of `tname` needs its `names[j]`']
             why = kind_fault[tname, names[j], kinds[j], v]
             if why ne ''
                 return error['row `i + 1`: `why`']
             row = put_at[row, j, v]
             j = j + 1
+        --- (a row handed as removed is written so, whatever it holds)
+        yes = false
+        if '_removed' in f.columns
+            yes = cell_words[column_of[f, '_removed'], i] eq 'true'
         lack = lacking[decl, row]
-        if lack ne ''
+        if lack ne '' and not yes
             return error['row `i + 1` of `tname` needs its `lack`']
-        cells = concat[cells, row]
+        gone = push[gone, yes]
+        for v in row
+            cells = push[cells, v]
         i = i + 1
     g = frame.new[]
     w = len[names]
@@ -413,13 +440,7 @@ fn all_written[dir, decl, f]
                 i = i + 1
             g.`c` = words
         j = j + 1
-    kept = [false]
-    kept = slice[kept, 0, 0]
-    i = 0
-    while i lt n
-        kept = push[kept, false]
-        i = i + 1
-    g._removed = kept
+    g._removed = gone
     done = magpie.batch[dir, g, by = decl.key_cols]
     if not done.ok
         return error['`tname` could not be written: `done.reason`']
@@ -432,9 +453,10 @@ fn all_written[dir, decl, f]
 --- declaration first: every column the rows give is one the table
 --- declares and every one it declares is given, the key's columns are
 --- there, each column holds its kind (whole: whole numbers; number and
---- money: numbers; yes-no: yes or no, or 1 and 0 as SQLite keeps it; text and dates: words) as its first
---- hundred rows show, a cell the source left empty (NULL) aside, and no
---- needed column of words is left empty. Then the rows are written as one
+--- money: numbers; yes-no: yes or no, or 1 and 0 as SQLite keeps it; text
+--- and dates: words) as its first hundred rows show, a cell the source
+--- left empty (NULL) aside, no needed column of words is left empty, and
+--- neither is a table's one key column. Then the rows are written as one
 --- batch, in the kinds declared (`in_kinds`), by the table's key
 --- (`keyed`), or added as they come where the import says `adds: true` (a
 --- log of events, which no key folds). An import's rows are a copy, never
@@ -462,6 +484,17 @@ fn import_written[dir, decl, f, keyed]
         if why ne ''
             return error[why]
         j = j + 1
+    --- (rows with no key are one row to the table: each would be written
+    --- over the one before)
+    if keyed and len[decl.key_cols] eq 1
+        k = decl.key_cols[0]
+        xs = column_of[f, k]
+        i = 0
+        while i lt n
+            v = xs[i]
+            if not v.ok
+                return error['row `i + 1` of `tname` needs its `k`']
+            i = i + 1
     for c in decl.needed
         k = decl.kinds[place_in[decl.names, c]]
         if k ne 'whole' and k ne 'number' and k ne 'money' and k ne 'yes-no'
@@ -505,28 +538,36 @@ fn import_written[dir, decl, f, keyed]
         return error['`tname` could not be written: `done.reason`']
     return n
 
+--- the kind a frame keeps a column of a declared kind in
+fn kept_kind[kind]
+    if kind eq 'whole'
+        return 'int'
+    if kind eq 'number' or kind eq 'money'
+        return 'float'
+    if kind eq 'yes-no'
+        return 'bool'
+    return 'str'
+
 --- an import's rows with their columns in the kinds the table declares. A
 --- source says the kind of what this run's rows hold (a price kept by
 --- SQLite is whole where no row's has cents, a column with no value in it
---- is words), and a column keeps the kind it was first written in, so a
---- later run with other rows would be refused
+--- is words, or of the kind the source declares it), and a column keeps
+--- the kind it was first written in, so a later run with other rows would
+--- be refused
 fn in_kinds[f, names, kinds]
     g = f
     i = 0
     while i lt len[names]
         c = names[i]
         k = kinds[i]
-        xs = column_of[f, c]
         held = f.dtypes[place_in[f.columns, c]]
-        none_there = held eq 'str' and len[complete[f, [c]]] eq 0
-        if (k eq 'number' or k eq 'money') and (held eq 'int' or none_there)
-            g.`c` = float[xs]
-        else if k eq 'whole' and none_there
-            g.`c` = int[xs]
-        else if k eq 'yes-no' and none_there
+        if held ne kept_kind[k] and len[complete[f, [c]]] eq 0
             --- (no row of the second frame meets one of the first)
-            side = join[frame.new[n = range[len[f]]], frame.new[n = [-1], yes = [false]], 'n', 'left']
-            g.`c` = side.yes
+            side = join[frame.new[n = range[len[f]]], unsaid_column[frame.new[n = [-1]], 'v', k], 'n', 'left']
+            g.`c` = side.v
+        else if kept_kind[k] eq 'float' and held eq 'int'
+            xs = column_of[f, c]
+            g.`c` = float[xs]
         i = i + 1
     return g
 
@@ -964,6 +1005,60 @@ test a_schedules_rows_are_held_and_written_whole[]
     assert[not empty.ok and 'row 2 of things needs its name' in empty.reason, 'a needed column left empty is refused']
     assert[len[live[latest_of[d]]] eq 3, 'nothing refused was written']
 
+test a_schedules_empty_cells_are_written_empty[]
+    --- (what a join's row with no partner has no cell of is written as a
+    --- column the rows do not give is)
+    d = test_dir['empty_cells']
+    f = join[frame.new[id = [1, 2], name = ['Rope', 'Lamp']], frame.new[id = [1], count = [3]], 'id', 'left']
+    n = all_written[d, test_decl[], f]
+    assert[n.ok, n.reason]
+    g = latest_of[d]
+    assert['`g.count`' eq '[3, 0]', 'a number it has none of is 0']
+    f = join[frame.new[id = [1, 2], count = [3, 4]], frame.new[id = [1], name = ['Rope']], 'id', 'left']
+    m = all_written[d, test_decl[], f]
+    assert[m.ok, m.reason]
+    g = latest_of[d]
+    assert['`g.name`' eq '[\'Rope\', \'\']', 'and words it has none of are no words']
+    needed = all_written[d, needing[], f]
+    assert[not needed.ok and needed.reason eq 'row 2 of things needs its name', needed.reason]
+    --- (but a row says its key)
+    f = join[frame.new[name = ['Rope', 'Cup'], count = [1, 2]], frame.new[name = ['Rope'], id = [1]], 'name', 'left']
+    keyless = all_written[d, test_decl[], f]
+    assert[not keyless.ok and keyless.reason eq 'row 2 of things needs its id', keyless.reason]
+    --- (and code with nothing to write says so by a frame of nothing)
+    nothing = all_written[d, test_decl[], frame.new[]]
+    assert[nothing.ok and nothing eq 0, 'no rows, nothing written']
+    assert[len[latest_of[d]] eq 2, 'nothing refused was written']
+
+test a_removed_row_a_schedule_hands_back_stays_removed[]
+    d = seeded[test_dir['handed_back']]
+    r = written[d, test_decl[], 'remove', none[], none[], '2', none[]]
+    f = frame.select[latest_of[d], ['id', 'name', 'count', '_removed']]
+    n = all_written[d, test_decl[], f]
+    assert[r.ok and n.ok and n eq 2, 'both rows of the table written as they were read']
+    g = live[latest_of[d]]
+    assert[len[g] eq 1 and '`g.name[0]`' eq 'Lantern', 'and the one removed is still no row of it']
+
+test a_row_is_numbered_past_rows_that_have_no_number[]
+    --- (written before their table had the column)
+    d = test_dir['numbered_late']
+    names = ['id', 'name', 'place']
+    kinds = ['whole', 'text', 'whole']
+    placed = declared['things', names, kinds, ['id'], none[]]
+    w = magpie.batch[d, frame.new[id = [1, 2], name = ['Lantern', 'Rope']], by = ['id']]
+    a = written[d, placed, 'write', ['id', 'name'], ['3', 'Cup'], '', ['place']]
+    b = written[d, placed, 'write', ['id', 'name'], ['4', 'Pan'], '', ['place']]
+    assert[a.ok and b.ok, b.reason]
+    f = asked_rows[d, names, kinds]
+    assert['`f.place`' eq '[0, 0, 1, 2]', '`f.place`']
+    --- (a row an import gave no key: none is taken for it, and it is none)
+    k = test_dir['keyless']
+    codes = declared['codes', ['code', 'name'], ['text', 'text'], ['code'], none[]]
+    w2 = magpie.batch[k, join[frame.new[name = ['Cup', 'Pan']], frame.new[name = ['Pan'], code = ['p']], 'name', 'left'], by = ['code']]
+    c = written[k, codes, 'write', ['code', 'name'], ['q', 'Rope'], '', none[]]
+    e = written[k, codes, 'change', ['name'], ['Pot'], 'p', none[]]
+    assert[c.ok and e.ok, 'a row beside it is written, and one is changed']
+
 test the_last_run_of_a_schedule_is_read_from_the_runs_kept[]
     d = test_dir['runs']
     assert[ran[d, 'sum-up'] eq '', 'no run yet']
@@ -1004,6 +1099,30 @@ test an_imports_rows_are_held_to_the_declaration_and_written_by_the_key[]
     assert[y.ok and type[g.open[0]] eq 'bool', 'written as yes or no']
     two = import_written[flags, yn, frame.new[id = [3], open = [2]], true]
     assert[not two.ok and 'is yes or no' in two.reason, 'a 2 is no yes or no']
+
+test an_imports_row_with_no_key_is_said[]
+    --- (rows with none are one row to the table, each over the one before)
+    d = test_dir['no_key']
+    f = join[frame.new[name = ['Cup', 'Pan', 'Pot'], count = [1, 2, 3]], frame.new[name = ['Cup'], id = [4]], 'name', 'left']
+    n = import_written[d, test_decl[], f, true]
+    assert[not n.ok and n.reason eq 'row 2 of things needs its id', 'refused, and said which']
+    --- (a log no key folds keeps them all)
+    m = import_written[d, declared['things', ['id', 'name', 'count'], ['whole', 'text', 'whole'], none[], none[]], f, false]
+    assert[m.ok and len[magpie.scan[d]] eq 3, 'three rows added as they come']
+
+test an_imports_column_of_no_values_is_written_in_its_kind[]
+    --- (whatever kind its source says it is of: the next run's values are
+    --- of the kind declared, and a column keeps the kind it began in)
+    d = test_dir['no_values']
+    names = ['id', 'count', 'price', 'open', 'note']
+    decl = declared['prices', names, ['whole', 'whole', 'money', 'yes-no', 'text'], ['id'], none[]]
+    bare = join[frame.new[id = [1]], frame.new[id = [9], count = [1.5], price = [true], open = [1], note = [2]], 'id', 'left']
+    w1 = import_written[d, decl, bare, true]
+    assert[w1.ok, w1.reason]
+    w2 = import_written[d, decl, frame.new[id = [1], count = [3], price = [2.5], open = [true], note = ['a']], true]
+    assert[w2.ok, w2.reason]
+    f = latest_of[d]
+    assert['`f.count` `f.price` `f.open` `f.note`' eq '[3] [2.5] [true] [\'a\']', '`f.count` `f.price` `f.open` `f.note`']
 
 test an_import_writes_the_kinds_declared_whatever_one_run_holds[]
     --- (first a run whose prices are whole and whose other columns hold no
