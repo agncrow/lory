@@ -213,15 +213,16 @@ struct Spec [id, along, gap, pad, columns, tall, name, pull, take, sorts, animat
 --- by id, the scroll areas' first controls, and the drags that are not a
 --- list's (free, cards, rows, pinches, honeycombs) by id, with their ids in
 --- the tree's order (`order`: what one stands in before it); where each list
---- and other drag stands among what may hide it (`places`), and the
---- layers, those met in the tree before those met in a layer (`layers`)
-struct Sensed [specs, entries, firsts, others, order, places, layers]
+--- and other drag stands among what may hide it (`places`), the
+--- layers, those met in the tree before those met in a layer (`layers`),
+--- and which of the drags that are not a list's have another in them
+struct Sensed [specs, entries, firsts, others, order, places, layers, holding]
 
 --- where a thing dragged stands: the scroll columns around it, the tops
 --- of the overlays it stands in the base of (each by its box's id), and the
 --- layer it stands in (its index among the tree's, -1 for none) with how many
---- layers are around it
-struct Place [columns, tops, layer, level]
+--- layers are around it; and the drag, not a list's, it stands in ('': none)
+struct Place [columns, tops, layer, level, within]
 
 --- a layer of the tree: its box's id, whether it is modal, and how many
 --- layers it was met in
@@ -239,8 +240,8 @@ fn _no_texts[]
 --- (`scale`: how many of the page's pixels gui draws a CSS pixel of the
 --- tree's as, `show_at`'s)
 fn _sensed_of[tree, scale]
-    top = Place[_no_texts[], _no_texts[], -1, 0]
-    s = Sensed[_no_specs[], map['' = gui.space[0.0]], map['' = ''], map['' = gui.space[0.0]], _no_texts[], map['' = top], slice[[Sheet['', false, 0]], 0, 0]]
+    top = Place[_no_texts[], _no_texts[], -1, 0, '']
+    s = Sensed[_no_specs[], map['' = gui.space[0.0]], map['' = ''], map['' = gui.space[0.0]], _no_texts[], map['' = top], slice[[Sheet['', false, 0]], 0, 0], map['' = false]]
     _sense[s, tree, '', _no_texts[], _no_texts[], top, scale]
 
 --- (`scroller`: the scroll area the node stands in; `ancestors` and
@@ -266,6 +267,9 @@ fn _sense[s, n, scroller, ancestors, inside, at, scale]
         s.others[n.id] = n
         s.order = push[s.order, n.id]
         s.places[n.id] = at
+        if at.within ne ''
+            s.holding[at.within] = true
+        at.within = n.id
     if n.tag eq 'scroll' and n.id ne ''
         scroller = n.id
         at.columns = _prepended[at.columns, n.id]
@@ -278,7 +282,7 @@ fn _sense[s, n, scroller, ancestors, inside, at, scale]
     --- overlays it is met in; a tip keeps the pointer from nothing)
     if n.tag eq 'layer' and not _on[n, 'tip']
         s.layers = push[s.layers, Sheet[n.id, _on[n, 'modal'], at.level]]
-        at = Place[_no_texts[], _no_texts[], len[s.layers] - 1, at.level + 1]
+        at = Place[_no_texts[], _no_texts[], len[s.layers] - 1, at.level + 1, at.within]
     if n.tag eq 'overlay' and len[n.kids] eq 2
         base = at
         base.tops = push[at.tops, _top_id[n.kids[1]]]
@@ -2479,7 +2483,7 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0]
     k = _driven[k, sensed, c, t]
     o = _others_driven[o, k, sensed, c, t]
     shown_tree = _rewritten[k, sensed, tree, t, scale]
-    shown_tree = _others_rewritten[o, shown_tree, t, scale]
+    shown_tree = _others_rewritten[o, sensed, shown_tree, scale]
     shown_tree = _with_image[k, sensed, shown_tree, x, y, scale]
     given = c.events
     c.events = _left_to_gui[c, k, sensed, o]
@@ -3572,30 +3576,33 @@ fn _on_other[o, k, n, g, e]
 
 --- ---- the drags that are not a list's, shown ----
 
-fn _others_rewritten[o, n, t, scale]
+--- each shown where it is dragged, and what is dragged in it with it
+fn _others_rewritten[o, sensed, n, scale]
     kind = _opt[n, 'drag', '']
-    if kind eq 'free' or kind eq 'cards' or kind eq 'row' or kind eq 'pinch' or kind eq 'honey'
-        g = _grab_of[o, n.id, kind]
-        if kind eq 'free'
-            n.kids = _one_kid[n, gui.moved[n.kids[0], g.x / scale, g.y / scale]]
-            return n
-        if kind eq 'cards'
-            return _cards_shown[n, g, scale]
-        if kind eq 'row'
-            return _row_shown[n, g, scale]
-        if kind eq 'pinch'
-            kid = gui.moved[gui.scaled[n.kids[0], g.zoom], g.x / scale, g.y / scale]
-            n.kids = _one_kid[n, kid]
-            return n
-        return _honey_shown[o, n, g, scale]
-    out = slice[n.kids, 0, 0]
-    i = 0
-    while i lt len[n.kids]
-        kid = _others_rewritten[o, n.kids[i], t, scale]
-        out = push[out, kid]
-        i = i + 1
-    n.kids = out
-    n
+    other = kind eq 'free' or kind eq 'cards' or kind eq 'row' or kind eq 'pinch' or kind eq 'honey'
+    if not other or n.id in sensed.holding
+        out = slice[n.kids, 0, 0]
+        i = 0
+        while i lt len[n.kids]
+            kid = _others_rewritten[o, sensed, n.kids[i], scale]
+            out = push[out, kid]
+            i = i + 1
+        n.kids = out
+    if not other
+        return n
+    g = _grab_of[o, n.id, kind]
+    if kind eq 'free'
+        n.kids = _one_kid[n, gui.moved[n.kids[0], g.x / scale, g.y / scale]]
+        return n
+    if kind eq 'cards'
+        return _cards_shown[n, g, scale]
+    if kind eq 'row'
+        return _row_shown[n, g, scale]
+    if kind eq 'pinch'
+        kid = gui.moved[gui.scaled[n.kids[0], g.zoom], g.x / scale, g.y / scale]
+        n.kids = _one_kid[n, kid]
+        return n
+    _honey_shown[o, n, g, scale]
 
 --- the stack drawn: the cards over each other, the front one where it
 --- is dragged, those behind it a little smaller
@@ -4799,6 +4806,24 @@ test a_finger_that_scrolls_nothing_swipes_however_it_sets_out[]
         show[_frame[16 + 16 * i, '[`on`]'], tree]
         i = i + 1
     place_of['letter1'] eq [-50.0, 0.0]
+
+--- what is dragged inside another of these is shown where it is dragged
+test the_inner_of_two_things_dragged_is_shown_where_it_goes[]
+    knob = gui.sized[gui.panel[[gui.space[30.0]]], 60.0]
+    knob.id = 'its face'
+    inside = free['knob', knob]
+    holders = [pinch['photo', gui.sized[gui.panel[[inside, gui.space[120.0]]], 300.0], 232.0], free['table', gui.sized[gui.panel[[inside, gui.space[120.0]]], 300.0]], cards['deck', [gui.sized[gui.panel[[inside, gui.space[120.0]]], 300.0]]], swiped['row', gui.sized[gui.panel[[inside, gui.space[120.0]]], 300.0], [gui.button['delete', 'Delete']]]]
+    i = 0
+    while i lt len[holders]
+        _forgotten[]
+        tree = gui.column[[holders[i]]]
+        i = i + 1
+        b = show[_frame[0, '[]'], tree].boxes['its face']
+        show[_frame[16, _ev['down', b[0] + 20.0, b[1] + 20.0]], tree]
+        show[_frame[32, _ev['move', b[0] + 60.0, b[1] + 45.0]], tree]
+        at = show[_frame[48, '[]'], tree].boxes['its face']
+        abs[at[0] - b[0] - 40.0] lt 0.001 and abs[at[1] - b[1] - 25.0] lt 0.001
+        show[_frame[64, _ev['up', b[0] + 60.0, b[1] + 45.0]], tree]
 
 --- a frame whose page tells the pointers it holds (`held`, a JSON list)
 fn _told_frame[t, given, held]
