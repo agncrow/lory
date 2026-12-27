@@ -84,8 +84,9 @@ struct Look [page, panel, edge, ink, muted, accent, on_accent, field, hover, pre
 --- (`passed`: what the frame's passes have done so far; `met`, `met_in`:
 --- the field typed in and the pass that laid it; `pan`: a finger drawn along
 --- a window that scrolls; `dragger`: which pointer has the slider dragged,
---- and `presser`: which made the last press)
-struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, pan, dragger, presser]
+--- and `presser`: which made the last press; `ends`: the fields whose caret
+--- stands at the end of a row its words go on after, and its place)
+struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, pan, dragger, presser, ends]
 
 --- the pointer that pressed a control: its id, whether it is a finger, and
 --- where it was last. Another finger's moves and its release are not its
@@ -3458,6 +3459,7 @@ fn _field[p, n, x, y, w, h]
     typed = n.words
     caret = 0
     anchor = 0
+    row_end = false
     shift = 0.0
     if focused
         held = p.held
@@ -3473,6 +3475,8 @@ fn _field[p, n, x, y, w, h]
             anchor = max[0, min[held.anchors[n.id], len[chars]]]
         if n.id in held.scrolls
             shift = held.scrolls[n.id]
+        if n.id in held.ends
+            row_end = held.ends[n.id] eq caret
         before = typed
         evs = lory.events[p.c]
         i = 0
@@ -3491,7 +3495,9 @@ fn _field[p, n, x, y, w, h]
                     py = py + shift
                 else
                     px = px + shift
-                caret = _index_at[p, chars, kind, multi, px, py, w / s - 20.0]
+                stood = _index_at[p, chars, kind, multi, px, py, w / s - 20.0]
+                caret = stood.at
+                row_end = stood.row_end
                 if pointing and not e.shift
                     anchor = caret
             if e.on eq 'text'
@@ -3505,10 +3511,13 @@ fn _field[p, n, x, y, w, h]
                     chars = concat[slice[chars, 0, lo], more, slice[chars, max[caret, anchor], len[chars]]]
                     caret = lo + len[more]
                     anchor = caret
+                    row_end = false
             if e.on eq 'key'
                 command = e.ctrl or e.meta
                 lo = min[caret, anchor]
                 hi = max[caret, anchor]
+                was = caret
+                was_len = len[chars]
                 if command and (e.key eq 'a' or e.key eq 'A')
                     anchor = 0
                     caret = len[chars]
@@ -3532,7 +3541,10 @@ fn _field[p, n, x, y, w, h]
                     if not e.shift
                         anchor = caret
                 else if e.key eq 'Home' or e.key eq 'End' or e.key eq 'ArrowUp' or e.key eq 'ArrowDown'
-                    caret = _caret_moved[p, chars, kind, multi, caret, e.key, w / s - 20.0]
+                    stood = _caret_moved[p, chars, kind, multi, caret, row_end, e.key, w / s - 20.0]
+                    caret = stood.at
+                    row_end = stood.row_end
+                    was = caret
                     if not e.shift
                         anchor = caret
                 else if e.key eq 'Backspace' or e.key eq 'Delete'
@@ -3560,15 +3572,21 @@ fn _field[p, n, x, y, w, h]
                             p = _event[p, n.id, 'edit', so_far, 0.0]
                             before = so_far
                         p = _event[p, n.id, 'submit', so_far, 0.0]
+                if caret ne was or len[chars] ne was_len
+                    row_end = false
             i = i + 1
         typed = join[chars, '']
         held.texts[n.id] = typed
         held.carets[n.id] = caret
         held.anchors[n.id] = anchor
+        if row_end
+            held.ends[n.id] = caret
+        else if n.id in held.ends
+            held.ends = del[held.ends, n.id]
         --- (the words shifted to keep the caret in sight)
         if multi
             rows = _rows_of[p, _shown_chars[chars, kind], w / s - 20.0]
-            row = _row_at[rows, caret]
+            row = _row_at[rows, caret, row_end]
             room = h / s - 16.0
             top = row * _line_of[]
             if top - shift lt 0.0
@@ -3627,10 +3645,9 @@ fn _field[p, n, x, y, w, h]
             to_x = lory.measure[p.c, join[slice[shown, a, sb], ''], 15.0 * s]
             p.c = lory.rect[p.c, tx + from_x, ty, max[2.0 * s, to_x - from_x], line, lory.fade[look.accent, 0.35]]
         p.c = lory.text[p.c, tx, ty, piece, 15.0 * s, look.ink]
-        if focused and hi eq lo and caret gte a and (caret lt b or (caret eq b and (r eq len[rows] - 1 or b eq len[shown] or shown[b] ne '\n')))
-            if _blink[p.c] eq 0 and _row_at[rows, caret] eq r
-                cx = tx + lory.measure[p.c, join[slice[shown, a, caret], ''], 15.0 * s]
-                p.c = lory.rect[p.c, cx + 1.0 * s, ty, 1.5 * s, line, look.ink]
+        if focused and hi eq lo and _blink[p.c] eq 0 and _row_at[rows, caret, row_end] eq r
+            cx = tx + lory.measure[p.c, join[slice[shown, a, caret], ''], 15.0 * s]
+            p.c = lory.rect[p.c, cx + 1.0 * s, ty, 1.5 * s, line, look.ink]
         r = r + 1
     p.c = lory.unclip[p.c, kept]
     if hot
@@ -3648,6 +3665,8 @@ fn _untyped[held, id]
             held.anchors = del[held.anchors, id]
         if id in held.scrolls
             held.scrolls = del[held.scrolls, id]
+        if id in held.ends
+            held.ends = del[held.ends, id]
     held
 
 --- the characters as the field shows them (a password's as dots)
@@ -3707,15 +3726,30 @@ fn _rows_of[p, chars, room]
         i = i + 1
     push[rows, [start, len[chars]]]
 
---- the row the caret stands in (at a row's end it stands in that row)
-fn _row_at[rows, caret]
+--- where a field's caret comes to stand: its place among the characters,
+--- and whether that is the end of a row the words go on after with no new
+--- line between, which is the next row's start as well (`row_end`)
+struct Caret [at, row_end]
+
+--- the row the caret stands in: of two its place is the end and the start
+--- of, the one that ends there where it was put at that end
+fn _row_at[rows, caret, row_end]
     r = 0
     j = 0
     while j lt len[rows]
         if caret gte rows[j][0]
             r = j
         j = j + 1
+    if row_end and r gt 0
+        if rows[r][0] eq caret and rows[r - 1][1] eq caret
+            return r - 1
     r
+
+--- whether the words of a row go on in the next with no new line between
+fn _goes_on[rows, r]
+    if r + 1 gte len[rows]
+        return false
+    rows[r + 1][0] eq rows[r][1]
 
 --- the place among the characters nearest a point in the field's words
 --- (CSS pixels from where they begin)
@@ -3742,32 +3776,32 @@ fn _index_at[p, chars, kind, multi, px, py, room]
             near = d
             best = i
         i = i + 1
-    best
+    Caret[best, best eq b and _goes_on[rows, r]]
 
 --- the caret moved by Home, End, Up or Down: to its row's ends, or to the
 --- nearest place in the row above or below (a field of one line: to its
 --- ends)
-fn _caret_moved[p, chars, kind, multi, caret, key, room]
+fn _caret_moved[p, chars, kind, multi, caret, row_end, key, room]
     if not multi
         if key eq 'Home' or key eq 'ArrowUp'
-            return 0
-        return len[chars]
+            return Caret[0, false]
+        return Caret[len[chars], false]
     shown = _shown_chars[chars, kind]
     rows = _rows_of[p, shown, room]
-    r = _row_at[rows, caret]
+    r = _row_at[rows, caret, row_end]
     a = rows[r][0]
     b = rows[r][1]
     if key eq 'Home'
-        return a
+        return Caret[a, false]
     if key eq 'End'
-        return b
+        return Caret[b, _goes_on[rows, r]]
     to = r - 1
     if key eq 'ArrowDown'
         to = r + 1
     if to lt 0
-        return 0
+        return Caret[0, false]
     if to gte len[rows]
-        return len[chars]
+        return Caret[len[chars], false]
     px = _words_w[p, join[slice[shown, a, caret], ''], 15.0]
     _index_at[p, chars, kind, true, px, (to + 0.5) * _line_of[], room]
 
@@ -4244,7 +4278,7 @@ fn _painted[c, n, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, t
     d.c
 
 fn _fresh[]
-    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, '', slice[[''], 0, 0], false], '', '', _no_pan[], '', Presser['', false, 0.0, 0.0]]
+    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, '', slice[[''], 0, 0], false], '', '', _no_pan[], '', Presser['', false, 0.0, 0.0], map['' = 0]]
 
 fn _no_pan[]
     Pan['', '', 0.0, false, 0.0, false, false]
@@ -5868,6 +5902,70 @@ test a_number_field_takes_a_number_and_a_field_of_lines_takes_new_lines[]
     show[_frame_of[_typed['two'], '[]'], lines].events[0].words eq 'one\ntwo'
     show[_frame_of[_key_typed['ArrowUp', false], '[]'], lines]
     show[_frame_of[_typed['!'], '[]'], lines].events[0].words eq 'one!\ntwo'
+
+--- where the caret is drawn in the tree's next frame, a key typed first
+--- ('' for none): its left and top from the field's, [] where it is not
+--- drawn
+fn _caret_drawn[tree, id, key]
+    if key ne ''
+        show[_frame_of[_key_typed[key, false], '[]'], tree]
+    shown = show[lory.audited[_frame_of['[]', '[]'], true], tree]
+    b = shown.boxes[id]
+    out = slice[[0.0], 0, 0]
+    for one in lory.audits[shown.canvas]
+        j = json[one]
+        if j.ok
+            if '`j[0]`' eq 'b' and float['`j[3]`'] eq 1.5
+                out = [float['`j[1]`'] - b[0], float['`j[2]`'] - b[1]]
+    out
+
+fn _same_place[a, b]
+    len[a] eq len[b] and len[a] eq 2 and abs[a[0] - b[0]] lt 0.01 and abs[a[1] - b[1]] lt 0.01
+
+--- (it had not been at the end of a line with another after it)
+test a_fields_caret_is_drawn_at_every_place_in_its_lines[]
+    tree = column[[field['note', 'ab\n\ncd', lines = 4]]]
+    l = show[_still[], tree].boxes['note']
+    show[_frame_of[_press_at[l[0] + 11.0, l[1] + 10.0], '[]'], tree]
+    first = _caret_drawn[tree, 'note', '']
+    places = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [0.0, 1.0], [0.0, 2.0], [1.0, 2.0], [2.0, 2.0]]
+    k = 0
+    while k lt len[places]
+        at = first
+        if k gt 0
+            at = _caret_drawn[tree, 'note', 'ArrowRight']
+        assert[_same_place[at, [first[0] + places[k][0] * 8.25, first[1] + places[k][1] * 21.0]], 'at `k`: `at`']
+        k = k + 1
+
+--- the end of a row that its words go on after is the start of the next
+--- as well: End, an arrow or a press that put the caret there had left it
+--- on the next, and Up from a row's end had gone to that row's start
+test a_caret_stands_at_the_end_of_a_row_its_words_go_on_after[]
+    words = 'the quick brown fox jumps over the lazy dog and then goes home'
+    rows = ['the quick brown fox ', 'jumps over the lazy dog ', 'and then goes home']
+    tree = column[[field['note', words, lines = 5]]]
+    l = show[_still[], tree].boxes['note']
+    show[_frame_of[_press_at[l[0] + 11.0, l[1] + 10.0], '[]'], tree]
+    first = _caret_drawn[tree, 'note', '']
+    past = for row in rows
+        first[0] + len[row] * 8.25
+    _same_place[_caret_drawn[tree, 'note', 'End'], [past[0], first[1]]]
+    _same_place[_caret_drawn[tree, 'note', 'End'], [past[0], first[1]]]
+    _same_place[_caret_drawn[tree, 'note', 'Home'], first]
+    --- (down the ends of the rows, and up again)
+    _same_place[_caret_drawn[tree, 'note', 'ArrowDown'], [first[0], first[1] + 21.0]]
+    _same_place[_caret_drawn[tree, 'note', 'End'], [past[1], first[1] + 21.0]]
+    _same_place[_caret_drawn[tree, 'note', 'ArrowUp'], [past[0], first[1]]]
+    --- (a press past the row's words stands it at their end, and what is
+    --- typed there goes in after them)
+    show[_frame_of[_press_at[l[0] + l[2] - 5.0, l[1] + 30.0], '[]'], tree]
+    _same_place[_caret_drawn[tree, 'note', ''], [past[1], first[1] + 21.0]]
+    show[_frame_of[_typed['X'], '[]'], tree].events[0].words eq '`rows[0]``rows[1]`X`rows[2]`'
+    --- (a step to the right from there is past the next row's first letter)
+    show[_still[], tree]
+    show[_frame_of[_press_at[l[0] + l[2] - 5.0, l[1] + 30.0], '[]'], tree]
+    _same_place[_caret_drawn[tree, 'note', 'ArrowRight'], [first[0] + 8.25, first[1] + 42.0]]
+    _same_place[_caret_drawn[tree, 'note', 'ArrowLeft'], [first[0], first[1] + 42.0]]
 
 --- a headset's frame at a time, its right hand's ray resting on the page
 --- (at 500, 275 of its 1000 by 560) and its thumbstick pushed `forward`
