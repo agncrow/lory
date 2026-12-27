@@ -2000,12 +2000,16 @@ fn _caught[d]
             kept.press_y = got.y / px
             kept.set_out = ''
             k = pointed[k, 'down', device, got.x / px, got.y / px, at]
+            if k.dragging and not s.vertical_swiping
+                on = _can_go_next[k, k.current]
+                back = s.infinite or k.current gt 0
+                _noted_on[got, at, id, (s.rtl and back) or (not s.rtl and on), (s.rtl and on) or (not s.rtl and back)]
         else if got.on eq 'move' and kept.down and its
             if not s.vertical_swiping
-                kept.set_out = _set_out[kept.set_out, got, kept.press_x, kept.press_y, px]
+                kept.set_out = _set_out[kept.set_out, got, kept.press_x, kept.press_y, px, id]
             --- (one that went across first is its own to the end)
             k.swiping = k.swiping or (k.dragging and kept.set_out eq 'across')
-            if kept.set_out eq 'along'
+            if kept.set_out eq 'away'
                 k = _committed[_left_to_page[k]]
             else if device eq 'mouse' and not on_list
                 k = pointed[k, 'leave', device, got.x / px, got.y / px, at]
@@ -2013,8 +2017,9 @@ fn _caught[d]
             else
                 k = pointed[k, 'move', device, got.x / px, got.y / px, at]
         else if got.on eq 'up' and got.main and kept.down and its
-            --- (a finger that scrolled the page pressed nothing)
-            clicked = k.clickable and on_list and not (got.device eq 'touch' and (k.scrolling or kept.set_out eq 'along'))
+            --- (a finger that scrolled the page pressed nothing, and none that
+            --- dragged a strip in this one)
+            clicked = k.clickable and on_list and kept.set_out ne 'away' and not (got.device eq 'touch' and k.scrolling)
             k = pointed[k, 'up', device, got.x / px, got.y / px, at]
             kept.down = false
             if clicked
@@ -2135,23 +2140,67 @@ fn _across[catcher, vertical]
         catcher.opts['pans'] = 'y'
     catcher
 
---- which way the finger that pressed at (x0, y0), CSS pixels, has set out by
---- the move `got`, `was` as it was known before ('': not yet): 'across', and
---- it is the control's to its end, or 'along', and it is what the control
---- stands in's, which scrolls by it. gui's windows and `scrolling.co`'s
---- areas tell the two apart so: once it has gone 8 pixels, by whether it
---- went further up or down than across, and up or down only where something
---- there goes on that way. No other device scrolls by a drag
-fn _set_out[was, got, x0, y0, px]
-    if was ne '' or got.device ne 'touch'
+--- which way the pointer that pressed the strip `id` at (x0, y0), CSS
+--- pixels, has set out by the move `got`, `was` as it was known before ('':
+--- not yet): 'across', and it is the strip's to its end, or 'away', and it is
+--- another's, however it goes on: a strip's that stands in this one and goes
+--- on that way (`_drags_inner`), or, a finger's alone, what this one stands
+--- in, which scrolls by it. gui's windows and `scrolling.co`'s areas tell a
+--- finger's ways apart so: once it has gone 8 pixels, by whether it went
+--- further up or down than across, and up or down only where something there
+--- goes on that way
+fn _set_out[was, got, x0, y0, px, id]
+    if was ne ''
         return was
-    over = abs[got.x / px - x0]
+    over = got.x / px - x0
     by = y0 - got.y / px
-    if over gte 8.0 and abs[by] lte over
+    if abs[over] gte 8.0 and _drags_inner[got.id, id, over]
+        return 'away'
+    if got.device ne 'touch'
+        return ''
+    if abs[over] gte 8.0 and abs[by] lte abs[over]
         return 'across'
-    if abs[by] gte 8.0 and abs[by] gt over and _goes_on[x0 * px, y0 * px, by]
-        return 'along'
+    if abs[by] gte 8.0 and abs[by] gt abs[over] and _goes_on[x0 * px, y0 * px, by]
+        return 'away'
     ''
+
+--- the strips (a carousel, panes, a slide group, a ticker) that the last
+--- press was made on, by which pointer and when, the one round the others
+--- first, and whether each goes on by a drag to the left and to the right
+struct Strips [pointer, at, ids, left, right]
+
+fn _no_strips[]
+    Strips['', -1.0, slice[[''], 0, 0], slice[[true], 0, 0], slice[[true], 0, 0]]
+
+--- the press `got` noted as made on the strip `id` too (one that stands in
+--- another is drawn after it)
+fn _noted_on[got, at, id, left, right]
+    on = recall['lory.carousel.strips', _no_strips[]]
+    if on.pointer ne got.id or on.at ne at
+        on = _no_strips[]
+        on.pointer = got.id
+        on.at = at
+    on.ids = push[on.ids, id]
+    on.left = push[on.left, left]
+    on.right = push[on.right, right]
+    remember['lory.carousel.strips', on]
+    true
+
+--- whether the pointer, gone `over` across since it pressed the strip `id`,
+--- drags one that stands in it
+fn _drags_inner[pointer, id, over]
+    on = recall['lory.carousel.strips', _no_strips[]]
+    if on.pointer ne pointer
+        return false
+    inside = false
+    i = 0
+    while i lt len[on.ids]
+        goes = (over lt 0.0 and on.left[i]) or (over gt 0.0 and on.right[i])
+        if inside and goes and on.ids[i] ne id
+            return true
+        inside = inside or on.ids[i] eq id
+        i = i + 1
+    false
 
 --- whether something at (x, y), as it was laid last, scrolls further by a
 --- finger drawn up (`by` over 0) or down there (a page that is gone leaves
@@ -2761,9 +2810,13 @@ fn _panes_caught[d]
             p.start_x = got.x / d.s
             p.start_y = got.y / d.s
             p.set_out = ''
+            on = 1
+            if p.backward ne p.rtl
+                on = -1
+            _noted_on[got, seen.at, id, step_to[p.shown, p.count, on, p.continuous] ne p.shown, step_to[p.shown, p.count, 0 - on, p.continuous] ne p.shown]
         else if got.on eq 'move' and p.down and got.id eq p.pointer
-            p.set_out = _set_out[p.set_out, got, p.start_x, p.start_y, d.s]
-            if p.set_out eq 'along'
+            p.set_out = _set_out[p.set_out, got, p.start_x, p.start_y, d.s, id]
+            if p.set_out eq 'away'
                 p.down = false
         else if got.on eq 'up' and p.down and got.id eq p.pointer
             p.down = false
@@ -3170,9 +3223,12 @@ fn _group_caught[d]
             g.set_out = ''
             g.start_x = x
             g.start_px = _group_px[g, at]
+            if got.device ne 'mouse' and got.device ne 'pen'
+                --- (it stands at whole pixels: its end may be part of one off)
+                _noted_on[got, at, id, g.start_px + 1.0 lt _group_most[g], g.start_px gte 1.0]
         else if got.on eq 'move' and g.down and got.id eq g.pointer and got.device ne 'mouse' and got.device ne 'pen'
-            g.set_out = _set_out[g.set_out, got, g.press_x, g.press_y, d.s]
-            if g.set_out eq 'along'
+            g.set_out = _set_out[g.set_out, got, g.press_x, g.press_y, d.s, id]
+            if g.set_out eq 'away'
                 --- (what it stands in scrolls by this finger: it is let go of,
                 --- and chooses nothing)
                 g.down = false
@@ -3456,6 +3512,8 @@ fn _ticker_caught[d]
                 k.press_x = got.x / d.s
                 k.press_y = got.y / d.s
                 k.set_out = ''
+                if not k.vertical
+                    _noted_on[got, at, id, true, true]
                 k.start = along
                 k.start_offset = k.offset
                 k.last_x = along
@@ -3463,8 +3521,8 @@ fn _ticker_caught[d]
                 k.speed = 0.0
             else if got.on eq 'move' and k.down and its
                 if not k.vertical
-                    k.set_out = _set_out[k.set_out, got, k.press_x, k.press_y, d.s]
-                if k.set_out eq 'along'
+                    k.set_out = _set_out[k.set_out, got, k.press_x, k.press_y, d.s, id]
+                if k.set_out eq 'away'
                     --- (what it stands in scrolls by this finger: the line
                     --- ticks on)
                     k.down = false
@@ -4679,6 +4737,68 @@ test a_finger_that_goes_across_first_is_theirs[]
             way.drawn eq -220.0 and starts[way.said, 'swipe change ']
         else
             way.said eq 'change '
+
+--- a slide group (12 wide controls) in one of them, `points` drawn by each
+--- `device`, a frame each, and lifted: how far the group went, and what the
+--- one it stands in told
+fn _over_inner[kind, id, from, points, device]
+    t = from
+    shown = _inner_shown[t, '[]', kind, id]
+    while t lt from + 100.0
+        t = t + 16.0
+        shown = _inner_shown[t, '[]', kind, id]
+    b = _box_of[shown, 'in-`id`']
+    x = b[0] + 400.0
+    y = b[1] + b[3] / 2.0
+    before = group_offset['in-`id`', t]
+    given = slice[[''], 0, 0]
+    given = push[given, _pointer['down', device, x, y]]
+    for by in points
+        given = push[given, _pointer['move', device, x + by, y]]
+    given = push[given, _pointer['up', device, x + points[len[points] - 1], y]]
+    said = ''
+    i = 0
+    while i lt len[given] + 60
+        t = t + 16.0
+        heard = '[]'
+        if i lt len[given]
+            heard = _one_event[given[i]]
+        shown = _inner_shown[t, heard, kind, id]
+        for ev in shown.events
+            if ev.id eq id
+                said = concat[said, '`ev.act` ']
+        i = i + 1
+    Way[said, 0.0, 0.0, group_offset['in-`id`', t] - before]
+
+fn _inner_shown[t, given, kind, id]
+    c = _screen[t, given, '[]']
+    kids = slice[[gui.space[0.0]], 0, 0]
+    for i in range[12]
+        kids = push[kids, gui.button['in-`id`:`i`', 'Choice number `i`']]
+    chips = slide_group[c, 'in-`id`', kids, arrows = 'never']
+    faces = [chips, gui.text['two'], gui.text['three']]
+    if kind eq 'panes'
+        return _whole[c, panes[c, id, faces, 0, arrows = 'never']]
+    _whole[c, carousel[c, id, faces, settings[infinite = false, arrows = false]]]
+
+--- a strip that stands in another takes the finger, or the ray, that drags
+--- it, as long as it goes on that way (a slide group on a pane went along
+--- and turned the pane as well); at its end the one round it does
+test the_strip_inside_another_is_the_one_dragged[]
+    gui.unfocus[]
+    k = 0
+    while k lt 2
+        kind = ['panes', 'carousel'][k]
+        id = 'round-`k`'
+        k = k + 1
+        first = _over_inner[kind, id, 0.0, [-30.0, -300.0], 'touch']
+        first.rest eq 300.0 and first.said eq ''
+        --- (drawn to its end, and once more)
+        most = _group_most[_group_of['in-`id`']]
+        second = _over_inner[kind, id, 5000.0, [-30.0, -5000.0], 'touch']
+        abs[second.rest - (most - 300.0)] lt 1.0 and second.said eq ''
+        last = _over_inner[kind, id, 10000.0, [-30.0, -300.0], 'touch']
+        last.rest eq 0.0 and 'change' in split[last.said, ' ']
 
 --- where nothing scrolls by it, a finger that goes up first is theirs
 --- still: it presses though it trembles, and swipes
