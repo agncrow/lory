@@ -1648,11 +1648,14 @@ fn focused_on[g, row, column]
     g.whole = false
     g
 
---- the rectangle the grid's selection covers, by places (row, row,
---- column, column) ascending; Bounds of -1 where it has none
+--- the rectangle the grid's selection covers (the last, of several), by
+--- places (row, row, column, column) ascending; Bounds of -1 where it has
+--- none: nothing chosen, cells taken away last, or a corner whose row is
+--- not on the page or whose column is hidden
 fn grid_selection[g, k]
+    none = Bounds[-1, -1, -1, -1]
     if not g.selected or len[g.sel] eq 0
-        return Bounds[-1, -1, -1, -1]
+        return none
     if g.whole
         return Bounds[0, len[k.page] - 1, 0, len[k.columns] - 1]
     a = g.sel[len[g.sel] - 1]
@@ -1660,6 +1663,8 @@ fn grid_selection[g, k]
     fr = _page_place[k, a.focus_row]
     ac = _place_of[k.places, a.anchor_column]
     fc = _place_of[k.places, a.focus_column]
+    if a.exclude or min[ar, fr] lt 0 or min[ac, fc] lt 0
+        return none
     Bounds[min[ar, fr], max[ar, fr], min[ac, fc], max[ac, fc]]
 
 --- The grid after a selection command: the selection's far
@@ -1702,13 +1707,68 @@ fn grid_selected[g, k, command]
     g.whole = whole
     g
 
---- the cells a command acts on: the selection, or the focused cell
-fn _acted_on[g, k]
-    b = grid_selection[g, k]
-    if b.top gte 0
-        return b
+--- the cells chosen beyond the focused one, as they are drawn: those Ctrl
+--- added, without those it took away, and a merged cell whole; none where
+--- only a cell is focused, and where Ctrl+A chose every cell
+fn _picked[g, k]
+    out = _no_bounds[]
+    if not g.selected or g.whole
+        return out
+    for b in selection_bounds[k, g.sel]
+        c = b.left
+        held = false
+        while c lte b.right and not held
+            held = column_selectable[k, k.columns[c].id]
+            c = c + 1
+        if held
+            out = push[out, b]
+    out
+
+--- whether a row of the page, and whether a column, holds a cell picked
+--- (each does where none is)
+fn _row_picked[k, picked, r]
+    at = _row_place[k, k.page[r].id]
+    for b in picked
+        if at gte b.top and at lte b.bottom
+            return true
+    len[picked] eq 0
+
+fn _column_picked[k, picked, c]
+    for b in picked
+        if c gte b.left and c lte b.right
+            return column_selectable[k, k.columns[c].id]
+    len[picked] eq 0
+
+--- The rectangle a command acts in: every cell's, the one that holds the
+--- cells picked (`_acts_on` says which of its cells are), or the focused
+--- cell's; a top of -1 where the page has none of them.
+fn _acted_on[g, k, picked]
+    if g.selected and g.whole
+        return grid_selection[g, k]
+    top = -1
+    bottom = -1
+    r = 0
+    while r lt len[k.page] and len[picked] gt 0
+        if _row_picked[k, picked, r]
+            if top lt 0
+                top = r
+            bottom = r
+        r = r + 1
+    if top gte 0
+        left = picked[0].left
+        right = picked[0].right
+        for b in picked
+            left = min[left, b.left]
+            right = max[right, b.right]
+        return Bounds[top, bottom, left, right]
     f = place_of[k, g.focus]
+    if len[picked] gt 0 or f.row lt 0 or f.column lt 0
+        return Bounds[-1, -1, -1, -1]
     Bounds[f.row, f.row, f.column, f.column]
+
+--- whether a command acts on a cell of that rectangle
+fn _acts_on[k, picked, r, c]
+    len[picked] eq 0 or cell_selected[k, picked, k.page[r].id, k.columns[c].id]
 
 --- a cell's words as the text copied holds them: in double quotes, its
 --- own quotes doubled, where they hold a tab or a new line, which would
@@ -1720,20 +1780,27 @@ fn _copied_words[words]
     words
 
 --- The text the grid copies: the cells' words, a tab between
---- columns and a new line between rows (as a spreadsheet pastes them).
+--- columns and a new line between rows (as a spreadsheet pastes them). Of
+--- cells chosen here and there, the rows and the columns that hold one, a
+--- cell among them that is not chosen left empty.
 fn copied_text[g, k]
-    b = _acted_on[g, k]
-    if b.top lt 0 or b.left lt 0
+    picked = _picked[g, k]
+    b = _acted_on[g, k, picked]
+    if b.top lt 0
         return ''
     lines = _no_texts[]
     r = b.top
     while r lte b.bottom
-        words = _no_texts[]
-        c = b.left
-        while c lte b.right
-            words = push[words, _copied_words[cell_words[cell_value[g, k, k.page[r].id, k.columns[c].id]]]]
-            c = c + 1
-        lines = push[lines, join[words, '\t']]
+        if _row_picked[k, picked, r]
+            words = _no_texts[]
+            c = b.left
+            while c lte b.right
+                if _acts_on[k, picked, r, c]
+                    words = push[words, _copied_words[cell_words[cell_value[g, k, k.page[r].id, k.columns[c].id]]]]
+                else if _column_picked[k, picked, c]
+                    words = push[words, '']
+                c = c + 1
+            lines = push[lines, join[words, '\t']]
         r = r + 1
     join[lines, '\n']
 
@@ -1866,16 +1933,18 @@ fn pasted[g, k, t]
 --- the grid with the cells a command acts on cleared (Delete, Backspace),
 --- those that may be edited
 fn cleared[g, k]
-    b = _acted_on[g, k]
-    if b.top lt 0 or b.left lt 0
+    picked = _picked[g, k]
+    b = _acted_on[g, k, picked]
+    if b.top lt 0
         return g
     changes = _no_changes[]
     r = b.top
     while r lte b.bottom
         c = b.left
         while c lte b.right
-            column = k.columns[c].id
-            changes = push[changes, change[k.page[r].id, column, typed_value[g, column, '']]]
+            if _acts_on[k, picked, r, c]
+                column = k.columns[c].id
+                changes = push[changes, change[k.page[r].id, column, typed_value[g, column, '']]]
             c = c + 1
         r = r + 1
     _batch_ended[_cells_set[_batch_begun[g], k, changes, true]]
@@ -3819,6 +3888,78 @@ test a_selection_a_corner_of_which_is_filtered_away_begins_again_from_the_focus[
     g.table.rows = _without_row[g, 'r3'].table.rows
     g = keyed[g, grid_laid[g], 'ArrowDown', shift = true]
     copied_text[g, grid_laid[g]] eq 'n1\nn2'
+
+test a_selection_a_corner_of_which_is_a_hidden_column_begins_again_from_the_focus[]
+    g = focused_on[grid['people', _sample[]], 'r1', 'team']
+    g = keyed[g, grid_laid[g], 'ArrowRight', shift = true]
+    g.table = dt.visibility_set[g.table, 'name', false]
+    k = grid_laid[g]
+    grid_selection[g, k].top eq -1
+    copied_text[g, k] eq 'red'
+    cell_words[cleared[g, k].table.rows[1].cells['team']] eq ''
+    cell_words[pasted[g, k, 'gold'].table.rows[1].cells['team']] eq 'gold'
+
+--- the names a grid's rows hold, in the order of its table
+fn _held_names[g]
+    k = grid_laid[g]
+    names = for r in g.table.rows
+        cell_words[cell_value[g, k, r.id, 'name']]
+    names
+
+--- The grid of a table after what a page tells it, each step a few words:
+--- `cell r1 name` (a press), `key Delete`, both with `shift` or `ctrl`
+--- after them, `sort team`, `toggle team:blue`, `draft z` (what the edit
+--- bar holds) and `page 2`.
+fn _after[t, steps]
+    g = grid['people', t]
+    for step in steps
+        parts = split[step, ' ']
+        words = parts[1]
+        flags = 0.0
+        if 'shift' in parts
+            flags = 1.0
+        if 'ctrl' in parts
+            flags = 2.0
+        if parts[0] eq 'cell'
+            words = '`parts[1]`\t`parts[2]`'
+        if parts[0] eq 'draft'
+            g.draft = words
+        else if parts[0] eq 'page'
+            g.table = dt.page_set[g.table, 1]
+        else
+            g = _grid_event[g, grid_laid[g], gui.Event['people', parts[0], words, flags], 240.0]
+    g
+
+test keys_act_on_the_cells_ctrl_left_chosen_and_no_other[]
+    --- (three names chosen, and the one between taken away)
+    three = ['cell r1 name', 'cell r3 name shift', 'cell r2 name ctrl']
+    left = ['n0', '', 'n2', '', 'n4', 'n5']
+    _after[_sample[], push[three, 'key c ctrl']].copied eq 'n1\nn3'
+    _held_names[_after[_sample[], push[three, 'key Delete']]] eq left
+    cut = _after[_sample[], push[three, 'key x ctrl']]
+    cut.copied eq 'n1\nn3'
+    _held_names[cut] eq left
+    --- (cells of two columns: the ones between are left empty, and stay)
+    two = ['cell r1 team', 'cell r4 hours ctrl']
+    _after[_sample[], push[two, 'key c ctrl']].copied eq 'red\t\n\t8'
+    g = _after[_sample[], push[two, 'key Delete']]
+    _held_names[g] eq ['n0', 'n1', 'n2', 'n3', 'n4', 'n5']
+    cell_words[g.table.rows[1].cells['team']] eq ''
+    cell_words[g.table.rows[1].cells['hours']] eq '2'
+    cell_words[g.table.rows[4].cells['hours']] eq ''
+    --- (all of them taken away again: the focused cell alone)
+    none = ['cell r1 name', 'cell r2 name ctrl', 'cell r2 name ctrl', 'cell r1 name ctrl']
+    _after[_sample[], push[none, 'key c ctrl']].copied eq 'n1'
+
+test a_column_that_may_not_be_chosen_is_left_alone_by_what_acts_on_those_beside_it[]
+    g = focused_on[grid['people', _sample[]], 'r1', 'team']
+    g.selecting = selecting[unselectable = ['name']]
+    for key in ['ArrowDown', 'ArrowRight', 'ArrowRight']
+        g = keyed[g, grid_laid[g], key, shift = true]
+    copied_text[g, grid_laid[g]] eq 'red\t2\nblue\t4'
+    g = cleared[g, grid_laid[g]]
+    _held_names[g] eq ['n0', 'n1', 'n2', 'n3', 'n4', 'n5']
+    cell_words[g.table.rows[2].cells['hours']] eq ''
 
 test keys_pressed_before_a_cell_is_focused_leave_no_selection_of_none[]
     g = grid['people', _sample[]]

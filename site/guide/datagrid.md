@@ -14,6 +14,10 @@ to move on (and, from the last cell, out of the grid), Enter or Space to
 edit, Escape to let an edit go, Delete and Backspace to clear, and Ctrl+C,
 Ctrl+X and Ctrl+V to copy, cut and paste text a spreadsheet reads.
 
+The keys act on the cells drawn as chosen and no other. A copy of cells
+picked here and there has the rows and columns that hold one, the cells
+between them left empty.
+
 ## Components
 
 | Component | What it does |
