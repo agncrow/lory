@@ -379,7 +379,7 @@ def model_of(told):
             g = e.get('group', '')
             return {'id': e['id'], 'type': e.get('type', ''), 'label': e.get('label', ''), 'group': bars[g] if g in bars else g,
                     'on': on_of(e.get('on')), 'place': e.get('place', ''), 'tab': e.get('tab', ''), 'caption': e.get('caption', True) is not False,
-                    'free': e.get('order', '') == 'free', 'shows': look(e).get('shows', ''), 'icon': look(e).get('icon', '')}
+                    'free': e.get('order', '') == 'free', 'shows': look(e).get('shows', ''), 'icon': look(e).get('icon', ''), 'stands': look(e).get('stands', '')}
         # (the app whose frame shows it: its host where that is one of the folders, else itself where it is the frame)
         host = a.get('host', '') if a.get('host', '') in ids else (a.get('id', '') if a.get('type') == 'shell' else '')
         pages = []

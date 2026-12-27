@@ -148,6 +148,24 @@ class WhatPasses(Pages):
         code, said, _ = self.checked('--page', 'home', '--surface', 'web')
         self.assertEqual(code, 0, said)
 
+    def test_a_button_of_each_row_of_a_table_is_not_counted_as_not_shown(self):
+        self.put('pages/home.yaml', HOME + '    - { id: h-pin, type: button, label: Pin, group: h-open, look: { stands: in-rows } }\n')
+        code, said, _ = self.checked('--page', 'home', '--surface', 'web')
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r'app/home +ok +0 of 6\n')
+        # (and in the new form, as describe says it: a script stands in for the crow that runs it)
+        parts = [dict(zip(('id', 'type', 'label', 'group'), x + ('h-open',))) for x in (
+            ('h-go', 'button', 'Open'), ('h-path', 'textfield', 'Folder'), ('h-rows', 'table', 'Rows'), ('h-view', 'tabs', 'View'), ('h-dots', 'chart', 'Dots'))]
+        parts.append({'id': 'h-pin', 'type': 'button', 'label': 'Pin', 'group': 'h-open', 'look': {'stands': 'in-rows'}})
+        told = {'app': {'id': 'app', 'name': 'App', 'type': 'app'}, 'pages': [{'id': 'home', 'label': 'Home', 'route': '/', 'groups': [{'id': 'h-open', 'label': 'Open a folder'}], 'elements': parts},
+                                                                              {'id': 'more', 'label': 'More', 'route': '/more', 'groups': [], 'elements': []}]}
+        for name, text in (('data.yaml', ''), ('describe.co', ''), ('told.json', json.dumps(told)), ('crow', '#!/bin/sh\ncat %s\n' % os.path.join(self.design, 'told.json'))):
+            self.put(name, text)
+        os.chmod(os.path.join(self.design, 'crow'), 0o755)
+        code, said, _ = self.checked('--page', 'home', '--surface', 'web', '--tools', self.design, '--crow', os.path.join(self.design, 'crow'))
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r'app/home +ok +0 of 6\n')
+
 
 class WhatFails(Pages):
     def test_each_part_that_is_not_its_design_is_a_fault(self):
