@@ -1829,9 +1829,10 @@ fn _acts_on[k, picked, r, c]
 
 --- a cell's words as the text copied holds them: in double quotes, its
 --- own quotes doubled, where they hold a tab or a new line, which would
---- otherwise end the cell where the text is pasted
-fn _copied_words[words]
-    if '\t' in words or '\n' in words or '\r' in words
+--- otherwise end the cell where the text is pasted, or (`every`) begin
+--- with a quote
+fn _copied_words[words, every]
+    if '\t' in words or '\n' in words or '\r' in words or (every and starts[words, '"'])
         inner = replace[words, '"', '""']
         return '"`inner`"'
     words
@@ -1839,13 +1840,16 @@ fn _copied_words[words]
 --- The text the grid copies: the cells' words, a tab between
 --- columns and a new line between rows (as a spreadsheet pastes them). Of
 --- cells chosen here and there, the rows and the columns that hold one, a
---- cell among them that is not chosen left empty.
+--- cell among them that is not chosen left empty. A cell that begins with a
+--- double quote is copied as it is (`"so" said`), but where it and a cell
+--- after it that ends with one would be read as one (`"so` over `it is"`).
 fn copied_text[g, k]
     picked = _picked[g, k]
     b = _acted_on[g, k, picked]
     if b.top lt 0
         return ''
-    lines = _no_texts[]
+    rows = slice[[_no_texts[]], 0, 0]
+    quoted = false
     r = b.top
     while r lte b.bottom
         if _row_picked[k, picked, r]
@@ -1853,23 +1857,38 @@ fn copied_text[g, k]
             c = b.left
             while c lte b.right
                 if _acts_on[k, picked, r, c]
-                    words = push[words, _copied_words[cell_words[cell_value[g, k, k.page[r].id, k.columns[c].id]]]]
+                    said = cell_words[cell_value[g, k, k.page[r].id, k.columns[c].id]]
+                    words = push[words, said]
+                    if starts[said, '"']
+                        quoted = true
                 else if _column_picked[k, picked, c]
                     words = push[words, '']
                 c = c + 1
-            lines = push[lines, join[words, '\t']]
+            rows = push[rows, words]
         r = r + 1
+    t = _rows_text[rows, false]
+    if quoted and pasted_cells[t] ne rows
+        return _rows_text[rows, true]
+    t
+
+fn _rows_text[rows, every]
+    lines = _no_texts[]
+    for words in rows
+        cells = for w in words
+            _copied_words[w, every]
+        lines = push[lines, join[cells, '\t']]
     join[lines, '\n']
 
 --- where a cell in double quotes ends: the place of the quote that closes
 --- the one at `at` (a doubled quote is one of the cell's own), or -1 where
 --- the cell is not one a spreadsheet put in quotes: no quote closes it at
---- its end, or it holds no tab and no new line and needed none
+--- its end, or it holds no tab and no new line, does not begin with a
+--- quote of its own, and so needed none
 fn _quoted_to[chars, at]
     n = len[chars]
     if at gte n or chars[at] ne '"'
         return -1
-    needed = false
+    needed = at + 2 lt n and chars[at + 1] eq '"' and chars[at + 2] eq '"'
     i = at + 1
     while i lt n
         if chars[i] eq '"'
@@ -1886,9 +1905,10 @@ fn _quoted_to[chars, at]
     -1
 
 --- Text as the grid reads a paste: rows by new lines, cells by tabs. A
---- cell in double quotes that holds a new line or a tab is one cell: its
---- quotes are taken off and its doubled quotes made one. Any other cell is
---- kept as it is, a quote in it a character like the rest (`27" screen`).
+--- cell in double quotes that holds a new line or a tab, or begins with a
+--- quote of its own, is one cell: its quotes are taken off and its doubled
+--- quotes made one. Any other cell is kept as it is, a quote in it a
+--- character like the rest (`27" screen`).
 --- A new line after the last row ends it, as a spreadsheet ends each of
 --- its rows, and begins no row of its own; only where a row is one cell
 --- wide may a last empty line be an empty cell the grid copied, and it is
@@ -3969,6 +3989,23 @@ test cells_holding_a_tab_or_a_new_line_are_pasted_where_they_were_copied_from[]
     g.table.rows[5].cells['name'].words eq 'n5'
     g.table.rows[4].cells['hours'].num eq 8.0
 
+test cells_that_begin_with_a_quote_are_copied_as_the_cells_they_are[]
+    g = grid['people', _sample[]]
+    --- (a sentence in quotes over two rows)
+    g = cell_set[g, grid_laid[g], 'r0', 'name', dt.words['"so']]
+    g = cell_set[g, grid_laid[g], 'r1', 'name', dt.words['it is"']]
+    g = grid_selected[focused_on[g, 'r0', 'name'], grid_laid[g], 'down']
+    copied = copied_text[g, grid_laid[g]]
+    copied eq '"""so"\nit is"'
+    g = pasted[focused_on[g, 'r3', 'name'], grid_laid[g], copied]
+    g.table.rows[3].cells['name'].words eq '"so'
+    g.table.rows[4].cells['name'].words eq 'it is"'
+    g.table.rows[5].cells['name'].words eq 'n5'
+    --- (one whose quotes end within it is copied as it is)
+    g = cell_set[g, grid_laid[g], 'r0', 'name', dt.words['"so" said']]
+    g = grid_selected[focused_on[g, 'r0', 'name'], grid_laid[g], 'down']
+    copied_text[g, grid_laid[g]] eq '"so" said\nit is"'
+
 test a_box_to_tick_reads_a_spreadsheets_truths[]
     g = specs_set[grid['people', _sample[]], [spec['name', editor = 'check']]]
     g = pasted[focused_on[g, 'r0', 'name'], grid_laid[g], 'TRUE\n true \nTrue\nFALSE\n\nn1']
@@ -4202,6 +4239,11 @@ test a_remainder_is_exact_as_javascripts_is[]
     cell_shown[s, 'A5'] eq '1.5'
     cell_shown[s, 'A6'] eq '0'
     cell_shown[s, 'A7'] eq 'NaN'
+    --- (a zero keeps its sign, though it is not shown)
+    s = sheet_set[s, 'B0', '=1/-0']
+    s = sheet_set[s, 'B1', '=1/A6']
+    cell_shown[s, 'B0'] eq '-Infinity'
+    cell_shown[s, 'B1'] eq '-Infinity'
 
 test a_sheet_works_out_its_formulas_and_undoes_a_step[]
     s = sheet[]
