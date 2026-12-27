@@ -34,8 +34,12 @@ fn _key[c, code]
         return 1.0
     0.0
 
---- the pointer that steers: the last one pressed on the scene
-struct Steering [by]
+--- the pointer that steers: the last one pressed on the scene, and where
+--- it was last
+struct Steering [by, x, y]
+
+fn _steered_by[key]
+    recall['`key`.by', Steering['', 0.0, 0.0]]
 
 --- the frame's events as the controls here take them: a wheel turned over
 --- the scene (the box `space.within` put it in, or the whole canvas),
@@ -43,7 +47,7 @@ struct Steering [by]
 --- one pressed: another finger down on the page, or a press on a control
 --- beside the scene, steers nothing. `key` keeps which pointer it is
 fn _steering[c, key]
-    s = recall['`key`.by', Steering['']]
+    s = _steered_by[key]
     out = slice[c.events, 0, 0]
     for ev in lory.events[c]
         its = true
@@ -51,8 +55,12 @@ fn _steering[c, key]
             its = ev.device ne 'ray' and space._in_box[c, ev.x, ev.y]
             if its
                 s.by = ev.id
-        if ev.on eq 'move' or ev.on eq 'up'
+        --- (a finger lifted leaves the page too)
+        if ev.on eq 'move' or ev.on eq 'up' or ev.on eq 'leave'
             its = ev.id eq s.by
+        if its and (ev.on eq 'down' or ev.on eq 'move')
+            s.x = ev.x
+            s.y = ev.y
         if ev.on eq 'wheel'
             its = space._in_box[c, ev.x, ev.y]
         if its
@@ -189,7 +197,6 @@ fn drag[c, id, cam, form, places]
     if len[d.places] ne len[places]
         d.places = places
         d.held = -1
-    r = space.pointer_ray[c, cam]
     w = cam.world
     toward_eye = _unit[[w[8], w[9], w[10]]]
     for ev in _steering[c, key]
@@ -199,8 +206,10 @@ fn drag[c, id, cam, form, places]
             d = taken[d, _ray_at[c, cam, ev.x, ev.y], form, toward_eye]
         if ev.on eq 'up' or ev.on eq 'leave'
             d.held = -1
-    if d.held gte 0
-        d = moved_to[d, r]
+    --- (moved by the pointer that took it, wherever another is)
+    by = _steered_by[key]
+    if d.held gte 0 and space._in_box[c, by.x, by.y]
+        d = moved_to[d, _ray_at[c, cam, by.x, by.y]]
     remember[key, d]
     d
 
@@ -335,10 +344,30 @@ test a_scene_in_a_box_is_steered_from_its_box_alone[]
     trackball[space.within[_frame_of[0, beside, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world eq still
     pressed = join[[_by['down', 1, 500, 100], _by['down', 2, 100, 600], _by['move', 2, 300, 600]], ', ']
     trackball[space.within[_frame_of[0, pressed, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world eq still
-    --- (the finger on it turns it still, once the other has gone)
-    after = join[[_by['up', 2, 300, 600], _by['move', 1, 600, 100]], ', ']
+    --- (the finger on it turns it still, once the other has gone: the page
+    --- tells a finger's release and then that it left)
+    after = join[[_by['up', 2, 300, 600], _by['leave', 2, 300, 600], _by['move', 1, 600, 100]], ', ']
     turned = trackball[space.within[_frame_of[0, after, ''], boxed], 'boxed', lens_of, [0.0, 0.0, 0.0], [0.0, 0.0, 5.0]].world
     turned[12] lt -1.0
+
+--- a thing is moved by the finger that took it, though another has been
+--- set down beside the scene since, and is held till its own is lifted
+test a_thing_is_moved_by_the_finger_that_took_it[]
+    lens_of = space.lens[50.0, 600.0 / 700.0, 0.1, 100.0]
+    cam = space.camera_at[lens_of, [0.0, 0.0, 10.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    form = space.triangles[space.box[1.0, 1.0, 1.0]]
+    one = push[[], [0.0, 0.0, 0.0]]
+    boxed = [0.0, 0.0, 600.0, 700.0]
+    beside = '{"id": 2, "x": 850, "y": 650, "down": true}'
+    drag[space.within[_frame_of[0, _by['down', 1, 300, 350], '{"id": 1, "x": 300, "y": 350, "down": true}'], boxed], 'finger', cam, form, one].held eq 0
+    both = join[[_by['down', 2, 850, 650], _by['move', 1, 350, 350]], ', ']
+    d = drag[space.within[_frame_of[0, both, beside], boxed], 'finger', cam, form, one]
+    d.places[0][0] gt 0.5
+    gone = join[[_by['up', 2, 850, 650], _by['leave', 2, 850, 650]], ', ']
+    drag[space.within[_frame_of[0, gone, ''], boxed], 'finger', cam, form, one].held eq 0
+    lifted = drag[space.within[_frame_of[0, _by['up', 1, 350, 350], ''], boxed], 'finger', cam, form, one]
+    lifted.held eq -1
+    lifted.places[0] eq d.places[0]
 
 --- a thing is taken where the press was made, though the pointer has left
 --- it by the frame's end, and a thing gone is held no more
