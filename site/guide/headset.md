@@ -342,7 +342,9 @@ and put back by Centre, and the charts put back in the page.
 
 A control scrolled out of its panel is still named by `lory_targets()`,
 marked `hidden`; `drawn_reveal(name)` scrolls it into view, and
-`drawn_press(name)` does so before it presses.
+`drawn_press(name)` does so before it presses. `drawn_settled()` says
+whether the page stands as the server last told it: its tree come and laid,
+and every press answered.
 
 `./test.sh` runs it.
 

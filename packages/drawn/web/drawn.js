@@ -34,7 +34,8 @@
 // `drawn_type(words)` presses the drawn keyboard's keys for them (the
 // focus in a field: the keyboard up; a character with no key is left out
 // and named in `drawn_untyped`). Both answer a promise, true where every
-// press was made.
+// press was made. `drawn_settled()` says whether the page stands as the
+// server last told it.
 //
 // Nothing here draws or lays out: the page is the program's to draw. The
 // page stands alone — no HTML page is kept open beside it.
@@ -85,6 +86,7 @@ let delay = 100;
 let closing = false;        // the socket closed by us (another page), not lost
 let linked = '';            // the link that led to this page, until its socket opens
 let gone_to = '';           // the address this page was gone to by, a link's or Back's, until then
+let come = false;           // the socket's page has told its tree
 let panels = null;          // where the program says each panel hangs
 let targets = [];           // what it says can be pressed
 
@@ -247,6 +249,7 @@ window.drawn_sockets = () => [...sockets].filter((k) => k.readyState <= 1).lengt
 
 function connect() {
   closing = false;
+  come = false;
   // (one socket is the page's: one left for another page, `go`, neither
   // tells the program anything more nor is opened again when it closes.
   // It had done both: its close, coming after the next page's socket was
@@ -359,7 +362,7 @@ function connect() {
     if (msg.head) document.title = (msg.head.title || path) + ' · drawn';
     // (the last tree as it came: what a profile hands the program again,
     // `studio.py profile --each`)
-    if (msg.type === 'tree') { heard_lately.length = 0; window.drawn_tree_text = e.data; }
+    if (msg.type === 'tree') { heard_lately.length = 0; window.drawn_tree_text = e.data; come = true; }
     if (told) keep(heard_lately, e.data, 40);
     if (told) { told_n += 1; laying.push({ kind: msg.type, n: told_n, worst: 0 }); }
     // (sends taken together are answered by the last one's number: those
@@ -459,6 +462,11 @@ function corners(b) {
   const at = (px, py) => [0, 1, 2].map((i) => p[0][i] + (p[1][i] - p[0][i]) * (px / panels.wide) + (p[2][i] - p[0][i]) * (py / panels.tall));
   return [at(x0, b.y), at(x0 + b.w, b.y), at(x0 + b.w, b.y + b.h), at(x0, b.y + b.h)];
 }
+
+// whether the page stands as the server last told it: its tree come and laid,
+// and every line sent answered. A test asks before it reads the page: on a
+// busy machine a page, or an answer, is seconds in coming
+window.drawn_settled = () => come && shown_n >= told_n && !sent_at.size;
 
 // a box of the room's page (left, top, width, height) as its four corners
 // in the room (what a sweep sizes the words the program drew by)

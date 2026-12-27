@@ -98,6 +98,9 @@ window.__sw = window.__sw || (() => {
       return false;
     },
     targets() { return (typeof lory_targets === 'function' ? lory_targets() : []); },
+    // (a page has its bar's targets before it has its tree; an app may serve an older drawn page, which
+    // says only that a tree came)
+    stands() { return !!window.crow && this.targets().length > 0 && (window.drawn_settled ? drawn_settled() : !!window.drawn_tree_text); },
     named(n) { return this.targets().filter((t) => t.name === n); },
   };
 })();
@@ -184,14 +187,16 @@ class Swept:
 
     def drawn_page(self, url):
         self.opened_drawn(url)
-        ok = self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40)
+        ok = self.js("__sw.until(() => __sw.stands(), 60000)", timeout=70)
         if not ok:
-            raise studio.Refused('the drawn page drew nothing to press in 30 s')
+            raise studio.Refused('the drawn page did not stand in 60 s: its tree told and laid, and something of it to press')
         self.js("LoryHeadset.now.enter(window.crow, %s).then(() => __sw.frames(30))" % json.dumps(self.args.theme), timeout=60)
         self.settle()
 
     def settle(self, frames=40):
-        # (a widget's descriptor, its bars, a picture: fetched; frames pumped while they come)
+        # (what was sent answered and shown, on a busy machine seconds later; then a widget's
+        # descriptor, its bars, a picture: fetched; frames pumped while they come)
+        self.js("__sw.until(() => __sw.stands(), 20000)", timeout=30)
         self.js("(async () => { for (let i = 0; i < %d; i++) { __sw.pump(); await __sw.sleep(15); } })()" % frames, timeout=60)
 
     def audit(self):
@@ -261,8 +266,8 @@ class OnQuest(Swept):
 
     def drawn_page(self, url):
         self.opened_drawn(url)
-        if not self.js("__sw.until(() => window.crow && __sw.targets().length > 0, 30000)", timeout=40):
-            raise studio.Refused('the drawn page drew nothing to press in 30 s (is the headset\'s browser in front?)')
+        if not self.js("__sw.until(() => __sw.stands(), 60000)", timeout=70):
+            raise studio.Refused('the drawn page did not stand in 60 s: its tree told and laid, and something of it to press (is the headset\'s browser in front?)')
         try:
             self.js("window.crow.enter_%s().then(() => 1)" % self.args.theme, timeout=30, gesture=True)
         except studio.Refused as e:

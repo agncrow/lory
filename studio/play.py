@@ -242,6 +242,12 @@ def short(words, n=90):
     return w if len(w) <= n else w[:n - 1] + '…'
 
 
+def drawn_as(words, drawn):
+    """Whether a cell of `words` may be drawn as `drawn`: whole, or, in a column too narrow for it, its
+    first letters and a `…`."""
+    return drawn == words or (len(drawn) > 3 and drawn.endswith('…') and words.startswith(drawn[:-1].rstrip()))
+
+
 class Player(conform.Held):
     def __init__(self, args):
         super().__init__(args)
@@ -629,7 +635,7 @@ class Player(conform.Held):
             return {'how': 'drawn_press %s' % how}
         # (a link: the drawn page of the page it names, which sends the app nothing over the old page's socket)
         want = '/_drawn' + href.split('?')[0]
-        if not self.js("__sw.until(() => location.pathname === %s && window.drawn_tree_text && __sw.targets().length > 0, 15000)" % json.dumps(want), timeout=30):
+        if not self.js("__sw.until(() => location.pathname === %s && __sw.stands(), 40000)" % json.dumps(want), timeout=50):
             raise Played('its link to %s was pressed (drawn_press %s), and the drawn page stayed at %s' % (href, how, self.where()))
         self.settle(40)
         return {'how': 'drawn_press %s, its page %s drawn' % (how, href), 'went': href, 'nothing_to_send': True}
@@ -641,7 +647,10 @@ class Player(conform.Held):
         box = next((t for t in a['targets'] if t['id'] == tid), None)
         if not box or box.get('hidden'):
             return None, '', None
-        drawn = [t for t in a['texts'] if box['x'] - 2 <= t[0] + t[2] / 2 <= box['x'] + box['w'] + 2 and box['y'] - 2 <= t[1] + t[3] / 2 <= box['y'] + box['h'] + 2 and t[8].strip()]
+        drawn = [t for t in a['texts'] if box['y'] - 2 <= t[1] + t[3] / 2 <= box['y'] + box['h'] + 2 and t[8].strip()]
+        # (what of each is in sight: a name wider than the panel runs on past its edge)
+        drawn = [[max(t[0], box['x'])] + t[1:2] + [min(t[0] + t[2], box['x'] + box['w']) - max(t[0], box['x'])] + t[3:] for t in drawn]
+        drawn = [t for t in drawn if t[2] > 4]
         if head and drawn:
             # (the line of its columns' names, where it is drawn, is no row to press)
             top = min(round(t[1]) for t in drawn)
@@ -653,8 +662,8 @@ class Player(conform.Held):
             v = str(v).strip()
             if not v or v in ('-', '\u2014', '\u2013'):
                 continue
-            inside = sorted([d for d in drawn if d[8].strip() == v], key=lambda d: (round(d[1]), d[0]))
-            same = sum(1 for r in rows[:place - 1] if j < len(r) and str(r[j]).strip() == v)
+            inside = sorted([d for d in drawn if drawn_as(v, d[8].strip())], key=lambda d: (round(d[1]), d[0]))
+            same = sum(1 for r in rows[:place - 1] if j < len(r) and any(drawn_as(str(r[j]).strip(), d[8].strip()) for d in inside))
             if len(inside) > same:
                 return inside[same], v, box
         return None, '', box
@@ -718,9 +727,7 @@ class Player(conform.Held):
         opens, made before the answer is laid, sends nothing). Bounded, never a fixed sleep; a table that
         shows a pick neither way is waited for only to the answer. Says what it saw."""
         till = time.time() + most
-        answered = self.js("__sw.until(() => { const s = window.drawn_sent || []; if (!s.length) return true; "
-                           "let last = 0; try { last = JSON.parse(s[s.length - 1]).seq || 0; } catch (e) { return true; } "
-                           "return (window.drawn_heard || []).some((t) => { const m = /\"ack\":\\s*(\\d+)/.exec(t); return m && Number(m[1]) >= last; }); }, %d)" % int(most * 1000))
+        answered = self.js("__sw.until(() => __sw.stands(), %d)" % int(most * 1000), timeout=most + 10)
         while True:
             a = self.drawn_audit()
             subs = self.subtree(a, eid) or []

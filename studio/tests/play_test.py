@@ -286,6 +286,22 @@ class InTheHeadset(unittest.TestCase):
             self.assertRaises(play.Played, pl.drawn_enter, 'h-it', 'It', 'x77')
             self.assertFalse(pl.open)
 
+    def test_a_row_is_found_by_a_cell_drawn_cut(self):
+        # (a narrow column draws a long name's first letters, of two rows the same ones)
+        names = ['model-of-june', 'model-of-july', 'other']
+        pl = Headset('table', '')
+        texts = [[0, 20 * i, 50, 10, 0, 0, 0, 0, n if n == 'other' else 'model-of-…'] for i, n in enumerate(names)]
+        pl.drawn_audit = lambda: {'targets': [{'id': 'w:1', 'x': 0, 'y': 0, 'w': 100, 'h': 100}], 'texts': texts}
+        for place in (1, 2, 3):
+            drawn, want, box = pl._row_drawn('h-it', 'w:1', [], [[n] for n in names], place)
+            self.assertEqual((drawn and drawn[1], want), (20 * (place - 1), names[place - 1]))
+        # (one wider than the panel is pressed where it is in sight)
+        texts[2][0], texts[2][2] = 40, 5000
+        self.assertEqual(pl._row_drawn('h-it', 'w:1', [], [[n] for n in names], 3)[0][:3], [40, 40, 60])
+        # (words that begin another way are another row's)
+        texts[2][8] = 'oth-…'
+        self.assertIsNone(pl._row_drawn('h-it', 'w:1', [], [[n] for n in names], 3)[0])
+
 
 if __name__ == '__main__':
     unittest.main()
