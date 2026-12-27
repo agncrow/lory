@@ -1395,6 +1395,52 @@ fn comment[id, author, when, words, replies, initials = '', actions = [], collap
         natural = 1000.0
     gui.row[[avatar['`id`:avatar', '', initials, 36.0], _beside[gui.column[said, gap = 4.0], natural]], gap = 12.0, align = 'start', wrap = true]
 
+--- ---- what a loader covers ----
+
+--- the control that had the focus as a loader (a skeleton, a spinner in
+--- the place of its children, a dimmer) set aside what it stands in, and
+--- when the frame before the last one it covered it was
+struct Aside [had, at]
+
+--- What a loader covers while it is `on`: gui lets the focus of what is
+--- set aside go, so the control that had it has it again as the loader
+--- goes, where the reader has not gone elsewhere since. One under two
+--- loaders waits for both. (A page left while it loaded gives nothing
+--- back when it is shown again: a second after the loader was last there
+--- it is forgotten.)
+fn _focus_kept[n, on]
+    held = recall['lory.display.aside', Aside['', -1.0]]
+    if not on and held.had eq ''
+        return ''
+    state = recall['lory.gui', gui._fresh[]]
+    had = held.had
+    if state.passed.at - held.at gte 1000.0
+        had = ''
+    if on
+        if state.focus ne ''
+            had = state.focus
+        if had ne '' and _holds[n, had, false]
+            remember['lory.display.aside', Aside[had, state.passed.at]]
+        return had
+    if had eq '' or _holds[n, had, true]
+        remember['lory.display.aside', Aside['', -1.0]]
+        if had ne '' and state.focus eq ''
+            state.focus = had
+            remember['lory.gui', state]
+    had
+
+--- whether the control `id` is the node or one of those in it (`free`:
+--- one that nothing there sets aside)
+fn _holds[n, id, free]
+    if free and 'off' in n.nums
+        return false
+    if n.id eq id
+        return true
+    for k in n.kids
+        if _holds[k, id, free]
+            return true
+    false
+
 --- ---- skeletons and placeholders ----
 
 --- how far a skeleton's pulse has gone from its fainter tone to its
@@ -1418,6 +1464,7 @@ fn shimmer_at[t]
 --- keeps its size, is hidden and set aside, and a pulse is drawn over it;
 --- `key` names its box
 fn skeleton[key, n, loading = true]
+    _focus_kept[n, loading]
     if not loading
         return n
     grounded[key, gui.disabled[gui.faded[n, 0.0]], 'none', 'pulse']
@@ -1616,6 +1663,7 @@ fn _spinner_painter[d]
 --- keeping its size, a spinner in its middle; itself once `loading` is
 --- false
 fn spinning[n, loading = true, size = 16.0]
+    _focus_kept[n, loading]
     if not loading
         return n
     gui.overlay[gui.disabled[gui.faded[n, 0.0]], spinner[size], anchor = 'center']
@@ -1634,6 +1682,7 @@ fn loader[active, words = '', size = 32.0]
 --- the node dimmed, set aside, a loader over it, while `active`
 --- (a dimmer); `key` names its box
 fn dimmer[key, n, active, words = '']
+    _focus_kept[n, active]
     if not active
         return n
     gui.overlay[grounded[key, gui.disabled[n], 'none', 'dim'], loader[true, words], anchor = 'center']
@@ -2938,7 +2987,7 @@ fn _shown[c, tree]
 
 --- what display and gui hold let go: each test starts from nothing
 fn _fresh[]
-    for name in ['lory.display.sheet', 'lory.display.letters', 'lory.display.lettered', 'lory.display.pictures', 'lory.display.avatars', 'lory.display.grounds', 'lory.display.timers', 'lory.display.galleries', 'lory.display.dots', 'lory.display.calm', 'lory.gui']
+    for name in ['lory.display.sheet', 'lory.display.letters', 'lory.display.lettered', 'lory.display.pictures', 'lory.display.avatars', 'lory.display.grounds', 'lory.display.timers', 'lory.display.galleries', 'lory.display.dots', 'lory.display.calm', 'lory.display.aside', 'lory.gui']
         forget[name]
     true
 
@@ -3245,6 +3294,82 @@ test a_shortcut_shows_its_keys_on_a_mac_and_elsewhere[]
     len[hotkey_parts['ctrl k']] eq 2
 
 --- the terms found in the words, merged: accents and case as asked
+--- a button between two others, covered by a loader of that kind while
+--- it is `on`
+fn _covered_by[kind, on]
+    n = gui.column[[gui.button['save', 'Save']]]
+    if kind eq 'dimmer'
+        n = dimmer['d', n, on]
+    else if kind eq 'spinning'
+        n = spinning[n, on]
+    else
+        n = skeleton['s', n, on]
+    gui.column[[gui.button['first', 'First'], n, gui.button['last', 'Last']]]
+
+--- which control has the focus after a loader came over a button that had
+--- it and went: `taken` given the focus while it was there ('' for none),
+--- and `away` milliseconds spent on another page while it is there
+fn _focus_after[kind, taken, away]
+    _fresh[]
+    _shown[_quiet[0], _covered_by[kind, false]]
+    gui.focus_only['save']
+    _shown[_quiet[16], _covered_by[kind, true]]
+    if taken ne ''
+        gui.focus_only[taken]
+    _shown[_quiet[32], _covered_by[kind, true]]
+    if away gt 0
+        _shown[_quiet[48], gui.button['other', 'Another page']]
+        _shown[_quiet[48 + away], gui.button['other', 'Another page']]
+        _shown[_quiet[56 + away], _covered_by[kind, true]]
+    _shown[_quiet[64 + away], _covered_by[kind, false]]
+    gui.focused_id[]
+
+test the_focus_is_back_where_it_was_as_a_loader_goes[]
+    for kind in ['dimmer', 'spinning', 'skeleton']
+        _focus_after[kind, '', 0] eq 'save'
+        --- (on to the next with Tab, not to the page's first)
+        _shown[_frame_t[80, _key['Tab'], '[]', '[]'], _covered_by[kind, false]]
+        gui.focused_id[] eq 'last'
+        --- (the reader went elsewhere; the page was left as it loaded)
+        _focus_after[kind, 'first', 0] eq 'first'
+        _focus_after[kind, '', 5000] eq ''
+
+--- a button between two others, under a spinner in a dimmer
+fn _covered_twice[dimmed, spun]
+    n = gui.column[[spinning[gui.button['save', 'Save'], spun]]]
+    gui.column[[gui.button['first', 'First'], dimmer['d', n, dimmed], gui.button['last', 'Last']]]
+
+test the_focus_waits_for_every_loader_over_its_control[]
+    for left in [[true, false], [false, true]]
+        _fresh[]
+        _shown[_quiet[0], _covered_twice[false, false]]
+        gui.focus_only['save']
+        _shown[_quiet[16], _covered_twice[true, true]]
+        _shown[_quiet[32], _covered_twice[true, true]]
+        --- (one of the two goes, and then the other)
+        for t in [48, 64]
+            _shown[_quiet[t], _covered_twice[left[0], left[1]]]
+            gui.focused_id[] eq ''
+        _shown[_quiet[80], _covered_twice[false, false]]
+        gui.focused_id[] eq 'save'
+
+fn _written[words]
+    '[{"type": "text", "text": "`words`"}]'
+
+--- (its program has not taken the words typed: gui holds them, as in any
+--- field that is typed in)
+test a_field_under_a_dimmer_for_a_frame_keeps_what_was_typed[]
+    _fresh[]
+    field = gui.field['name', 'ab']
+    _shown[_quiet[0], dimmer['d', field, false]]
+    gui.focus['name', 'ab']
+    _shown[_frame_t[16, _written['c'], '[]', '[]'], dimmer['d', field, false]]
+    _shown[_quiet[32], dimmer['d', field, true]]
+    after = _shown[_frame_t[48, _written['d'], '[]', '[]'], dimmer['d', field, false]]
+    said = for e in after.events
+        '`e.id` `e.act` `e.words`'
+    said eq ['name edit abcd']
+
 test highlighted_terms_are_found_and_merged[]
     highlight_ranges['The quick brown fox jumps over the lazy dog', ['o']] eq [[12, 13]]
     highlight_ranges['The quick brown fox jumps over the lazy dog', ['quick', 'fox'], true, false, 'true'] eq [[4, 9], [16, 19]]
