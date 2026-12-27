@@ -18,7 +18,8 @@ day, Enter and space choose and Escape closes; days that may not be chosen
 are stepped past. A choice that ends (a day, a week, a range's last day)
 closes the calendar and gives the focus back to the field. A list of times
 scrolls by the wheel, a trackpad or a finger and is keyed through with the
-arrows.
+arrows. On a page too narrow for them, such as a phone's, a field's months
+stand one under another and its times under its days.
 
 ## Components
 
