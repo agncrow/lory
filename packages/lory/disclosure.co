@@ -176,7 +176,7 @@ fn accordion[c, id, folds, open, multiple = false, collapsible = false]
         how = '`_one[multiple]``_one[collapsible]``_one[is_open]``_one[f.off]`'
         lines = _in_lines[c, id, f.words, 15.0, 50.0]
         packed = _packed[[id, f.id, join[lines, '\n'], how, words_open, all_ids]]
-        trigger = gui.drawn['`id`:`f.id`', _one[is_open], 0.0, 44.0 + 21.0 * (len[lines] - 1), _fold_trigger, words = packed]
+        trigger = _scrolled_past[gui.drawn['`id`:`f.id`', _one[is_open], 0.0, 44.0 + 21.0 * (len[lines] - 1), _fold_trigger, words = packed]]
         if f.off
             --- (gui draws what it sets aside at 0.45 of what it is asked: the
             --- words are in the quieter ink already)
@@ -188,6 +188,13 @@ fn accordion[c, id, folds, open, multiple = false, collapsible = false]
             rows = push[rows, _unfolded['`id`:`f.id`', f.kids, k, 12.0]]
         rows = push[rows, gui.drawn['', 0.0, 0.0, 1.0, _rule]]
     gui.column[rows, gap = 0.0]
+
+--- a drawn control that a finger is only ever set down on and lifted
+--- from: one drawn up or down along it scrolls the window it stands in,
+--- and presses nothing (gui keeps a finger from the window otherwise)
+fn _scrolled_past[n]
+    n.opts['pans'] = 'y'
+    n
 
 fn _one[yes]
     if yes
@@ -302,7 +309,7 @@ fn _along[ids, me, key]
 --- id; 1 to open, 0 to close), and the program keeps `open`
 fn collapsible[c, id, words, kids, open]
     lines = _in_lines[c, id, words, 14.0, 48.0]
-    trigger = gui.drawn[id, _one[open], 0.0, 40.0 + 20.0 * (len[lines] - 1), _collapse_trigger, words = join[lines, '\n']]
+    trigger = _scrolled_past[gui.drawn[id, _one[open], 0.0, 40.0 + 20.0 * (len[lines] - 1), _collapse_trigger, words = join[lines, '\n']]]
     k = _fold_shown[c, id, open]
     if k eq 0.0 and not open
         return gui.column[[trigger], gap = 0.0]
@@ -601,7 +608,7 @@ fn tree[c, id, twigs, checks = false]
     grove = _regrown[_grove[id], flat[twigs]]
     _grove_kept[id, grove]
     count = len[_shown_rows[grove]]
-    gui.drawn[id, _one[checks], 0.0, count * tree_row[] + 4.0, _tree_drawn]
+    _scrolled_past[gui.drawn[id, _one[checks], 0.0, count * tree_row[] + 4.0, _tree_drawn]]
 
 --- the tree: the pointer's presses and double presses on its rows, its
 --- keys, and drawn
@@ -634,7 +641,8 @@ fn _tree_drawn[d]
             ended = ''
         if e.on eq 'up'
             ended = ''
-            if on_row eq grove.pressed
+            --- (a finger that has scrolled the window takes the row with it)
+            if on_row eq grove.pressed and (d.pressed or e.device ne 'touch')
                 ended = on_row
             grove.pressed = ''
         if (e.on eq 'up' or e.on eq 'double') and on_row ne '' and on_row eq ended
@@ -1204,6 +1212,49 @@ test a_press_of_a_tree_is_begun_and_let_go_on_the_same_row[]
 fn _under_a_dialog[t, given]
     c = _frame_at[t, given]
     gui.show[c, gui.column[[tree[c, 'files', _files[]], gui.layer['over', [gui.text['Wait']], place = 'center', modal = true, dismiss = false, wide = 800.0]]]]
+
+fn _in_a_window[t, given, folds]
+    c = _frame_at[t, given]
+    twigs = _no_twigs[]
+    k = 0
+    while k lt 60
+        twigs = push[twigs, leaf['t`k`', 'Twig `k`']]
+        k = k + 1
+    held = tree[c, 'files', twigs]
+    if folds
+        questions = [fold['a', 'What is it?', [gui.space[600.0]]], fold['b', 'And this?', [gui.space[600.0]]]]
+        held = accordion[c, 'files', questions, ['a'], collapsible = true]
+    gui.show[c, gui.column[[gui.scroll['window of `folds`', 300.0, [gui.space[100.0], held, gui.space[900.0]]]]]]
+
+--- a finger drawn up a tree, or an accordion's trigger, scrolls the window
+--- it stands in, though what it was put on goes with it, and tells
+--- nothing where it is lifted; a tap tells still
+test a_finger_drawn_along_a_tree_or_an_accordion_scrolls_what_it_stands_in[]
+    for folds in [false, true]
+        _begun[]
+        first = _in_a_window[0.0, '[]', folds]
+        id = 'files'
+        told = 'files/choose/t2/0'
+        if folds
+            id = 'files:a'
+            told = 'files/change//0'
+        b = first.boxes[id]
+        x = b[0] + 60.0
+        y = b[1] + 2.0 + 2.5 * tree_row[]
+        if folds
+            y = b[1] + 20.0
+        down = _one_event['down', x, y, 0, 'touch']
+        _in_a_window[400.0, '[`down`]', folds]
+        for k in [1, 2, 3]
+            on = _one_event['move', x, y - 20.0 * k, 0, 'touch']
+            len[_in_a_window[400.0 + 16.0 * k, '[`on`]', folds].events] eq 0
+        up = _one_event['up', x, y - 60.0, 0, 'touch']
+        len[_in_a_window[464.0, '[`up`]', folds].events] eq 0
+        after = _in_a_window[480.0, '[]', folds]
+        abs[after.boxes[id][1] - b[1] + 60.0] lt 0.01
+        down = _one_event['down', x, y - 60.0, 0, 'touch']
+        up = _one_event['up', x, y - 60.0, 0, 'touch']
+        _told_words[_in_a_window[600.0, '[`down`, `up`]', folds]] eq told
 
 --- a tree's keys: down and up move along the rows shown
 --- (passing one set aside), right opens a closed folder and then goes to
