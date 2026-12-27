@@ -10,8 +10,8 @@ Each is arithmetic on numbers your program holds (scroll positions, box tops
 and heights in CSS pixels, times in milliseconds), and the parts that draw
 are built of Lory's controls. Full-page sections move by the arrow keys,
 Page Up and Page Down, Home and End, Space, the wheel, a swipe and their
-navigation dots; a scroll area scrolls by the wheel, the keys, dragging its
-thumb or pressing its track.
+navigation dots; a scroll area scrolls by the wheel, a finger drawn along
+it, the keys, dragging its thumb or pressing its track.
 
 ## Components
 

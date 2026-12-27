@@ -60,6 +60,9 @@ A program moves a carousel itself with `carousel.next_slide`,
 `carousel.pause`, and gives it settings for page widths with
 `carousel.breakpoint` and `carousel.responsive`.
 
+On a touch screen a finger that goes across first is the carousel's, and one
+that goes up or down first scrolls the page it stands in and presses nothing.
+
 ## In a headset
 
 The ray presses the arrows and dots, and holding the trigger while the ray
