@@ -934,9 +934,9 @@ fn notice[id, title, words = '', act = '', tone = '', lasts = 5000.0]
     Notice[id, title, words, act, tone, lasts]
 
 --- a notice's numbers: a toast's time and its swipe's threshold, the
---- move a swipe begins past (a mouse's, a touch's), the key that takes
---- the focus to the toasts; a snackbar's time and the swipe that closes
---- it, the gap of its queue
+--- move a swipe begins past (a mouse's, a touch's and a ray's, which the
+--- hand shakes), the key that takes the focus to the toasts; a snackbar's
+--- time and the swipe that closes it, the gap of its queue
 fn toast_time[]
     5000.0
 
@@ -944,7 +944,7 @@ fn swipe_threshold[]
     50.0
 
 fn swipe_start[device]
-    if device eq 'touch'
+    if device eq 'touch' or device eq 'ray'
         return 10.0
     2.0
 
@@ -955,16 +955,17 @@ fn snack_gap[]
     8.0
 
 --- what a stack of notices holds between frames: each notice's time
---- left and when it was last counted; the pointer's last place; the
---- notices' boxes; whether the stack is paused (the pointer on it, the
---- focus in it, the window not holding the keyboard); the notice a press
---- is on and which of its parts, where the press began, how far it has
---- come and whether a swipe has begun; whether the key that takes the
---- focus to the stack was typed
-struct Stack [left, counted, x, y, boxes, paused, blurred, pressed, part, from_x, from_y, dx, dy, swiping, hotkey]
+--- left, when it was last counted and the time it was given (`asked`); the
+--- pointer's last place; the notices' boxes; whether the stack is paused
+--- (the pointer on it, the focus in it, the window not holding the
+--- keyboard); the notice a press is on and which of its parts, where the
+--- press began, how far it has come, whether a swipe has begun and whether
+--- none can any more, the press having gone another way first (`crossed`);
+--- whether the key that takes the focus to the stack was typed
+struct Stack [left, counted, x, y, boxes, paused, blurred, pressed, part, from_x, from_y, dx, dy, swiping, hotkey, asked, crossed]
 
 fn _no_stack[]
-    Stack[map['' = 0.0], map['' = 0.0], -1000000.0, -1000000.0, map['' = [0.0, 0.0, 0.0, 0.0]], false, false, '', '', 0.0, 0.0, 0.0, 0.0, false, false]
+    Stack[map['' = 0.0], map['' = 0.0], -1000000.0, -1000000.0, map['' = [0.0, 0.0, 0.0, 0.0]], false, false, '', '', 0.0, 0.0, 0.0, 0.0, false, false, map['' = 0.0], false]
 
 struct Stacks [by]
 
@@ -991,7 +992,8 @@ fn time_left[id, notice_id]
 --- their turn in a queue. Each shows its `lasts`
 --- (5000 ms by default), the time counted while the stack is not paused:
 --- the pointer on it, the focus in it, or the window without the keyboard
---- pause every one and keep what each has left. A
+--- pause every one and keep what each has left. One given another time
+--- ("Saving" until closed, then "Saved") is timed from then. A
 --- notice swiped toward `swipe` past `threshold` CSS pixels closes; short
 --- of it, it goes back. F8 takes the focus to the newest; with the focus,
 --- Escape closes it and Enter does its act. Its events, each naming the
@@ -1038,15 +1040,18 @@ fn _stacked[c, id, notices, place, most, swipe, threshold, wide, style, gap]
     --- (the times and the boxes of notices taken away forgotten)
     kept = map['' = 0.0]
     counted = map['' = 0.0]
+    asked = map['' = 0.0]
     boxes = map['' = [0.0, 0.0, 0.0, 0.0]]
     for n in shown
         if n.id in st.left
             kept[n.id] = st.left[n.id]
             counted[n.id] = st.counted[n.id]
+            asked[n.id] = st.asked[n.id]
         if n.id in st.boxes
             boxes[n.id] = st.boxes[n.id]
     st.left = kept
     st.counted = counted
+    st.asked = asked
     st.boxes = boxes
     _stack_kept[id, st]
     kids = slice[[gui.space[0.0]], 0, 0]
@@ -1147,6 +1152,7 @@ fn _notice_drawn[d]
             st.dx = 0.0
             st.dy = 0.0
             st.swiping = false
+            st.crossed = false
         if e.on eq 'move' and st.pressed eq nid and style eq 'toast'
             st = _swipe_moved[st, x, y, way, e.device]
         if e.on eq 'up' and st.pressed eq nid
@@ -1155,10 +1161,12 @@ fn _notice_drawn[d]
             if style eq 'snack'
                 if e.device eq 'touch' and abs[st.from_y - y] gt d.hi
                     told = push[told, _packed[['dismiss', 'swipe']]]
-            if st.swiping
-                if swiped_past[st.dx, st.dy, way, d.hi]
-                    told = push[told, _packed[['dismiss', 'swipe']]]
-            else
+            --- (a press on a button that slips on its way is one still, as
+            --- on any button)
+            slip = max[abs[st.dx], abs[st.dy]]
+            if st.swiping and swiped_past[st.dx, st.dy, way, d.hi]
+                told = push[told, _packed[['dismiss', 'swipe']]]
+            else if slip lte swipe_start['touch']
                 if st.part eq 'act' and _inside[ox, oy, act_box]
                     told = push[told, _packed[['act', parts[4]]]]
                     told = push[told, _packed[['dismiss', 'act']]]
@@ -1176,8 +1184,12 @@ fn _notice_drawn[d]
             told = push[told, _packed[['dismiss', 'act']]]
     --- (its time: a snackbar's starts again while the pointer or the
     --- focus is on it)
-    if not (nid in st.left)
+    timed = nid in st.left
+    if timed
+        timed = st.asked[nid] eq d.num
+    if not timed
         st.left[nid] = d.num
+        st.asked[nid] = d.num
         st.counted[nid] = clock
     before = st.left[nid]
     if style eq 'snack' and (st.paused or d.focused or _inside[st.x, st.y, box])
@@ -1207,9 +1219,11 @@ fn _notice_drawn[d]
 
 --- the swipe of the notice pressed, the pointer moved to (x, y): its move
 --- toward `way` kept (nothing the other way); once that passes the
---- start's few pixels the swipe has begun, and a move first past them
---- any other way lets the press go
+--- start's few pixels the swipe has begun, and after a move first past
+--- them any other way the press is no swipe
 fn _swipe_moved[st, x, y, way, device]
+    if st.crossed
+        return st
     mx = x - st.from_x
     my = y - st.from_y
     along = way eq 'left' or way eq 'right'
@@ -1234,7 +1248,7 @@ fn _swipe_moved[st, x, y, way, device]
         st.dy = dy
         return st
     if abs[mx] gt buffer or abs[my] gt buffer
-        st.pressed = ''
+        st.crossed = true
     st
 
 --- a notice drawn: its ground with its tone's stripe, its title and
@@ -1589,9 +1603,12 @@ fn _focus_now[]
     recall['lory.gui', gui._fresh[]].focus
 
 --- a frame with nothing in it, the focus let go and the overlays' own
---- memory as at the start
+--- memory as at the start (the frame ended, so that a ray a test before
+--- left on its page is gone)
 fn _begun[]
-    gui.show[_frame_at[0.0, '[]'], gui.column[[gui.space[10.0]]]]
+    c = _frame_at[0.0, '[]']
+    gui.show[c, gui.column[[gui.space[10.0]]]]
+    lory.end[c]
     gui.unfocus[]
     remember['lory.overlays.tips', _fresh_tips[]]
     remember['lory.overlays.cards', Cards[map['' = _no_card[]]]]
@@ -1869,11 +1886,19 @@ test a_tooltip_goes_with_the_pointer_that_leaves_the_page[]
     _tips_page[5844.0, _move[610.0, 505.0]]
     tip_open[] eq ''
 
---- a headset's frame of the tips' and the hover card's page, its ray at
---- rest on a place of it
-fn _ray_page[t, x, y]
+--- a headset's frame, the right hand's ray at a place of the page, its
+--- trigger `pulled` (`down` or `up`) or left alone
+fn _rays_frame[t, x, y, pulled = '']
     unit = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]'
-    c = lory.begin[json['{"t": `t`, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": [], "pointers": [], "controllers": [{"hand": "right", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}], "said": []}']]
+    given = '[]'
+    if pulled ne ''
+        given = '[{"type": "`pulled`", "device": "ray", "id": "right", "hand": "right"}]'
+    lory.begin[json['{"t": `t`, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": [], "controllers": [{"hand": "right", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}], "said": []}']]
+
+--- the tips' and the hover card's page in a headset, its ray at rest on a
+--- place of it
+fn _ray_page[t, x, y]
+    c = _rays_frame[t, x, y]
     shown = gui.show[c, gui.column[[tooltip[c, gui.button['bold', 'Bold'], 'Bold (Ctrl+B)'], hover_card[c, 'profile', '@lory_site', [gui.text['Lory']]]], gap = 120.0]]
     lory.end[c]
     shown
@@ -1971,8 +1996,8 @@ test toasts_show_three_at_once_and_pause_while_the_pointer_is_on_them[]
 
 --- a toast pressed and moved right past 50 CSS pixels closes as it is
 --- let go; at 49 it goes back; a mouse's swipe
---- begins past 2 pixels, a touch's past 10, and a move that first goes
---- past them another way lets the press go
+--- begins past 2 pixels, a touch's past 10, and one that first goes past
+--- them another way is no swipe
 test a_toast_swiped_past_50_closes_and_one_short_of_it_goes_back[]
     _begun[]
     _toasts_held[['a', 'b']]
@@ -2029,6 +2054,63 @@ test f8_takes_the_focus_to_the_newest_toast_and_a_blurred_window_pauses_them[]
     _told_words[_toast_page[3048.0, _press[a[0] + a[2] - 60.0, a[1] + 35.0]]] eq 'a/act/Undo/0 a/dismiss/act/0'
     b = _toast_page[3064.0, '[]'].boxes['stack:b']
     _told_words[_toast_page[3080.0, _press[b[0] + b[2] - 19.0, b[1] + 17.0]]] eq 'b/dismiss/close/0'
+
+--- the toasts' page in a headset, its ray at (x, y), and what it told
+fn _ray_toasts[t, x, y, pulled = '']
+    c = _rays_frame[t, x, y, pulled = pulled]
+    shown = gui.show[c, gui.column[[toasts[c, 'stack', _notices[]]]]]
+    lory.end[c]
+    shown
+
+--- a press on a toast's button that slips on its way is one still, let go
+--- on it: any way by a mouse, a finger, and a ray, which a hand shakes. A
+--- swipe of more than that is none, though it ends on the button
+test a_toasts_button_is_pressed_by_a_hand_that_slips[]
+    _begun[]
+    _toasts_held[['a', 'b']]
+    a = _toast_page[0.0, '[]'].boxes['stack:a']
+    x = a[0] + a[2] - 60.0
+    y = a[1] + 35.0
+    clock = 16.0
+    for device in ['mouse', 'touch']
+        for way in [[0.0, 6.0], [0.0, -6.0], [-8.0, 0.0], [8.0, 1.0]]
+            _toast_page[clock, _one_event['down', x, y, device]]
+            _toast_page[clock + 16.0, _one_event['move', x + way[0], y + way[1], device]]
+            _toasts_held[['a', 'b']]
+            told = _told_words[_toast_page[clock + 32.0, _one_event['up', x + way[0], y + way[1], device]]]
+            assert[told eq 'a/act/Undo/0 a/dismiss/act/0', '`device` `way`: `told`']
+            _toasts_held[['a', 'b']]
+            clock = clock + 48.0
+    _toast_page[clock, _one_event['down', x - 10.0, y, 'mouse']]
+    _toast_page[clock + 16.0, _move[x + 5.0, y]]
+    assert[_told_words[_toast_page[clock + 32.0, _one_event['up', x + 5.0, y, 'mouse']]] eq '', 'a swipe that went back']
+    _toast_page[clock + 48.0, _move[100.0, 100.0]]
+    r = _ray_toasts[clock + 64.0, 100.0, 100.0].boxes['stack:a']
+    x = r[0] + r[2] - 60.0
+    y = r[1] + 35.0
+    _ray_toasts[clock + 80.0, x, y, pulled = 'down']
+    _ray_toasts[clock + 96.0, x + 3.0, y + 6.0]
+    _ray_toasts[clock + 112.0, x + 5.0, y + 1.0]
+    told = _told_words[_ray_toasts[clock + 128.0, x + 4.0, y - 2.0, pulled = 'up']]
+    assert[told eq 'a/act/Undo/0 a/dismiss/act/0', 'a ray: `told`']
+
+--- a notice that stood until it was closed and is given a time is timed
+--- from then, and one given another time anew
+test a_toast_given_another_time_is_timed_from_then[]
+    _begun[]
+    waits = [notice['up', 'Uploading', lasts = 0.0]]
+    done = [notice['up', 'Uploaded', lasts = 1000.0]]
+    longer = [notice['up', 'Uploaded', lasts = 3000.0]]
+    told = slice[[''], 0, 0]
+    for step in [[0.0, 0.0], [9000.0, 0.0], [9016.0, 1.0], [9916.0, 1.0], [9932.0, 2.0], [12916.0, 2.0], [12932.0, 2.0]]
+        listed = waits
+        if step[1] eq 1.0
+            listed = done
+        if step[1] eq 2.0
+            listed = longer
+        c = _frame_at[step[0], '[]']
+        told = push[told, _told_words[gui.show[c, gui.column[[toasts[c, 'stack', listed]]]]]]
+    assert[told eq ['', '', '', '', '', '', 'up/dismiss/timeout/0'], join[told, '|']]
 
 fn _snack_page[t, given, listed]
     c = _frame_at[t, given]
