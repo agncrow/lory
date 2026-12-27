@@ -61,7 +61,8 @@ A program moves a carousel itself with `carousel.next_slide`,
 `carousel.breakpoint` and `carousel.responsive`.
 
 On a touch screen a finger that goes across first is the carousel's, and one
-that goes up or down first scrolls the page it stands in and presses nothing.
+that goes up or down first scrolls the page it stands in and presses nothing
+(where the carousel itself is swiped up and down, both are its own).
 
 ## In a headset
 
