@@ -151,7 +151,9 @@ them, the way Lory's window moves (`window.moved`):
   it was left the next time a field takes the focus. Centre puts everything
   back.
 
-Each panel scrolls with the stick or the wheel. The sizes, colours and
+Each panel scrolls with the stick or the wheel. A part of the page that
+scrolls itself (`scroll[…]`, a long list of choices) goes first where the
+pointer is on it, and its panel once it is at its end. The sizes, colours and
 distances are a theme of their own (`vr.co`). Sizes are angles: a panel's
 pixel is one dp (Android XR's unit), so a control 34 pixels tall is 49 dp,
 over the 48 dp a target is asked to be. The page's CSS is not read.

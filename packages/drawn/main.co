@@ -996,27 +996,58 @@ fn scrolls_held_in[s, th]
 fn _shown_hs[s, th]
     [_shown_h[s.talls[0], th.main_h], _shown_h[s.talls[1], th.main_h], _shown_h[s.talls[2], 600.0], 0.0, _stand_h[s, 0], _stand_h[s, 1], _stand_h[s, 2]]
 
+--- how far a thumbstick pulled or pushed turns what the pointer is on this
+--- frame (that of a hand that holds a panel moves the panel: `moved`)
+fn _stick_by[s, c]
+    along = 0.0
+    for name in ['left', 'right']
+        hd = xr.hand[c, name]
+        if hd.there and abs[hd.along] gt 0.2 and name ne s.grab.hand
+            along = hd.along
+    along * 1300.0 * lory.dt[c]
+
+--- whether a window of the page's own controls the pointer is on (a part
+--- that scrolls itself, a long list of choices) can go `by`: the wheel and
+--- the stick are its then, and its panel's once it is at its end, as they
+--- are a page's round a list
+fn _window_goes[c, by]
+    if by eq 0.0 or not lory.pointing[c]
+        return false
+    id = gui.window_turned[lory.pointer_x[c], lory.pointer_y[c], by]
+    id ne '' and id in recall['drawn.did', _no_did[]].boxes
+
+--- a stick over such a window told as the wheel gui turns it by (gui reads
+--- no stick, and Lory tells a room's page none as a wheel: its program
+--- scrolls the panels by it, `scrolled`)
+fn _stick_told[s, c]
+    by = _stick_by[s, c]
+    if not _window_goes[c, by]
+        return c
+    if widgets.takes_wheel[c, _widget_boxes[s]]
+        return c
+    c.events = push[c.events, lory.Ev['wheel', lory.pointer_x[c], lory.pointer_y[c], 0, 0.0, by, '', '', '', false, false, false, false, 'stick', '']]
+    c
+
 --- a panel scrolled: a thumbstick pulled or pushed, or a wheel, over the
---- panel the pointer is on; the keys of a desk scroll the page's own
+--- panel the pointer is on, but while a window of its own there goes; the
+--- keys of a desk scroll the page's own
 fn scrolled[s, c]
     th = vr.theme[]
     --- (each frame no panel is scrolled past what it holds now: a part
     --- below gone, a run's details closed, leaves it at its new end, not
     --- showing nothing until scrolled up)
     s.scrolls = scrolls_held_in[s, th]
-    along = 0.0
-    for name in ['left', 'right']
-        hd = xr.hand[c, name]
-        if hd.there and abs[hd.along] gt 0.2 and name ne s.grab.hand
-            along = hd.along
-    dy = along * 1300.0 * lory.dt[c]
+    dy = _stick_by[s, c]
     k = panel_at[lory.pointer_x[c]]
     if not lory.pointing[c]
         k = 0
+    for ev in lory.events[c]
+        if ev.on eq 'wheel' and ev.device ne 'stick'
+            dy = dy + ev.dy
+    if _window_goes[c, dy]
+        dy = 0.0
     typed = typing[]
     for ev in lory.events[c]
-        if ev.on eq 'wheel'
-            dy = dy + ev.dy
         if ev.on eq 'key' and not typed
             if ev.key eq 'PageDown'
                 dy = dy + 600.0
@@ -1471,7 +1502,7 @@ fn _again[s, c, k, under, focus_k, was_k]
                 return true
         if (ev.on eq 'key' or ev.on eq 'text') and k eq keys_k
             return true
-        if ev.on eq 'wheel' and in_scroll[c] and _panel_of_x[lory.pointer_x[c]] eq k
+        if ev.on eq 'wheel' and _panel_of_x[lory.pointer_x[c]] eq k and _window_goes[c, ev.dy]
             return true
     if focus_k ne was_k and (k eq focus_k or k eq was_k)
         return true
@@ -1507,19 +1538,6 @@ fn typing[]
 fn _keys_up[c]
     gui.keys_up[c] and not drawing.of_picker[gui.focused_id[]]
 
---- whether the pointer is over a part of the page that scrolls itself
-fn in_scroll[c]
-    x = lory.pointer_x[c]
-    y = lory.pointer_y[c]
-    did = recall['drawn.did', _no_did[]]
-    for id in keys[did.boxes]
-        if starts[id, 'v:'] or starts[id, 'w:']
-            b = did.boxes[id]
-            if len[b] eq 4
-                if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
-                    return true
-    false
-
 --- what the pointer is over, outlined (filled while it is pressed): drawn
 --- each frame over the panels, as they were laid
 fn ringed[c, under, box]
@@ -1548,8 +1566,11 @@ fn under_pointer[c]
     --- (over a picker's open calendar or list, only that picker's parts:
     --- not the controls it is drawn over)
     only = ''
+    parts = no_texts[]
     for id in keys[did.boxes]
         b = did.boxes[id]
+        if starts[id, 'v:']
+            parts = push[parts, id]
         if len[b] eq 4 and ends[id, ':popup'] and gui.layer_open[id]
             if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
                 only = slice[id, 0, len[id] - 5]
@@ -1560,7 +1581,17 @@ fn under_pointer[c]
         if len[b] eq 4 and id ne 'end' and id ne '' and not starts[id, 'v:'] and not starts[id, 'w:'] and starts[id, only]
             if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
                 area = b[2] * b[3]
-                if found.id eq '' or area lt least
+                --- (what has scrolled out of such a part is laid and not
+                --- shown, over what stands under the part: no pointer is
+                --- on it)
+                seen = found.id eq '' or area lt least
+                for part in parts
+                    within = 'in:`part`|`id`'
+                    if within in did.boxes
+                        w = did.boxes[within]
+                        if x lt w[0] or x gte w[0] + w[2] or y lt w[1] or y gte w[1] + w[3]
+                            seen = false
+                if seen
                     found = Under[id, b]
                     least = area
     found
@@ -2433,6 +2464,7 @@ fn frame[f]
     s = moved[s, c]
     c = _uneaten[c, s]
     c = widgets.stepped[c, s.path]
+    c = _stick_told[s, c]
     s = scrolled[s, c]
     --- (a change's work spread over frames: the frame that hears it takes
     --- it in, the next builds the panels it touched, the one after lays
@@ -2917,6 +2949,91 @@ test a_panel_scrolled_past_what_it_holds_is_held_at_its_end[]
     remember['drawn.state', far]
     frame[_screen[16, '']]
     held[].scrolls[0] eq 0.0
+
+--- a page of a part 120 pixels tall that scrolls itself, a button in it
+--- for each of these names, and many lines under it
+fn _part_page[names]
+    comma = ', '
+    each = for name in names
+        '{"node": "element", "kind": "button", "options": {}, "events": [{"on": "click", "handler": "cancel", "args": ["`name`"], "value": "[\\"`name`\\"]"}], "children": [{"node": "text", "text": "`name`"}]}'
+    lines = for i in range[60]
+        '{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "line `i`"}]}'
+    '{"type": "tree", "head": {"title": "Orders", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "element", "kind": "scroll", "options": {"height": "120px"}, "events": [], "children": [`join[each, comma]`]}, `join[lines, comma]`]}}'
+
+--- the lines sent by a press on the middle of a control's box as last laid
+fn _sent_by_press[t, id]
+    b = recall['drawn.did', _no_did[]].boxes[id]
+    out = no_texts[]
+    frame[_screen[t, _told['{"type": "press", "x": `b[0] + b[2] / 2.0`, "y": `b[1] + b[3] / 2.0`}']]]
+    for i in range[3]
+        frame[_screen[t + 16 + 16 * i, '']]
+        out = push_all[out, _sent_lines[]]
+    out
+
+--- what has scrolled out of a part that scrolls itself is laid over what
+--- stands under the part, and not shown: a press there presses none of it
+--- (an order's Cancel out of sight had answered a press on the words under
+--- the list)
+test what_has_scrolled_out_of_its_part_is_not_pressed[]
+    _begun_anew[]
+    frame[_screen[0, _told[_part_page[['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']]]]]
+    frame[_screen[16, '']]
+    part = tree_held[].root.kids[0]
+    shown = 'p:`part.kids[0].key`'
+    away = 'p:`part.kids[6].key`'
+    boxes = recall['drawn.did', _no_did[]].boxes
+    pane = boxes['v:`part.key`']
+    boxes[away][1] gt pane[1] + pane[3]
+    _sent_by_press[32, shown] eq ['@send {"event": "cancel", "value": "[\\"A\\"]"}']
+    len[_sent_by_press[200, away]] eq 0
+    --- (brought into the part's window, it is pressed as any is)
+    frame[_screen[400, _told['{"type": "reveal", "id": "`away`"}']]]
+    frame[_screen[416, '']]
+    _sent_by_press[432, away] eq ['@send {"event": "cancel", "value": "[\\"G\\"]"}']
+
+--- a headset's frame at `t` ms: its head 1.6 m up looking ahead, its right
+--- hand's ray on the page's point (x, y), the stick pulled `along` (1: all
+--- the way, down the page), and that input
+fn _pointing[t, x, y, along, given]
+    p = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0001, -1, 0, 0, -0.2, 0]'
+    cam = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1.6, 0, 1]'
+    at = xr.spot[xr.begin_room[_headset[t, 1.6], room_of[held[]]], x, y]
+    way = [at[12] - 0.2, at[13] - 1.3, 0.0 + at[14]]
+    far = sqrt[way[0] * way[0] + way[1] * way[1] + way[2] * way[2]]
+    toward = encode[[way[0] / far, way[1] / far, way[2] / far]]
+    json['{"t": `t`, "width": 1200, "height": 800, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}, {"eye": "right", "x": 600, "y": 0, "width": 600, "height": 800, "projection": `p`, "camera": `cam`}], "input": [`given`], "pointers": [], "controllers": [{"hand": "right", "origin": [0.2, 1.3, 0], "direction": `toward`, "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, `along`]}], "said": []}']
+
+--- a part that scrolls itself is moved by the stick and the wheel over it,
+--- and the page only once the part is at its end, as a list in a page is
+--- (a headset's stick had moved the page alone, so what a list of 120
+--- pixels does not show was out of reach; a wheel had moved both)
+test a_part_that_scrolls_itself_goes_before_its_panel[]
+    _begun_anew[]
+    frame[_pointing[0, 500.0, 300.0, 0.0, _told[_part_page[['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']]]]]
+    frame[_pointing[16, 500.0, 300.0, 0.0, '']]
+    part = tree_held[].root.kids[0]
+    noted = 'in:v:`part.key`|p:`part.kids[0].key`'
+    pane = recall['drawn.did', _no_did[]].boxes[noted]
+    pane[4] eq 0.0
+    pane[5] gt 100.0
+    x = pane[0] + 200.0
+    y = pane[1] + pane[3] / 2.0
+    frame[_pointing[32, x, y, 1.0, '']]
+    gone = recall['drawn.did', _no_did[]].boxes[noted][4]
+    abs[gone - 0.016 * 1300.0] lt 0.01
+    held[].scrolls[0] eq 0.0
+    t = 48
+    while t lt 1000 and held[].scrolls[0] lt 30.0
+        frame[_pointing[t, x, y, 1.0, '']]
+        t = t + 16
+    abs[recall['drawn.did', _no_did[]].boxes[noted][4] - pane[5]] lt 0.01
+    down = held[].scrolls[0]
+    down gte 30.0 and down lt 60.0
+    --- (a wheel turned back over it: the part goes, the page stays)
+    frame[_pointing[t, x, y, 0.0, '']]
+    frame[_pointing[t + 16, x, y, 0.0, '{"type": "wheel", "x": 0, "y": 0, "dx": 0, "dy": -50}']]
+    abs[pane[5] - recall['drawn.did', _no_did[]].boxes[noted][4] - 50.0] lt 0.01
+    held[].scrolls[0] eq down
 
 --- a headset's frame that shows the room through it draws in the ar
 --- theme, its panels laid anew in it; a frame of its own world, in vr
