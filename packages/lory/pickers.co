@@ -129,7 +129,7 @@ fn zoned[p, zone]
     p
 
 --- the picker's calendar showing `n` months, `columns` to a row (0: all
---- in one)
+--- in one; under a field, no more than the page has room for)
 fn showing[p, n, columns]
     p.months = max[1, n]
     p.columns = columns
@@ -278,15 +278,16 @@ fn _copied[p, from]
 --- typed; whether the focus last moved by a key (Enter in the field then
 --- chooses it); the time the list's keys move from (its place) and how
 --- far the list is scrolled (-1: to show the time chosen); whether it is
---- begun, and whether the calendar was open; and what was chosen when
---- Lory last saw it (what the program has chosen since is gone to)
-struct Seen [shown, focus, typed, typing, navigated, time_at, scrolled, ready, open, chosen]
+--- begun, and whether the calendar was open; what was chosen when
+--- Lory last saw it (what the program has chosen since is gone to); and
+--- how wide the page is, in CSS pixels (0: not seen yet)
+struct Seen [shown, focus, typed, typing, navigated, time_at, scrolled, ready, open, chosen, page]
 
 fn _key[p]
     'lory.pickers:`p.id`'
 
 fn _fresh_seen[]
-    Seen[moment[0], moment[0], '', false, false, -1, 0.0, false, false, calendar.no_days[]]
+    Seen[moment[0], moment[0], '', false, false, -1, 0.0, false, false, calendar.no_days[], 0.0]
 
 --- what Lory holds for the picker, begun from what is chosen where it
 --- holds nothing yet, and begun again from a day or a time the program
@@ -858,7 +859,8 @@ fn _inside[p, chosen, seen]
     else if u eq 'day' or u eq 'week'
         sh = _sheet[p, chosen, seen]
         if p.mode eq 'day_time'
-            kids = push[kids, gui.row[[calendar.month_view[sh], _times_view[p, chosen, seen]], gap = 12.0, align = 'start']]
+            --- (the times under the days where there is no room beside them)
+            kids = push[kids, gui.row[[calendar.month_view[sh], _times_view[p, chosen, seen]], gap = 12.0, align = 'start', wrap = true]]
         else
             kids = push[kids, calendar.month_view[sh]]
     else
@@ -894,6 +896,8 @@ fn _sheet[p, chosen, seen]
     sh.loc = p.loc
     sh.numbers = p.numbers
     sh.six = p.six
+    if not p.inline
+        sh.columns = _columns_on[sh, seen.page]
     sh.rules = p.rules
     sh.swap = p.swap
     sh.focus = seen.focus
@@ -907,6 +911,21 @@ fn _sheet[p, chosen, seen]
     if p.mode eq 'week'
         sh.mode = 'week'
     sh
+
+--- how many of a calendar's months stand to a row under its field: as many
+--- as it asks, or as the page has room for where that is fewer (with the
+--- layer's own 10 CSS pixels round them, and 8 beside it), or on a phone
+--- the second month, and the arrow to those after it, were off the page
+fn _columns_on[sh, page]
+    asked = sh.columns
+    if asked lte 0 or asked gt sh.months
+        asked = sh.months
+    if page lte 0.0
+        return asked
+    sh.columns = asked
+    while sh.columns gt 1 and calendar.sheet_wide[sh] + 36.0 gt page
+        sh.columns = sh.columns - 1
+    sh.columns
 
 --- ---- months, quarters and years as tiles ----
 
@@ -1413,6 +1432,7 @@ fn _pressed_told[d]
 fn answered[p, given, shown]
     chosen = calendar.plain_days[given]
     seen = _seen[p, chosen]
+    seen.page = lory.width[shown.canvas] / lory.px[shown.canvas]
     --- (opened since the last frame by the program's own control, as
     --- `gui.opens` opens it: begun at what is chosen)
     if not p.inline and gui.layer_open[_popup_id[p]] and not seen.open
@@ -2262,6 +2282,41 @@ test shift_tab_from_the_times_goes_back_to_the_days_beside_them[]
     chosen = answered[p, chosen, _shown_before[p, chosen, _screen[_typed_keys[['Tab'], false]]]]
     not is_open[p] and gui.focused_id[] eq 'after'
 
+--- a frame on a phone's page, held upright or on its side
+fn _phone[given, w, h]
+    json['{"t": 0, "width": `w`, "height": `h`, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `w`, "height": `h`, "projection": [], "camera": []}], "input": `given`, "pointers": [], "controllers": [], "said": []}']
+
+--- the picker `down` CSS pixels down a phone's page
+fn _on_phone[p, chosen, given, w, h, down]
+    gui.show[lory.begin[_phone[given, w, h]], gui.column[[gui.space[down], control[p, chosen]]]]
+
+test a_calendar_wider_than_a_phone_stands_in_its_page[]
+    gui.unfocus[]
+    day_one = calendar.day[2024, 3, 5]
+    for p in [date_time_picker['narrow_time'], showing[range_picker['narrow_two'], 2, 0], showing[numbered[range_picker['narrow_four']], 4, 2]]
+        chosen = [day_one]
+        chosen = answered[p, chosen, _on_phone[p, chosen, '[]', 375, 667, 0.0]]
+        gui.open_layer[_popup_id[p]]
+        boxes = _on_phone[p, chosen, '[]', 375, 667, 0.0].boxes
+        for id in [_popup_id[p], _days_id[p]]
+            b = boxes[id]
+            b[0] gte 8.0 and b[0] + b[2] lte 367.0
+        gui.close_layer[_popup_id[p]]
+    --- (the arrow to the next months is there to be pressed)
+    p = showing[range_picker['narrow_turned'], 2, 0]
+    chosen = [day_one]
+    chosen = answered[p, chosen, _on_phone[p, chosen, '[]', 375, 667, 0.0]]
+    gui.open_layer[_popup_id[p]]
+    b = _on_phone[p, chosen, '[]', 375, 667, 0.0].boxes[_days_id[p]]
+    chosen = answered[p, chosen, _on_phone[p, chosen, _press_at[b[0] + b[2] - 16.0, b[1] + 16.0], 375, 667, 0.0]]
+    _month_shown[p] eq calendar.day[2024, 4, 1]
+    gui.close_layer[_popup_id[p]]
+    --- (and on a wide page they stand side by side, as asked)
+    boxes = _shown[p, chosen, _screen['[]']].boxes
+    chosen = answered[p, chosen, _shown[p, chosen, _screen['[]']]]
+    gui.open_layer[_popup_id[p]]
+    _shown[p, chosen, _screen['[]']].boxes[_days_id[p]][2] eq 524.0
+    gui.close_layer[_popup_id[p]]
 --- what is chosen from a picker's calendar by keys alone once it is
 --- opened from the control of that id: Down, then Enter
 fn _chosen_from[p, chosen, id]
