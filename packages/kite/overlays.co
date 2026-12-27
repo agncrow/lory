@@ -293,10 +293,24 @@ fn figures_of[k, p, o, xs, ys, w, h]
         words = store.price_words[o.points[0].value, precision]
         return [_line[[x0, w], [y0, y0]], Fig['text', [x0], [y0], words, 'left', 'bottom', false]]
     if name eq 'simpleAnnotation'
-        sy = y0 - 6.0
-        line_end = sy - 50.0
-        arrow_end = line_end - 5.0
-        return [Fig['line', [x0, x0], [sy, line_end], '', '', '', false], Fig['polygon', [x0, x0 - 4.0, x0 + 4.0], [line_end, arrow_end, arrow_end], '', '', '', false], Fig['text', [x0], [arrow_end], o.words, 'center', 'bottom', false]]
+        --- (over its price, its line 50 pixels long; under it where its
+        --- words would be cut at the pane's top and there is more room
+        --- below, and its line shorter where neither side has enough: a
+        --- short chart shows them whole)
+        tall = 0.0
+        if o.words ne ''
+            tall = _num[k, o, 'text.size'] + _num[k, o, 'text.paddingTop'] + _num[k, o, 'text.paddingBottom']
+        way = -1.0
+        room = y0
+        if y0 lt 61.0 + tall and h - y0 gt y0
+            way = 1.0
+            room = h - y0
+        line_end = y0 + way * (6.0 + max[0.0, min[50.0, room - 11.0 - tall]])
+        arrow_end = line_end + 5.0 * way
+        stands = 'bottom'
+        if way gt 0.0
+            stands = 'top'
+        return [Fig['line', [x0, x0], [y0 + 6.0 * way, line_end], '', '', '', false], Fig['polygon', [x0, x0 - 4.0, x0 + 4.0], [line_end, arrow_end, arrow_end], '', '', '', false], Fig['text', [x0], [arrow_end], o.words, 'center', stands, false]]
     if name eq 'simpleTag'
         return [Fig['line', [0.0, w], [y0, y0], '', '', '', false]]
     if n lt 2
@@ -466,6 +480,10 @@ fn _text_box[c, k, o, x, y, words, align, baseline]
         x0 = x - w / 2.0
     if align eq 'right'
         x0 = x - w
+    --- (an annotation's words stand whole at the plot's sides too, and go
+    --- out of sight with their bar)
+    if o.name eq 'simpleAnnotation'
+        x0 = max[min[x0, max[k.main_w, x] - w], min[0.0, x]]
     y0 = y
     if baseline eq 'bottom'
         y0 = y - h
@@ -851,6 +869,52 @@ test fibonacci_lines_stand_at_their_prices[]
     p = k.panes[0]
     o = create[k, 'fibonacciLine', [a, b], 'candle_pane', ''].overlays[0]
     figures_of[k, p, o, [0.0, 100.0], [300.0, 100.0], k.main_w, p.h][6].ys[0] eq 200.0
+
+--- an annotation's words are whole in its pane, however short that is and
+--- wherever its price stands in it: over the price where there is room,
+--- as far from it as ever, else under it, else nearer to it
+test an_annotations_words_are_whole_in_a_short_pane[]
+    k = store._laid[]
+    k = create[k, 'simpleAnnotation', [store.Point[150, store.time_of[k, 150], 150.0]], 'candle_pane', 'B 100']
+    o = k.overlays[0]
+    p = k.panes[0]
+    tall = _num[k, o, 'text.size'] + _num[k, o, 'text.paddingTop'] + _num[k, o, 'text.paddingBottom']
+    for h in [300.0, 160.0, 120.0, 90.0, 64.0]
+        for i in range[17]
+            y = h * i / 16.0
+            figs = figures_of[k, p, o, [100.0], [y], 400.0, h]
+            top = figs[2].ys[0]
+            if figs[2].baseline eq 'bottom'
+                top = top - tall
+            assert[top gte 0.0 and top + tall lte h, 'cut: a price at `y` of `h`, words from `top`']
+            --- (and never over the price itself)
+            assert[top + tall lte y - 10.9 or top gte y + 10.9, 'on its price: at `y` of `h`, words from `top`']
+    figs = figures_of[k, p, o, [100.0], [200.0], 400.0, 300.0]
+    figs[0].ys eq [194.0, 144.0]
+    figs[1].ys eq [144.0, 139.0, 139.0]
+    figs[2].ys eq [139.0] and figs[2].baseline eq 'bottom'
+    figs = figures_of[k, p, o, [100.0], [20.0], 400.0, 300.0]
+    figs[0].ys eq [26.0, 76.0]
+    figs[2].ys eq [81.0] and figs[2].baseline eq 'top'
+
+--- an annotation of a bar at the plot's side has its words whole beside it,
+--- and one of a bar gone from the plot goes with it
+test an_annotations_words_are_whole_at_the_plots_sides[]
+    k = store._laid[]
+    k = create[k, 'simpleAnnotation', [store.Point[150, store.time_of[k, 150], 150.0]], 'candle_pane', 'B 100 at 12.34']
+    o = k.overlays[0]
+    c = lory.audited[lory.begin[json['{"t": 0, "width": 900, "height": 400, "ratio": 1, "xr": false, "views": [], "input": [], "pointers": [], "controllers": [], "said": []}']], true]
+    for x in [0.0, 5.0, k.main_w / 2.0, k.main_w - 3.0, k.main_w, -20.0, k.main_w + 30.0]
+        had = len[lory.audits[c]]
+        c = _text_box[c, k, o, x, 100.0, o.words, 'center', 'bottom']
+        box = json[lory.audits[c][had]]
+        left = (0.0 + box[1]) / k.s - k.x
+        right = left + (0.0 + box[3]) / k.s
+        log['at `x`: from `left` to `right` of `k.main_w`']
+        if x gte 0.0 and x lte k.main_w
+            assert[left gte -0.001 and right lte k.main_w + 0.001, 'cut at `x`: `left` to `right`']
+        --- (over its bar, whatever its side)
+        assert[left lte x + 0.001 and right gte x - 0.001, 'gone from its bar at `x`']
 
 --- an overlay is moved, and put down, by the hand that took hold of it: the
 --- other one's moves are none of its
