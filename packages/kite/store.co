@@ -35,8 +35,9 @@ struct Pane [id, height, min_height, drag, axis, reverse, gap_top, gap_bottom, t
 struct Cross [x, y, pane]
 
 --- a drag under way: what it moves (`scroll`, `separator`, `yaxis`,
---- `xaxis`, `overlay`), where it began, and what it began from
-struct Drag [what, x0, y0, start_right, pane, above_h, below_h, start, scale]
+--- `xaxis`, `overlay`), where it began, what it began from, and the `id`
+--- of the pointer that began it (a pinch's: none, it is two fingers')
+struct Drag [what, x0, y0, start_right, pane, above_h, below_h, start, scale, by]
 
 --- a finger on the chart
 struct Touch [id, x, y]
@@ -62,7 +63,13 @@ fn _empty_range[]
     Range[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 fn _no_drag[]
-    Drag['', 0.0, 0.0, 0.0, '', 0.0, 0.0, _empty_range[], 1.0]
+    Drag['', 0.0, 0.0, 0.0, '', 0.0, 0.0, _empty_range[], 1.0, '']
+
+--- whether an event is of a pointer beside the one that drags: a chart
+--- held by one of a headset's hands is not moved, nor let go of, by the
+--- other, until that one presses it
+fn another_drags[k, ev]
+    k.drag.what ne '' and k.drag.by ne ev.id and (ev.on eq 'move' or ev.on eq 'up' or ev.on eq 'leave')
 
 fn pane_of[id, height]
     Pane[id, height, 30.0, true, 'normal', false, 0.2, 0.1, 0.0, 0.0, _empty_range[], true, [], true, 'normal']
@@ -1142,6 +1149,8 @@ fn take[k, ev]
         return _wheeled[k, ev, ex, ey]
     if ev.device eq 'touch'
         return _touch[k, ev, ex, ey]
+    if another_drags[k, ev]
+        return k
     if ev.on eq 'down'
         pressed = _pressed_button[k, ex, ey]
         if pressed ne ''
@@ -1149,21 +1158,21 @@ fn take[k, ev]
         sep = separator_at[k, ex, ey]
         if sep ne ''
             i = pane_index[k, sep]
-            k.drag = Drag['separator', ex, ey, 0.0, sep, k.panes[i - 1].h, k.panes[i].h, _empty_range[], 1.0]
+            k.drag = Drag['separator', ex, ey, 0.0, sep, k.panes[i - 1].h, k.panes[i].h, _empty_range[], 1.0, ev.id]
             return k
         k.fling = 0.0
         if _inside_plot[k, ex, ey]
             id = pane_at[k, ey]
-            k.drag = Drag['scroll', ex, ey, k.right_bars, id, 0.0, 0.0, pane[k, id].rng, 1.0]
+            k.drag = Drag['scroll', ex, ey, k.right_bars, id, 0.0, 0.0, pane[k, id].rng, 1.0, ev.id]
             k.glide_x = ex
             k.glide_t = k.clock
             return k
         if _on_y_axis[k, ex, ey]
             id = pane_at[k, ey]
-            k.drag = Drag['yaxis', ex, ey, 0.0, id, 0.0, 0.0, pane[k, id].rng, 1.0]
+            k.drag = Drag['yaxis', ex, ey, 0.0, id, 0.0, 0.0, pane[k, id].rng, 1.0, ev.id]
             return k
         if _on_x_axis[k, ex, ey]
-            k.drag = Drag['xaxis', ex, ey, k.right_bars, '', 0.0, 0.0, _empty_range[], k.space]
+            k.drag = Drag['xaxis', ex, ey, k.right_bars, '', 0.0, 0.0, _empty_range[], k.space, ev.id]
         return k
     if ev.on eq 'move'
         return _moved[k, ex, ey]
@@ -1436,8 +1445,14 @@ fn _drag_y[k, d, ey]
     k
 
 --- a finger: one drags the view (a tap first shows the crosshair, which a
---- drag then moves), two pinch it
+--- drag then moves), two pinch it. One that comes down beside the chart is
+--- none of its: it pinches nothing, and neither moves nor lets go of what
+--- a finger on the chart holds
 fn _touch[k, ev, ex, ey]
+    if ev.on eq 'down' and (ex lt 0.0 or ex gt k.w or ey lt 0.0 or ey gt k.h)
+        return k
+    if ev.on ne 'down' and len[_without[k.touches, ev.id]] eq len[k.touches] and (len[k.touches] gt 0 or another_drags[k, ev])
+        return k
     if ev.on eq 'down'
         pressed = _pressed_button[k, ex, ey]
         if pressed ne '' and len[k.touches] eq 0
@@ -1450,10 +1465,10 @@ fn _touch[k, ev, ex, ey]
             return _pinched[k]
         if _inside_plot[k, ex, ey] and separator_at[k, ex, ey] eq ''
             if k.cross.pane ne '' and abs[k.cross.x - ex] lt 10.0 and abs[k.cross.y - ey] lt 10.0
-                k.drag = Drag['crosshair', ex, ey, k.right_bars, pane_at[k, ey], 0.0, 0.0, _empty_range[], 1.0]
+                k.drag = Drag['crosshair', ex, ey, k.right_bars, pane_at[k, ey], 0.0, 0.0, _empty_range[], 1.0, ev.id]
             else
                 k.cross = Cross[-1.0, -1.0, '']
-                k.drag = Drag['scroll', ex, ey, k.right_bars, pane_at[k, ey], 0.0, 0.0, pane[k, pane_at[k, ey]].rng, 1.0]
+                k.drag = Drag['scroll', ex, ey, k.right_bars, pane_at[k, ey], 0.0, 0.0, pane[k, pane_at[k, ey]].rng, 1.0, ev.id]
                 k.fling = 0.0
                 k.glide_x = ex
                 k.glide_t = k.clock
@@ -1501,7 +1516,7 @@ fn _touch[k, ev, ex, ey]
 fn _pinched[k]
     a = k.touches[0]
     b = k.touches[1]
-    k.drag = Drag['pinch', (a.x + b.x) / 2.0, (a.y + b.y) / 2.0, k.right_bars, '', _apart[a, b], 0.0, _empty_range[], 1.0]
+    k.drag = Drag['pinch', (a.x + b.x) / 2.0, (a.y + b.y) / 2.0, k.right_bars, '', _apart[a, b], 0.0, _empty_range[], 1.0, '']
     k
 
 fn _without[ts, id]
@@ -1977,3 +1992,55 @@ test a_third_finger_does_not_move_a_pinch[]
     k = take[k, _finger['up', 'a', 300.0, 101.0]]
     k = take[k, _finger['move', 'c', 701.0, 200.0]]
     abs[k.space - space] lt 0.5
+
+--- a hand's press, move or lift
+fn _hand[on, hand, x, y]
+    lory.Ev[on, x, y, 0, 0.0, 0.0, '', '', '', false, false, false, false, 'ray', hand]
+
+--- a chart is dragged by the hand that pressed it: the other one, its
+--- trigger held on the panel too, neither moves it nor lets go of it,
+--- until it presses the chart itself
+test a_chart_is_dragged_by_the_hand_that_pressed_it[]
+    k = _laid[]
+    was = k.right_bars
+    k = take[k, _hand['down', 'right', 400.0, 100.0]]
+    k = take[k, _hand['move', 'right', 410.0, 100.0]]
+    k = take[k, _hand['move', 'left', 100.0, 100.0]]
+    k.right_bars eq was - 10.0 / k.space
+    k.cross.x eq 410.0
+    k = take[k, _hand['up', 'left', 100.0, 100.0]]
+    k = take[k, _hand['leave', 'left', -5.0, 100.0]]
+    k = take[k, _hand['move', 'right', 440.0, 100.0]]
+    k.right_bars eq was - 40.0 / k.space
+    k = take[k, _hand['down', 'left', 100.0, 100.0]]
+    k = take[k, _hand['move', 'right', 700.0, 100.0]]
+    k = take[k, _hand['up', 'right', 700.0, 100.0]]
+    k.right_bars eq was - 40.0 / k.space
+    k = take[k, _hand['move', 'left', 110.0, 100.0]]
+    k.right_bars eq was - 50.0 / k.space
+    k = take[k, _hand['up', 'left', 110.0, 100.0]]
+    k.drag.what eq ''
+
+--- a finger on the page beside a chart that another one holds
+test a_finger_beside_a_chart_is_none_of_its[]
+    k = _laid[]
+    was = k.right_bars
+    wide = k.space
+    k = take[k, _finger['down', 'a', 300.0, 100.0]]
+    k = take[k, _finger['down', 'b', -400.0, 900.0]]
+    k.drag.what eq 'scroll'
+    k = take[k, _finger['move', 'b', -500.0, 1000.0]]
+    k.right_bars eq was
+    k.space eq wide
+    k = take[k, _finger['up', 'b', -500.0, 1000.0]]
+    k = take[k, _finger['move', 'a', 320.0, 100.0]]
+    k.right_bars eq was - 20.0 / k.space
+    --- (a second one on it pinches, as it did)
+    k = take[k, _finger['down', 'c', 500.0, 100.0]]
+    k.drag.what eq 'pinch'
+    k = take[k, _finger['move', 'c', 560.0, 100.0]]
+    k.space gt wide
+    k = take[k, _finger['up', 'c', 560.0, 100.0]]
+    k = take[k, _finger['up', 'a', 320.0, 100.0]]
+    len[k.touches] eq 0
+    k.drag.what eq ''
