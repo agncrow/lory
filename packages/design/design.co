@@ -8559,7 +8559,89 @@ fn made_page_code[pg, every_flow, sources, samples, inputs, kept, kit_parts, pag
         i = i + 1
     lines = concat[lines, group_while_tests[pg, flows, seeds, kept, opens]]
     lines = push[lines, '']
+    lines = without_unread[lines, maybe_unread[picks, flows, pg, gr, kept]]
     return file_text[alone_uses[lines, made]]
+
+--- the names of what is written of every row picked and of every flow not
+--- each role may run, though a page may have nothing that reads it: the
+--- row itself (`<element>_row`, and the function that finds it) is read by
+--- what shows or takes more of the row than its key, and whether the
+--- reader may run a flow (`<flow>_runs`) by what its press is drawn by
+fn maybe_unread[picks, flows, pg, gr, kept]
+    found = no_texts[]
+    for el_id in picks
+        found = concat[found, ['`named[el_id, kept]`_row', '`named[el_id, kept]`_row_of']]
+    for fl in flows
+        if refused_here[gr, fl.id, pg.id] and not is_timed[fl]
+            found = push[found, runs_name[fl, kept]]
+    return found
+
+--- a page's lines, less those of `names` no other line of it reads (one
+--- that only another of them read goes with it). Nothing Build writes
+--- elsewhere reads them; a test written by hand of what a page shows may
+--- ask for one, and it is there where the page itself shows it
+fn without_unread[lines, names]
+    found = lines
+    left = names
+    going = true
+    while going
+        going = false
+        still = no_texts[]
+        for name in left
+            at = defined_at[found, name]
+            if at gte 0 and not is_read[found, name, at]
+                found = without_block[found, at]
+                going = true
+            else if at gte 0
+                still = push[still, name]
+        left = still
+    return found
+
+--- the line a derive or a function of a page begins at, -1 where it is not there
+fn defined_at[lines, name]
+    i = 0
+    for l in lines
+        if l eq 'derive `name`' or starts[l, 'fn `name`[']
+            return i
+        i = i + 1
+    return -1
+
+--- whether a line of the page but the one at `at`, a comment aside, names `name`
+fn is_read[lines, name, at]
+    i = 0
+    for l in lines
+        if i ne at and name in l and not starts[trim[l], '---'] and names_whole[l, name]
+            return true
+        i = i + 1
+    return false
+
+--- whether a line holds a name as a name of its own, not a piece of a longer one
+fn names_whole[l, name]
+    parts = split[l, name]
+    i = 1
+    while i lt len[parts]
+        was = parts[i - 1]
+        next_to = parts[i]
+        begun = len[was] gt 0 and is_name_letter[slice[was, len[was] - 1, len[was]]]
+        goes_on = len[next_to] gt 0 and is_name_letter[slice[next_to, 0, 1]]
+        if not begun and not goes_on
+            return true
+        i = i + 1
+    return false
+
+fn is_name_letter[ch]
+    return ch in letters[] or ch in digits[]
+
+--- a page's lines without the block that begins at `at`: the comment over
+--- it, its own lines and the blank one after it
+fn without_block[lines, at]
+    from = at
+    while from gt 0 and starts[lines[from - 1], '---'] and not starts[lines[from - 1], '--- ----']
+        from = from - 1
+    to = at
+    while to lt len[lines] and lines[to] ne ''
+        to = to + 1
+    return concat[slice[lines, 0, from], slice[lines, min[to + 1, len[lines]], len[lines]]]
 
 --- ---- flows on a timer or a schedule: what Build writes ----
 
@@ -13671,6 +13753,37 @@ test a_working_pages_looks_are_written_where_the_design_says_them[]
     assert[any_says[bf, 'g says 7 columns, and is not laid as a grid'], faults_said[bf]]
     assert[any_says[bf, 't-add stands in a table\'s rows, and the action its press starts names no row'], faults_said[bf]]
 
+--- what a page has nothing to read is not written in it: the row picked in
+--- a table whose flow takes its key alone, the function that finds it, and
+--- whether a reader may run a flow that nothing of the page is shut by
+test what_no_line_of_a_page_reads_is_not_written[]
+    kit_parts = test_kit[]
+    pg = act_page[]
+    words = 'flow:\n  id: gone\n  page: t\n  takes:\n    - { row: t-list }\n    - { press: t-remove }\n  asks:\n    - { id: all, query: { table: things, rows: latest, columns: [name, count] } }\n  does:\n    - { id: go, trigger: { press: t-remove }, custom: things.gone, as: function, with: [t-list], row: t-list }\n  gives:\n    - { id: all, shape: rows, reach: flow }\n  shows:\n    - { element: t-list, reads: all, columns: [{ column: name, label: Name }] }\n'
+    code = page_code[pg, [act_flow[words]], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [pg]]
+    assert['fn t_list_chose[k]' in code and 'custom_things.gone[t_list_picked]' in code and not ('t_list_row' in code), code]
+    --- (words that show a column of the row picked read it)
+    code = page_code[pg, act_flows[good_write[], good_change[]], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [pg]]
+    assert['r_t_list_row = t_list_row\n' in code and '\nderive t_list_row\n' in code and '\nfn t_list_row_of[f, picked]\n' in code, code]
+    --- (the count of things takes a list only owners may ask: its button is
+    --- shut for the others, and a page that draws no button of it asks
+    --- nothing of who may)
+    gr = granted_by['{}', ['', '', ''], [true, false, false, false], ['owner', '', '', '']]
+    pages = share_pages[]
+    code = granted_page_code[pages[1], grant_flows[], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, gr]
+    assert['\nderive count_runs\n' in code and 'disabled = not count_runs' in code, code]
+    bare = pages[1]
+    bare.elements = slice[bare.elements, 1, len[bare.elements]]
+    code = granted_page_code[bare, grant_flows[], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [pages[0], bare, pages[2]], gr]
+    assert['\nfn count_may_run[]\n' in code and not ('count_runs' in code), code]
+    code = granted_page_code[pages[0], grant_flows[], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, gr]
+    assert['\nderive add_runs\n' in code and 'not add_runs' in code, code]
+    --- (one that only another left out reads goes with it; a comment reads
+    --- nothing; and a name is not read by a longer one that begins with it)
+    lines = ['--- a, for b', 'fn a[x]', '    return x', '', '--- a of one', 'derive b', '    return a[1]', '', '--- ---- a and b ----', '', 'fn a_c[x]', '    return x', '', 'd = a_c[1]']
+    without_unread[lines, ['a', 'b', 'e']] eq ['--- ---- a and b ----', '', 'fn a_c[x]', '    return x', '', 'd = a_c[1]']
+    without_unread[push[lines, 'e = b'], ['a', 'b', 'e']] eq push[lines, 'e = b']
+
 --- a list laid on a line (list.yaml's `lays: row`), its entries pressed:
 --- the kit's pressed row, each entry its button
 test a_list_on_a_line_is_the_kits_row[]
@@ -15975,7 +16088,11 @@ test a_grid_of_tiles_reads_the_columns_its_configuration_names[]
     assert['firsts = views.tile_firsts[views.tile_texts[asked, \'draw\']]' in code, code]
     assert['return views.tile_grid[\'b-tiles\', cards]' in code, code]
     assert['return p[\'No tiles yet\', color = \'muted\', size = \'s\', id = \'b-tiles\']' in code, code]
-    assert['        marks = push[marks, \'\`f.tile[i]\`\' eq picked]' in code and 'b_tiles_row_of[f, b_tiles_picked]' in code, code]
+    --- (the tile picked by its key, as the page finds it where it reads more
+    --- of it than that; this one hands the key on alone)
+    found = join[picked_row_lines[fl.shows[0], kept_names[], 'tile', 'tile'], '\n']
+    assert['        marks = push[marks, \'\`f.tile[i]\`\' eq picked]' in found and 'b_tiles_row_of[f, b_tiles_picked]' in found, found]
+    assert[not ('b_tiles_row' in code), code]
     assert['b_tiles_picked eq \'\'' in code, 'Remove tile is shut until a tile is picked: `code`']
     assert[not ('_b_number[' in code), 'the number tile\'s element is drawn by the tiles alone: `code`']
     said = flow_json[fl, pg, [fl]]

@@ -1687,7 +1687,8 @@ stands.").
 may run, is written byte for byte as before. Else the page also
 `use`s `myna.access` and `design.rows` and gains a part "who may":
 `<page>_may_see[]` and `<page>_seen`, and for each flow `<flow>_may_run[]`
-(and `<flow>_runs`, where fewer may run it than see the page). Then:
+(and `<flow>_runs`, where fewer may run it than see the page and
+something of the page is drawn by it). Then:
 
 - the page's controls: a press of a flow some reader of the page may not
   run is shut for them (`disabled = ... or not <flow>_runs`), with a line
