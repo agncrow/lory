@@ -1979,6 +1979,10 @@ fn _caught[d]
     shows = arrows_shown[k] and (not s.arrows_on_hover or kept.hovered or kept.focused)
     seen = recall['lory.carousel.input', _no_input[]]
     given = seen.presses
+    --- (looked at before the moves are: a ray may tell none)
+    if kept.down and kept.set_out ne 'away' and _drags_on[kept.pointer, id]
+        kept.set_out = 'away'
+        k = _committed[_left_to_page[k]]
     i = 0
     while i lt len[given]
         got = given[i]
@@ -2000,8 +2004,7 @@ fn _caught[d]
                 back = s.infinite or k.current gt 0
                 _noted_on[got, at, id, (s.rtl and back) or (not s.rtl and on), (s.rtl and on) or (not s.rtl and back)]
         else if got.on eq 'move' and kept.down and its
-            if not s.vertical_swiping
-                kept.set_out = _set_out[kept.set_out, got, kept.press_x, kept.press_y, px, id]
+            kept.set_out = _set_out[kept.set_out, got, kept.press_x, kept.press_y, px, id, upright = s.vertical_swiping]
             --- (one that went across first is its own to the end)
             k.swiping = k.swiping or (k.dragging and kept.set_out eq 'across')
             if kept.set_out eq 'away'
@@ -2028,7 +2031,7 @@ fn _caught[d]
         i = i + 1
     --- (a ray that sends no moves: where it points, each frame, is its
     --- move; off the panel it points at nothing there)
-    if kept.down and kept.device eq 'ray' and seen.there
+    if kept.down and kept.device eq 'ray' and seen.there and kept.set_out ne 'away'
         x = seen.x
         y = seen.y
         if x ne kept.last_x or y ne kept.last_y
@@ -2138,15 +2141,21 @@ fn _across[catcher, vertical]
 --- which way the pointer that pressed the strip `id` at (x0, y0), CSS
 --- pixels, has set out by the move `got`, `was` as it was known before ('':
 --- not yet): 'across', and it is the strip's to its end, or 'away', and it is
---- another's, however it goes on: a strip's that stands in this one and goes
+--- another's, however it goes on: a control's on the strip that it drags
+--- (`_drags_on`), a strip's that stands in this one and goes
 --- on that way (`_drags_inner`), or, a finger's alone, what this one stands
 --- in, which scrolls by it. gui's windows and `scrolling.co`'s areas tell a
 --- finger's ways apart so: once it has gone 8 pixels, by whether it went
 --- further up or down than across, and up or down only where something there
---- goes on that way
-fn _set_out[was, got, x0, y0, px, id]
+--- goes on that way. A strip drawn up and down (`upright`) leaves it to a
+--- control alone
+fn _set_out[was, got, x0, y0, px, id, upright = false]
     if was ne ''
         return was
+    if _drags_on[got.id, id]
+        return 'away'
+    if upright
+        return ''
     over = got.x / px - x0
     by = y0 - got.y / px
     if abs[over] gte 8.0 and _drags_inner[got.id, id, over]
@@ -2158,6 +2167,25 @@ fn _set_out[was, got, x0, y0, px, id]
     if abs[by] gte 8.0 and abs[by] gt abs[over] and _goes_on[x0 * px, y0 * px, by]
         return 'away'
     ''
+
+--- whether the pointer drags something that stands on the strip `id`, which
+--- it was pressed on: gui's slider, or an item or a control of `drag.co`,
+--- which tells of those it drags before the page is drawn, and of the
+--- strips they hold themselves (`drag._hold_of`): one of those is drawn
+--- along with it, and turned by the pointer too
+fn _drags_on[pointer, id]
+    held = recall['lory.gui', gui._fresh[]]
+    if held.drag ne '' and held.dragger eq pointer
+        return true
+    told = recall['lory.fingers/holds', gui.Event['', '', '', 0.0]]
+    seen = recall['lory.carousel.input', _no_input[]]
+    if told.words eq '' or told.num lt seen.since - 1.0
+        return false
+    for hold in split[told.words, '\n']
+        of = split[hold, '\t']
+        if of[0] eq pointer
+            return not (id in slice[of, 2, len[of]])
+    false
 
 --- the strips (a carousel, panes, a slide group, a ticker) that the last
 --- press was made on, by which pointer and when, the one round the others
@@ -2793,6 +2821,8 @@ fn _panes_caught[d]
         return d
     seen = recall['lory.carousel.input', _no_input[]]
     asked = 0
+    if p.down and _drags_on[p.pointer, id]
+        p.down = false
     i = 0
     while i lt len[seen.presses]
         got = seen.presses[i]
@@ -3202,6 +3232,12 @@ fn _group_caught[d]
     seen = recall['lory.carousel.input', _no_input[]]
     at = seen.at
     side = (d.w / d.s - g.room) / 2.0
+    if g.down and _drags_on[g.pointer, id]
+        --- (back where it stood: a ray's drag sets out later than its own)
+        gone = g.dragged
+        g = _group_let_go[g, at]
+        if gone
+            g = _group_scrolled[g, g.start_px, at]
     i = 0
     while i lt len[seen.presses]
         got = seen.presses[i]
@@ -3224,11 +3260,7 @@ fn _group_caught[d]
         else if got.on eq 'move' and g.down and got.id eq g.pointer and got.device ne 'mouse' and got.device ne 'pen'
             g.set_out = _set_out[g.set_out, got, g.press_x, g.press_y, d.s, id]
             if g.set_out eq 'away'
-                --- (what it stands in scrolls by this finger: it is let go of,
-                --- and chooses nothing)
-                g.down = false
-                if g.dragged and g.snap ne ''
-                    g = _group_scrolled[g, _snap_near[g, _group_px[g, at]], at]
+                g = _group_let_go[g, at]
             else if abs[x - g.start_x] gt 4.0
                 g.dragged = true
             if g.down and g.dragged
@@ -3274,6 +3306,14 @@ fn _group_caught[d]
         i = i + 1
     remember[_group_key[id], g]
     d
+
+--- the pointer is another's (what the group stands in scrolls by it, or it
+--- drags a control on it): it is let go of, and chooses nothing
+fn _group_let_go[g, at]
+    g.down = false
+    if g.dragged and g.snap ne ''
+        return _group_scrolled[g, _snap_near[g, _group_px[g, at]], at]
+    g
 
 --- what a group tells of what is chosen in it
 fn _choice_told[id, g]
@@ -3488,6 +3528,8 @@ fn _ticker_caught[d]
         k.factor_began = at
         k.hovered = over
     if k.draggable
+        if k.down and _drags_on[k.pointer, id]
+            k.down = false
         i = 0
         while i lt len[seen.presses]
             got = seen.presses[i]
@@ -3515,8 +3557,7 @@ fn _ticker_caught[d]
                 k.last_at = at
                 k.speed = 0.0
             else if got.on eq 'move' and k.down and its
-                if not k.vertical
-                    k.set_out = _set_out[k.set_out, got, k.press_x, k.press_y, d.s, id]
+                k.set_out = _set_out[k.set_out, got, k.press_x, k.press_y, d.s, id, upright = k.vertical]
                 if k.set_out eq 'away'
                     --- (what it stands in scrolls by this finger: the line
                     --- ticks on)

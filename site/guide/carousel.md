@@ -6,7 +6,9 @@ the focus, by a swipe (touch, the mouse where it is draggable, a headset's
 ray) and by autoplay, which pauses while the pointer rests on it. It shows
 one slide or several, wraps round or stops at its ends, and its settings can
 change with the page's width. Beside it are a window of panes, a slide
-group of chips and an endless ticker.
+group of chips and an endless ticker. A slider that stands on one of them,
+or something that `lory.drag` drags there, is dragged alone: the slides stay
+where they are.
 
 What a carousel holds between frames (the slide shown, a move under way, a
 swipe, autoplay's clock) is Lory's, kept under its id; the slides and the
