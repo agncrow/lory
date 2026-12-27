@@ -5165,7 +5165,8 @@
     cells.push(held.join('\n'));
     return cells;
   }
-  const only_error = (lines, opening) => { const ws = lines.map((l) => l.trim()).filter((w) => w && !w.startsWith('---')); return ws.length === 1 && ws[0].startsWith(opening); };
+  // (what stands after a function's `return` is never run: the columns Build's first lines name)
+  const only_error = (lines, opening) => { const ws = lines.map((l) => l.trim()).filter((w) => w && !w.startsWith('---')); return (ws.length === 1 || opening.startsWith('return ')) && ws.length > 0 && ws[0].startsWith(opening); };
   // what code is, as the package's code_of says it: missing, no function, not written yet, written; and what it takes
   function code_state(got, nb, fn) {
     if (!got || !got.exists) return { state: got ? 'missing' : '', params: [] };
