@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""The kit's chart widget (packages/kit/widgets/chart.js) in a real browser:
-what it does with an element over its life, in headless Chrome. The chart
-program is a stand-in (a `crow.js` of a few lines, which draws nothing and
-writes down what it is asked), so no build is wanted and each fault can be
-made on purpose:
+"""The kit's chart widget (packages/kit/widgets/chart.js) and its styles
+(packages/kit/css/kit.css) in a real browser, headless Chrome.
+
+What the widget does with an element over its life. The chart program is a
+stand-in (a `crow.js` of a few lines, which draws nothing and writes down
+what it is asked), so no build is wanted and each fault can be made on
+purpose:
 
 - a program that cannot start (no WebGL, a server that is down) is tried
   again after a second, then two, then four, never four times a second, and
@@ -12,7 +14,20 @@ made on purpose:
 - a program that stops on its charts says so in the chart's place, is not
   started again on the same charts, and is never handed another chart;
 - given other charts, the element has a chart again;
+- bars and lines leave the wheel, and a finger drawn up or down, to the page,
+  which would not scroll past them; candles take both;
 - an element that becomes another and a chart again is mounted afresh.
+
+And a table of forty columns in a card, on a computer's window and on a
+tablet's: the page is no wider than its window, the table goes by sideways
+in its card, and its pager stays in sight wherever it stands; a table that
+fits has its pager where Crow puts it, at the right.
+
+And a page whose names are two hundred letters with no place to break (the
+workspace in the top bar, a heading, a line of words, a list's entry, a
+choice, a tab, what a program printed), on a computer, a tablet and a phone:
+nothing pushes the page sideways or ends past its edge, and a dashboard's
+tiles are three across, two and one, a table's as wide as the grid.
 
     python3 -I tests/kit/browser.py      (from the repository's root)
 
@@ -31,6 +46,7 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WIDGET = os.path.join(ROOT, 'packages', 'kit', 'widgets', 'chart.js')
+STYLES = os.path.join(ROOT, 'packages', 'kit', 'css', 'kit.css')
 CHROME = os.environ.get('LORY_CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 # the stand-in for crow.js: `refuse` while a start is refused; a program
@@ -56,6 +72,43 @@ var Crow = { start: (o) => {
 } };
 """
 
+# a card with a table of `n` columns, as a page Build wrote draws it, with
+# what Crow's own stylesheet says of tables
+CARD = """<!DOCTYPE html><html><head><link rel="stylesheet" href="/kit.css"><style>
+body { margin: 0; } table { border-collapse: collapse; width: 100%; } th, td { padding: 8px 12px; white-space: nowrap; }
+td.crow-pager { text-align: right; } .stack { display: flex; flex-direction: column; }
+</style></head><body><div class="mainbody stack"><div class="card stack" style="padding: 16px"><div id="rows"></div></div></div>
+<script>
+const n = Number(location.search.slice(1));
+const row = (of) => '<tr>' + Array.from({ length: n }, (_, i) => of(i)).join('') + '</tr>';
+document.getElementById('rows').innerHTML = '<table><thead>' + row((i) => '<th>column number ' + i + '</th>') + '</thead><tbody>'
+  + row((i) => '<td>' + i + '</td>') + '</tbody><tfoot><tr><td class="crow-pager" colspan="' + n + '"><button>Previous</button><span>1 of 1</span><button>Next</button></td></tr></tfoot></table>';
+</script></body></html>
+"""
+
+# a page as Build writes one, everything in it named with two hundred letters,
+# with what Crow's own stylesheet says of its parts
+NAMES = """<!DOCTYPE html><html><head><link rel="stylesheet" href="/kit.css"><style>
+body { margin: 0; } .stack { display: flex; flex-direction: column; } .row, .crow-tabs { display: flex; }
+@media (max-width: 599px) { .crow-tabs { overflow-x: auto; max-width: 100%; } }
+</style></head><body><div class="shell"><div class="main">
+<div class="topwrap"><div class="row topbar" style="flex-wrap: nowrap; justify-content: space-between">
+  <div class="row brand" style="flex-wrap: wrap"><p>The frame</p><button>New thing</button></div>
+  <div class="row tools" style="flex-wrap: nowrap"><label class="ctl wspick">Workspace <select><option>NAME</option></select></label><input><button>Account</button></div>
+</div></div>
+<div class="mainbody stack"><div class="card stack" style="padding: 16px">
+  <h2>NAME</h2><p>NAME</p><div class="row"><p>NAME</p></div>
+  <div class="stack kit-list kit-pressed"><div class="stack kit-entries"><button class="kit-entry">NAME</button></div></div>
+  <label class="ctl crow-select">Table <select><option>NAME</option></select></label>
+  <div class="ctl crow-tabs"><label><input type="radio" name="tab">NAME</label><label><input type="radio" name="tab">Other</label></div>
+  <pre>NAME</pre>
+  <div class="grid kit-tiles" style="display: grid; gap: 16px; grid-template-columns: repeat(3, 1fr)">
+    <div class="kit-tile kit-tile-wide"><p>NAME</p></div><div class="kit-tile"><p>NAME</p></div><div class="kit-tile">b</div><div class="kit-tile">c</div>
+  </div>
+</div></div></div></div>
+<script>document.body.innerHTML = document.body.innerHTML.replaceAll('NAME', 'along'.repeat(40));</script></body></html>
+"""
+
 PAGE = """<!DOCTYPE html><html><head><title>kit chart</title></head><body>
 <div id="one" data-crow-widget="chart" style="width:400px"></div>
 <div id="two" data-crow-widget="chart" style="width:400px"></div>
@@ -73,7 +126,46 @@ const canvases = (el) => el.querySelectorAll('canvas').length;
 // the page's own props on the element, as Crow writes them
 const tell = (el, props, how) => { el.setAttribute('data-crow-props', JSON.stringify(props)); how(el, props, () => {}); };
 const got = {};
+// a card with a table of `n` columns in a window `wide` across: whether the
+// page keeps to it, whether the table goes sideways in its card, and how
+// far the pager's end is from the card's, as it opens and once moved along
+const card = async (wide, n) => {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'border:0;height:300px;width:' + wide + 'px';
+  frame.src = '/card?' + n;
+  document.body.appendChild(frame);
+  const doc = () => frame.contentDocument;
+  await until(() => doc() && doc().readyState === 'complete' && doc().querySelector('.crow-pager'));
+  const box = doc().getElementById('rows');
+  const off = () => Math.round(box.getBoundingClientRect().right - doc().querySelector('.crow-pager').getBoundingClientRect().right);
+  const said = { kept: doc().documentElement.scrollWidth <= wide, goes: box.scrollWidth > box.clientWidth, opened: off() };
+  box.scrollLeft = 700;
+  await wait(50);
+  said.moved = off();
+  frame.remove();
+  return said;
+};
+// a page of long names in a window `wide` across: whether it keeps to it,
+// what of it ends past its edge, how many tiles stand side by side, and how
+// far a table's tile is from being as wide as the grid
+const named = async (wide) => {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'border:0;height:600px;width:' + wide + 'px';
+  frame.src = '/names';
+  document.body.appendChild(frame);
+  const doc = () => frame.contentDocument;
+  await until(() => doc() && doc().readyState === 'complete' && doc().querySelector('.kit-tiles') && !doc().querySelector('.kit-tiles').textContent.includes('NAME'));
+  const past = [...doc().querySelectorAll('h2, p, button, select, input, pre, .crow-tabs label')].filter((e) => e.getBoundingClientRect().right > wide + 1 && !(wide < 600 && e.closest('.crow-tabs')));
+  const grid = doc().querySelector('.kit-tiles').getBoundingClientRect();
+  const tiles = [...doc().querySelectorAll('.kit-tile')].map((e) => e.getBoundingClientRect());
+  const said = { kept: doc().documentElement.scrollWidth <= wide, past: past.map((e) => e.tagName + ' ' + e.className), across: tiles.filter((t) => Math.abs(t.top - tiles[1].top) < 1).length, short: Math.round(grid.width - tiles[0].width) };
+  frame.remove();
+  return said;
+};
 (async () => {
+  got.names = [await named(1200), await named(800), await named(390)];
+  got.wide = [await card(1200, 40), await card(800, 40)];
+  got.narrow = await card(1200, 3);
   refuse = 'no WebGL2';
   tell(one, spec('first'), chart.mount);
   await until(() => one.textContent !== '');
@@ -98,6 +190,18 @@ const got = {};
   tell(two, spec('second'), chart.mount);
   got.second = await until(() => canvases(two) === 1);
   got.second_drawn_by = programs.findIndex((p) => p.charts.some((c) => c.includes('second')));
+  // what the wheel and a finger over it are: the page's, or the chart's
+  const kept = () => {
+    const turn = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    let heard = false;
+    const canvas = two.querySelector('canvas');
+    canvas.addEventListener('wheel', () => { heard = true; }, { once: true });
+    canvas.dispatchEvent(turn);
+    return [heard, canvas.style.touchAction];
+  };
+  got.bars_take = kept();
+  tell(two, { spec: JSON.stringify({ h: 200, charts: [{ id: 'fourth', kind: 'candles' }] }) }, chart.update);
+  got.candles_take = kept();
   // other charts for the first
   tell(one, spec('third'), chart.update);
   got.third = await until(() => canvases(one) === 1 && programs.some((p) => p.charts.some((c) => c.includes('third'))));
@@ -119,6 +223,9 @@ def checked(got):
     each in words."""
     wanted = [
         ('error', None, 'the check itself'),
+        ('wide', [{'kept': True, 'goes': True, 'opened': 0, 'moved': 0}] * 2, 'a table wider than its card goes by inside it, its pager in sight'),
+        ('narrow', {'kept': True, 'goes': False, 'opened': 0, 'moved': 0}, 'and one that fits is as it was'),
+        ('names', [{'kept': True, 'past': [], 'across': n, 'short': 0} for n in (3, 2, 1)], 'no long name pushes a page sideways, and tiles stand as many side by side as fit'),
         ('troubles', [], 'errors on the page'),
         ('why', 'the chart did not load: no WebGL2', 'a chart that cannot start says why'),
         ('recovered', True, 'one that can start at last is drawn'),
@@ -129,6 +236,8 @@ def checked(got):
         ('starts_after_stop', 0, 'and is not started again on the same charts'),
         ('second', True, 'another chart is drawn'),
         ('second_drawn_by', 1, 'by a program of its own, not the one that stopped'),
+        ('bars_take', [False, 'pan-y'], 'bars leave the wheel and a finger drawn up or down to the page'),
+        ('candles_take', [True, 'none'], 'and candles take both'),
         ('third', True, 'given other charts the element has a chart again'),
         ('third_words', '', 'and no words'),
         ('taken_out', True, 'an element that is a chart no more holds no canvas'),
@@ -146,14 +255,16 @@ def main():
     folder = tempfile.mkdtemp(prefix='lory-kit-browser-')
     reports = queue.Queue()
     with open(WIDGET, encoding='utf-8') as f:
-        served = {'/': ('text/html', PAGE), '/chart.js': ('text/javascript', f.read()), '/charts/crow.js': ('text/javascript', STAND_IN)}
+        served = {'/': ('text/html', PAGE), '/card': ('text/html', CARD), '/names': ('text/html', NAMES), '/chart.js': ('text/javascript', f.read()), '/charts/crow.js': ('text/javascript', STAND_IN)}
+    with open(STYLES, encoding='utf-8') as f:
+        served['/kit.css'] = ('text/css', f.read())
 
     class Quiet(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_GET(self):
-            kind, body = served.get(self.path, ('', None))
+            kind, body = served.get(self.path.split('?')[0], ('', None))
             if body is None:
                 self.send_response(404)
                 self.end_headers()
@@ -194,7 +305,7 @@ def main():
         for f in failures:
             print('✗', f)
         if not failures:
-            print("✓ the kit's chart in a browser: refused, recovered, stopped, given other charts, made another element and back")
+            print("✓ the kit's chart in a browser: refused, recovered, stopped, given other charts, made another element and back; the wheel and a finger over bars are the page's; a wide table goes by in its card, and long names stay in theirs")
         return 1 if failures else 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)

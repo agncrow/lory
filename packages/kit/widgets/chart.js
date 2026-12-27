@@ -131,6 +131,9 @@ function apply(inst, props) {
   } catch (e) {
     // (the program says the page gave no charts)
   }
+  // (a finger drawn up or down bars and lines scrolls the page, as the
+  // wheel over them does; candles are drawn and pinched themselves)
+  inst.canvas.style.touchAction = inst.zooms ? 'none' : 'pan-y';
   inst.page.give({ type: 'props' });
   inst.page.give({ type: 'text', text: words });
 }
