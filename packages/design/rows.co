@@ -435,10 +435,11 @@ fn all_written[dir, decl, f]
 --- money: numbers; yes-no: yes or no, or 1 and 0 as SQLite keeps it; text and dates: words) as its first
 --- hundred rows show, a cell the source left empty (NULL) aside, and no
 --- needed column of words is left empty. Then the rows are written as one
---- batch, by the table's key (`keyed`), or added as they come where the
---- import says `adds: true` (a log of events, which no key folds). An
---- import's rows are a copy, never removed: no `_removed` is written.
---- Answers how many rows it wrote, 0 for none.
+--- batch, in the kinds declared (`in_kinds`), by the table's key
+--- (`keyed`), or added as they come where the import says `adds: true` (a
+--- log of events, which no key folds). An import's rows are a copy, never
+--- removed: no `_removed` is written. Answers how many rows it wrote, 0
+--- for none.
 fn import_written[dir, decl, f, keyed]
     tname = decl.tname
     if len[f.columns] eq 0
@@ -492,15 +493,42 @@ fn import_written[dir, decl, f, keyed]
                     '`v`' eq '1' or '`v`' eq 'true'
                 g.`c` = flags
         j = j + 1
+    by_cols = slice[decl.key_cols, 0, 0]
     if keyed
-        done = magpie.batch[dir, g, by = decl.key_cols]
-        if not done.ok
-            return error['`tname` could not be written: `done.reason`']
-        return n
-    added = magpie.batch[dir, g]
-    if not added.ok
-        return error['`tname` could not be written: `added.reason`']
+        by_cols = decl.key_cols
+    done = magpie.batch[dir, in_kinds[g, decl.names, decl.kinds], by = by_cols]
+    --- (a table whose rows were written as their source gave them keeps
+    --- those kinds: rows of the same are written as they come)
+    if not done.ok and 'keeps the kind it was first written in' in done.reason
+        done = magpie.batch[dir, g, by = by_cols]
+    if not done.ok
+        return error['`tname` could not be written: `done.reason`']
     return n
+
+--- an import's rows with their columns in the kinds the table declares. A
+--- source says the kind of what this run's rows hold (a price kept by
+--- SQLite is whole where no row's has cents, a column with no value in it
+--- is words), and a column keeps the kind it was first written in, so a
+--- later run with other rows would be refused
+fn in_kinds[f, names, kinds]
+    g = f
+    i = 0
+    while i lt len[names]
+        c = names[i]
+        k = kinds[i]
+        xs = column_of[f, c]
+        held = f.dtypes[place_in[f.columns, c]]
+        none_there = held eq 'str' and len[complete[f, [c]]] eq 0
+        if (k eq 'number' or k eq 'money') and (held eq 'int' or none_there)
+            g.`c` = float[xs]
+        else if k eq 'whole' and none_there
+            g.`c` = int[xs]
+        else if k eq 'yes-no' and none_there
+            --- (no row of the second frame meets one of the first)
+            side = join[frame.new[n = range[len[f]]], frame.new[n = [-1], yes = [false]], 'n', 'left']
+            g.`c` = side.yes
+        i = i + 1
+    return g
 
 --- why a column of an import's rows is not of its kind ('' where it is),
 --- read from its first hundred rows; a cell the source left empty (NULL)
@@ -976,6 +1004,28 @@ test an_imports_rows_are_held_to_the_declaration_and_written_by_the_key[]
     assert[y.ok and type[g.open[0]] eq 'bool', 'written as yes or no']
     two = import_written[flags, yn, frame.new[id = [3], open = [2]], true]
     assert[not two.ok and 'is yes or no' in two.reason, 'a 2 is no yes or no']
+
+test an_import_writes_the_kinds_declared_whatever_one_run_holds[]
+    --- (first a run whose prices are whole and whose other columns hold no
+    --- value at all, which a source gives as words)
+    d = test_dir['priced']
+    decl = declared['prices', ['id', 'price', 'count', 'open'], ['whole', 'money', 'whole', 'yes-no'], ['id'], none[]]
+    bare = join[frame.new[id = [1, 2], price = [5, 6]], frame.new[id = [9], count = ['x'], open = ['x']], 'id', 'left']
+    w1 = import_written[d, decl, bare, true]
+    assert[w1.ok and bare.dtypes eq ['int', 'int', 'str', 'str'], 'whole prices, and no count']
+    w2 = import_written[d, decl, frame.new[id = [1, 2], price = [5.5, 6.0], count = [3, 4], open = [1, 0]], true]
+    assert[w2.ok, w2.reason]
+    w3 = import_written[d, decl, bare[bare.id eq 2], true]
+    assert[w3.ok, w3.reason]
+    f = asked_rows[d, decl.names, decl.kinds]
+    assert[len[f] eq 2 and f.price[0] eq 5.5 and f.count[0] eq 3 and f.open[0] eq true and f.price[1] eq 6.0 and f.count[1] eq 0, 'each run written over the one before']
+    --- (a table written as its source gave it is written on as it was)
+    old = test_dir['priced_old']
+    s1 = magpie.batch[old, frame.new[id = [1], price = [5], count = [3], open = [true]], by = ['id']]
+    w4 = import_written[old, decl, frame.new[id = [1], price = [7], count = [3], open = [true]], true]
+    assert[s1.ok and w4.ok and latest_of[old].price[0] eq 7, 'whole prices over whole ones']
+    w5 = import_written[old, decl, frame.new[id = [1], price = [7.5], count = [3], open = [true]], true]
+    assert[not w5.ok and 'prices could not be written' in w5.reason, 'and others are refused, as they were']
 
 test a_table_with_no_rows_answers_its_columns[]
     d = test_dir['declared']

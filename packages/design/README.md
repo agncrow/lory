@@ -1892,7 +1892,11 @@ table by design.rows' `import_written`: every column the rows give is one
 the table declares and every one it declares is given, the key is there,
 each column holds its kind (from its first hundred rows; a NULL cell is
 no fault; a yes-no column may come as 1 and 0, as SQLite keeps it, and is
-written as yes or no), and no needed column of words is empty. Rows with
+written as yes or no), and no needed column of words is empty. The rows
+are written in the kinds declared, whatever this run's happen to hold: a
+number whose every value is whole is written as a number, and a column of
+NULLs alone in its kind, since a column keeps the kind it was first
+written in. Rows with
 no columns at all (custom code's `frame.new[]`) write nothing. It says `said: N rows
 of T imported from S`, or `fault: …` and ends with 1. An import on a
 schedule is listed in `schedules.json` beside the flows' (`"kind":
