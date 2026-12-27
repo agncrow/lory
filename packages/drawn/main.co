@@ -2752,6 +2752,15 @@ struct Said [panels, targets, keys, built]
 
 --- ---- a frame ----
 
+--- whether the reader presses, lets go or types in this frame (what may
+--- step a control on from the value it was last built at; a pointer that
+--- moves and a wheel do not)
+fn _acts[c]
+    for ev in lory.events[c]
+        if ev.on eq 'down' or ev.on eq 'up' or ev.on eq 'key' or ev.on eq 'text'
+            return true
+    false
+
 --- a frame of the drawn page: what the host said taken in, the room stood
 --- and scrolled, the controls built where the tree changed and laid
 --- where anything asks (else put back as they were), what the reader did
@@ -2765,6 +2774,10 @@ fn frame[f]
     if vr.mode_set[lory.seen_through[c]]
         gui.forget_kept[]
     was_heard = s.heard_n
+    --- (what an earlier frame took in, or the reader did in it, is not built
+    --- yet; and whether the frame before took something in and left it so)
+    owed = recall['drawn.tree.version', Version[0]].n ne s.built
+    behind = owed and s.heard_n ne s.built_n
     s = heard[s, c]
     c = aimed[c]
     s = stood[s, c]
@@ -2775,11 +2788,18 @@ fn frame[f]
     s = scrolled[s, c]
     --- (a change's work spread over frames: the frame that hears it takes
     --- it in, the next builds the panels it touched, the one after lays
-    --- them; the first tree is built and laid at once)
+    --- them; the first tree is built and laid at once. What a frame took in
+    --- is built in the next however much that one hears: a page the server
+    --- speaks to in every frame would never be drawn anew. So is what the
+    --- reader did in the frame before, where they do more in this one: a
+    --- slider's next step would go on from the value before. Where they do
+    --- not, it is built with what this frame hears, in the next: the
+    --- answer to a press on a table's pager is then not taken in and built
+    --- in one frame)
     was_built = s.built_n
-    if s.heard_n eq was_heard or s.built lt 0
+    if behind or (owed and _acts[c]) or s.heard_n eq was_heard or s.built lt 0
         s = built[s]
-    wait = s.built_n ne was_built and was_built gt 0
+    wait = s.built_n ne was_built and was_built gt 0 and recall['drawn.shown', Any[true]].yes
     over = under_pointer[c, modal = s.modal]
     under = over.id
     auditing = recall['drawn.audit', Any[false]].yes
@@ -3129,6 +3149,116 @@ test a_slider_moved_is_held_until_its_send_is_answered[]
     recall['drawn.slid', _no_slid[]].key eq key
     frame[_screen[t + 96, _told[_slider_tree_said[11, '"ack": 10, ']]]]
     recall['drawn.slid', _no_slid[]].key eq -1
+
+--- what a slider at 0 sends for ten presses of the right arrow, one every
+--- `each` frames. The host says a send's number in the frame after it, and
+--- the server's answer is heard `lag` frames after it (0: none is);
+--- `ticks`: a page with a clock, the server heard in every frame
+fn _slid_by_keys[each, lag, ticks]
+    _begun_anew[]
+    frame[_screen[0, _told[_slider_tree[5]]]]
+    key = tree_held[].root.kids[1].kids[1].key
+    b = recall['drawn.did', _no_did[]].boxes['r:`key`']
+    --- (pressed at its left end, which gives it the focus)
+    frame[_screen[32, _told_and_pressed[b]]]
+    t = 48
+    while t lt 200
+        frame[_screen[t, '']]
+        t = t + 16
+    out = no_texts[]
+    at = slice[[0], 0, 0]
+    told = 0
+    answered = 0
+    k = 0
+    while k lt 10 * each
+        given = no_texts[]
+        while told lt len[out]
+            told = told + 1
+            given = push[given, _sent_as[told, '__field:at']]
+        while lag gt 0 and answered lt len[out] and at[answered] + lag lte k
+            given = push[given, _told[_slider_tree_said[out[answered], '"ack": `answered + 1`, ']]]
+            answered = answered + 1
+        if ticks and len[out] gt 0 and answered eq 0
+            given = push[given, _told[_slider_tree[0]]]
+        if ticks and answered gt 0
+            given = push[given, _told[_slider_tree[out[answered - 1]]]]
+        if k % each eq 0
+            given = push[given, '{"type": "key", "key": "ArrowRight", "code": "ArrowRight", "shift": false, "ctrl": false, "alt": false, "meta": false}']
+        frame[_screen[t, join[given, ', ']]]
+        for line in _sent_lines[]
+            out = push[out, replace[replace[line, '@send {"event": "__field:at", "value": "', ''], '"}', '']]
+            at = push[at, k]
+        t = t + 16
+        k = k + 1
+    join[out, ' ']
+
+fn _told_and_pressed[b]
+    x = b[0] + 1.0
+    y = b[1] + b[3] / 2.0
+    _told['{"type": "press", "x": `x`, "y": `y`}']
+
+--- a slider goes on by a step for each press of a key, however fast they
+--- come and whatever the page hears meanwhile: the answer to the step
+--- before, an older one's, or a page that changes in every frame
+test a_slider_takes_every_step_of_the_keys[]
+    want = '1 2 3 4 5 6 7 8 9 10'
+    for one in [[1, 0, 0], [1, 1, 0], [1, 3, 0], [2, 1, 0], [2, 2, 1], [3, 2, 1], [1, 2, 1]]
+        ticks = one[2] eq 1
+        got = _slid_by_keys[one[0], one[1], ticks]
+        log['a key every `one[0]` frames, answered `one[1]` on, a clock `ticks`: `got`']
+        got eq want
+
+--- a page heard in every frame is drawn as it is told, a frame or two
+--- behind: what one frame hears the next builds, whatever it hears itself
+test a_page_heard_in_every_frame_is_drawn[]
+    _begun_anew[]
+    frame[_screen[0, _told[_tree[]]]]
+    frame[_screen[16, '']]
+    late = 0
+    for i in range[1, 41]
+        words = '{"type": "values", "ids": {"3": {"node": "text", "text": "n `i`"}}, "ack": `i`}'
+        frame[_screen[16 + 16 * i, _told[words]]]
+        late = max[late, held[].heard_n - held[].shown_n]
+    log['heard `held[].heard_n` times, at most `late` behind']
+    late lte 3
+    frame[_screen[1000, '']]
+    frame[_screen[1016, '']]
+    held[].shown_n eq held[].heard_n
+
+--- a page of a table that goes on past its first rows, at the page `at`
+fn _paged_tree[at, acked]
+    '{"type": "tree", `acked`"head": {"title": "Paged", "meta": []}, "tree": {"node": "element", "kind": "stack", "options": {}, "events": [], "children": [{"node": "rows", "frame": {"columns": [{"name": "id", "numeric": false}], "rows": [["A`at`"], ["B`at`"]]}, "shown": [["A`at`"], ["B`at`"]], "sends": [], "total": 6, "key": "id", "page": {"size": 2, "index": `at`, "at": `2 * at`}, "steps": [`at - 1`, `at + 1`]}]}}'
+
+--- the frame that hears an answer builds nothing of it, though the press
+--- it answers left the reader's own mark on the tree (a table's row let
+--- go as its page is turned): it builds in the next, and lays in the one
+--- after, so that no frame does the work of two. Where the reader strikes
+--- a key in that very frame, the mark is built first
+test an_answers_work_is_spread_over_frames_after_a_press[]
+    for struck in [false, true]
+        _begun_anew[]
+        frame[_screen[0, _told[_paged_tree[0, '']]]]
+        frame[_screen[16, '']]
+        key = tree_held[].root.kids[0].key
+        b = recall['drawn.did', _no_did[]].boxes['n:`key`:1']
+        x = b[0] + b[2] / 2.0
+        y = b[1] + b[3] / 2.0
+        frame[_screen[32, _told['{"type": "press", "x": `x`, "y": `y`}']]]
+        frame[_screen[48, '']]
+        _sent_lines[] eq ['@send {"event": "__page", "value": "1"}']
+        given = _told[_paged_tree[1, '"ack": 1, ']]
+        if struck
+            given = '{"type": "key", "key": "ArrowRight", "code": "ArrowRight", "shift": false, "ctrl": false, "alt": false, "meta": false}, `given`'
+        frame[_screen[64, given]]
+        log['a key in that frame `struck`: heard `held[].heard_n`, built `held[].built_n`, shown `held[].shown_n`']
+        held[].heard_n eq 2
+        (held[].built_n eq 2) eq struck
+        frame[_screen[80, '']]
+        held[].built_n eq 2
+        (held[].shown_n eq 2) eq struck
+        frame[_screen[96, '']]
+        held[].shown_n eq 2
+        'A1' in tree.words_of[tree_held[].root]
 
 --- a headset's page waits for a real pose of the head to stand before it
 --- (none is stood from the origin), follows it for its first frames that
