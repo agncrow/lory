@@ -22,7 +22,8 @@ the stand-in. Each page of the site is opened in a room, and:
   - a page as tall as its window does not grow with its frame, and a block
     that changes by itself is pictured again where it stands;
   - a question asked over a long page is brought into the window, what it
-    covers is not pressed, and the window goes back when it is answered;
+    covers is not pressed, and the window goes back when the last asked is
+    answered; a dialog that is a part of the page itself moves nothing;
   - the room stays on its own site: no page or program of another's;
   - a press, a choice, a slider and typed words do to the page what its
     reader's own hand would, and Cancel leaves a field as it was;
@@ -93,6 +94,13 @@ PAGES = {
     '/ticks.html': page('<main><p>words</p><div id="spot" style="display:flow-root">1</div></main>'),
     '/asks.html': page('<main><button id="wipe" onclick="' + ASKS + '">Wipe</button><div style="height:4000px"></div>'
                        '<p>The foot.</p></main>', CONFIRM),
+    '/steps.html': page('<main><button id="wipe" onclick="ask(\'first\')">Wipe</button><div style="height:4000px"></div><p>The foot.</p>'
+                        '</main><script>function ask(id){const d=document.createElement("div");d.className="asked";'
+                        'd.setAttribute("role","dialog");d.innerHTML="<div><button id="+id+">"+id+"</button></div>";document.body.append(d);'
+                        'd.querySelector("button").onclick=()=>{if(id==="first"){d.remove();ask("next")}else if(id==="next")ask("over");'
+                        'else d.remove()};d.addEventListener("leave",()=>d.remove())}</script>', CONFIRM),
+    '/shows.html': page('<main><h1>Dialogs</h1><div style="height:3000px"></div><section role="dialog"><button id="spot">As one looks</button>'
+                        '</section><div style="height:3000px"></div></main>'),
     '/covered.html': page('<main><div style="display:grid;place-items:center;height:300px"><button id="under" style="width:100px;'
                           'height:30px" onclick="document.title=\'pressed under\'">Row</button></div></main><div class="asked" '
                           'role="dialog"><div><button id="yes" onclick="document.title=\'answered\'">Yes</button></div></div>', CONFIRM),
@@ -241,6 +249,34 @@ check('a question asked over a long page comes into the window, and the window g
   same(r.page().title, 'answered', 'the page');
   await until(() => r.last('more').dy < 0, 3000);
   same(r.last('more').dy, -by, 'the way back');
+});
+check('a question in place of another, and one over it, stay in the window until the last is answered', async () => {
+  const r = await room('/steps.html');
+  await r.pictured();
+  let top = 0;
+  // what is done, and the window then where the room was told to scroll
+  const done = async (does) => {
+    const n = r.all('page').length, m = r.all('more').length;
+    does();
+    await r.pictured(n);
+    await wait(100);
+    for (const more of r.all('more').slice(m)) top += more.dy;
+    r.says('@scroll ' + top + ' 554');
+    await wait(500);
+    return top;
+  };
+  const first = await done(() => r.press('wipe'));
+  same(first > 1000, true, 'whether the first is gone to, at ' + first);
+  same(await done(() => r.press('first')), first, 'the window as the next one takes its place');
+  same(await done(() => r.press('next')), first, 'the window as one is asked over it');
+  same(await done(() => r.press('over')), first, 'the window as that one is answered');
+  same(await done(() => r.el('next').closest('.asked').dispatchEvent(new Event('leave'))), 0, 'the window after the last');
+});
+check('a dialog that stands in the page as its other parts do is not gone to', async () => {
+  const r = await room('/shows.html');
+  await r.pictured();
+  await wait(300);
+  same(r.all('more').length, 0, 'how often the window is told to scroll');
 });
 check('what a question covers is not pressed', async () => {
   const r = await room('/covered.html');

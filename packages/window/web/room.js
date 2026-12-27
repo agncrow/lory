@@ -888,25 +888,41 @@ function widgets(left) {
 // the frame is as tall as the page is: of a page taller than the room's
 // window, out of its reader's sight. The window is scrolled to it once, as
 // it is first pictured, and back when it is gone, where the reader has not
-// scrolled since
-let asked_over = null;      // the question scrolled to: { el, to, by }
+// scrolled since. One may be asked over another, or in its place: the
+// window goes back when the last is gone
+let asked_over = null;      // the question scrolled to: { el, to, by, under }, `under` the one it was asked over
+
+// whether a dialog lies over the page: one in the page's own flow (an
+// example of one, among a page's parts) is asked over nothing
+function lies_over(el) {
+  for (let up = el; up && up !== doc.body; up = up.parentElement) {
+    if (['fixed', 'absolute'].includes(getComputedStyle(up).position)) return true;
+  }
+  return false;
+}
 
 function question() {
-  if (asked_over && !(asked_over.el.isConnected && seen(asked_over.el) && asked_over.el.getClientRects().length)) {
-    if (Math.abs(view.top - asked_over.to) < 4) tell({ t: 'more', dy: -asked_over.by });
-    asked_over = null;
+  const there = (el) => el.isConnected && el.getClientRects().length > 0 && seen(el);
+  // (where the window is to stand: it is told once, back from what is gone
+  // and on to what is asked now together, for one in another's place is
+  // found where that one was)
+  let top = view.top;
+  while (asked_over && !there(asked_over.el)) {
+    if (Math.abs(top - asked_over.to) < 4) top -= asked_over.by;
+    asked_over = asked_over.under;
   }
-  const all = [...doc.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')].filter((el) => el.getClientRects().length && seen(el));
-  const el = all.pop();
-  if (!el || (asked_over && asked_over.el === el)) return;
-  // (its box: the largest about its first control that the window shows whole; the dimmed ground about it is as tall as the page)
-  let box = el.querySelector(PRESSED) || el;
-  while (box !== el && box.parentElement.getBoundingClientRect().height <= view.tall) box = box.parentElement;
-  const r = box.getBoundingClientRect();
-  const to = Math.max(0, Math.min(laid.tall - view.tall, Math.round((r.top + r.bottom - view.tall) / 2)));
-  const by = r.top < view.top || r.bottom > view.top + view.tall ? to - view.top : 0;
-  asked_over = { el, to: view.top + by, by };
-  if (by) tell({ t: 'more', dy: by });
+  const el = [...doc.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')].filter((d) => there(d) && lies_over(d)).pop();
+  if (el && !(asked_over && asked_over.el === el)) {
+    // (its box: the largest about its first control that the window shows whole; the dimmed ground about it is as tall as the page)
+    let box = el.querySelector(PRESSED) || el;
+    while (box !== el && box.parentElement.getBoundingClientRect().height <= view.tall) box = box.parentElement;
+    const r = box.getBoundingClientRect();
+    const to = Math.max(0, Math.min(laid.tall - view.tall, Math.round((r.top + r.bottom - view.tall) / 2)));
+    const by = r.top < top || r.bottom > top + view.tall ? to - top : 0;
+    top += by;
+    asked_over = { el, to: top, by, under: asked_over };
+  }
+  if (top !== view.top) tell({ t: 'more', dy: top - view.top });
 }
 
 // ---- what can be pressed ----
