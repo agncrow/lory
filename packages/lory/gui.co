@@ -74,8 +74,9 @@ struct Event [id, act, words, num]
 struct Look [page, panel, edge, ink, muted, accent, on_accent, field, hover, press, focus, danger, success, warning, scrim, shadow]
 
 --- what the controls hold between frames (and in a headset, whether its
---- drawn keyboard's shift is on); the layers drawn last frame, in order
---- (`laid`), the focus each layer took to give back when it closes
+--- drawn keyboard's shift is on); the layers drawn last frame, by any of
+--- its trees, in order (`laid`), the focus each layer took to give back
+--- when it closes
 --- (`before`), the layers Lory holds open (`raised`), when each layer and
 --- each tip began (`since`), where the last press was made, the focus each
 --- group of controls moved by arrows holds (`roved`), and where each
@@ -121,14 +122,17 @@ struct Areas [laid, before]
 --- were laid (what a part kept keeps: `kept_as`; `whole`: the box of the
 --- canvas in which nothing was left out as too far out of sight; `heard`:
 --- the input with what the windows around take from it still there, and
---- `opening`: the box all of them leave, both for a painter: `_heard_at`)
-struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas, dress, whole, heard, opening]
+--- `opening`: the box all of them leave, both for a painter: `_heard_at`;
+--- `tree`: the place of the tree on the page, by which it is told from the
+--- frame's others)
+struct Pass [c, held, events, look, s, boxes, order, layers, spots, laid, covered, trap, present, openers, round, ids, tips, least, areas, dress, whole, heard, opening, tree]
 
 --- a layer as it was drawn: its id and box, whether it is modal, the box
 --- it was anchored to, whether the reader may dismiss it, whether it keeps
---- the pointer from what is under it (a tip does not), and whether Escape
---- typed over it is its own (a notice leaves it to what is under it)
-struct Layered [id, x, y, w, h, modal, ax, ay, aw, ah, dismiss, blocks, escapes]
+--- the pointer from what is under it (a tip does not), whether Escape
+--- typed over it is its own (a notice leaves it to what is under it), the
+--- place of the tree that drew it, and whether that was this frame
+struct Layered [id, x, y, w, h, modal, ax, ay, aw, ah, dismiss, blocks, escapes, tree, now]
 
 --- what showing a tree answers: the canvas drawn on, the events, and each
 --- control's box by id (x, y, width, height), for an area the program
@@ -2022,7 +2026,8 @@ fn _lay_all[p]
 
 --- what a layer drawn over another last frame keeps from it: the boxes
 --- the pointer does not reach through, and whether one is modal (then
---- nothing reaches it); for '' what they keep from the tree itself
+--- nothing reaches it); for '' what they keep from the tree itself. The
+--- layers of a tree this frame has yet to draw are over them all
 struct Over [boxes, modal]
 
 fn _above[p, id]
@@ -2033,7 +2038,7 @@ fn _above[p, id]
     j = 0
     while j lt len[laid]
         l = laid[j]
-        if found and l.blocks and l.id in p.present
+        if found and l.blocks and (l.id in p.present or _to_come[p, l])
             boxes = push[boxes, [l.x, l.y, l.w, l.h]]
             if l.modal
                 modal = true
@@ -2041,6 +2046,19 @@ fn _above[p, id]
             found = true
         j = j + 1
     Over[boxes, modal]
+
+--- whether a layer drawn last frame is another tree's, not drawn yet in
+--- this one
+fn _to_come[p, l]
+    not l.now and l.tree ne p.tree
+
+--- whether one of those is modal: the keys and the focus are its own
+--- (one this tree draws, which has moved since, is none of them)
+fn _modal_to_come[p]
+    for l in p.held.laid
+        if l.modal and _to_come[p, l] and not (l.id in p.present)
+            return true
+    false
 
 --- the frame's input as what is under the layers over it receives it
 fn _under[given, over]
@@ -2191,7 +2209,7 @@ fn _lay[p, i]
     --- be closed is a notice, or a button that floats: Escape is not its
     --- own unless the focus is in it, and a dialog under it still closes)
     entered = place eq '' or _on[n, 'modal'] or _on[n, 'dismiss'] or _on[n, 'focused'] or p.held.focus in slice[p.order, from, len[p.order]]
-    p.laid = push[p.laid, Layered[n.id, lx * s, ly * s, lw * s, lh * s, _on[n, 'modal'], a[0] * s, a[1] * s, a[2] * s, a[3] * s, _on[n, 'dismiss'], not tipped, entered and not tipped]]
+    p.laid = push[p.laid, Layered[n.id, lx * s, ly * s, lw * s, lh * s, _on[n, 'modal'], a[0] * s, a[1] * s, a[2] * s, a[3] * s, _on[n, 'dismiss'], not tipped, entered and not tipped, p.tree, true]]
     if 'lasts' in n.nums
         p = _timed[p, n, opened, lx * s, ly * s, lw * s, lh * s]
     --- (a layer that takes the focus takes it as it opens, its first
@@ -2462,30 +2480,50 @@ fn _dismissed[p, id, why]
 
 --- the focus given back by each layer that closed since the last frame,
 --- where it is lost (the control that had it gone), and kept to a modal
---- layer's controls while one is open
+--- layer's controls while one is open; the layers drawn held for the
+--- next, between those of the trees before this one and those of the trees
+--- yet to come (a layer of either has not closed)
 fn _refocused[p]
     held = p.held
     shown_ids = slice[[''], 0, 0]
     for l in p.laid
         shown_ids = push[shown_ids, l.id]
+    laid = _no_laid[]
+    after = _no_laid[]
     for l in held.laid
-        if not (l.id in shown_ids) and l.id in held.before
-            back = held.before[l.id]
-            if back ne '' and (held.focus eq '' or not (held.focus in p.order)) and back in p.order
-                held.focus = back
-            held.before = del[held.before, l.id]
-        --- (nor when it opened, nor what was left of its time)
         if not (l.id in shown_ids)
-            for key in [l.id, 'left:`l.id`', 'seen:`l.id`']
-                if key in held.since
-                    held.since = del[held.since, key]
-    if p.trap gte 0 and p.trap lt len[p.order]
+            if l.now
+                laid = push[laid, l]
+            if _to_come[p, l]
+                after = push[after, l]
+            if not l.now and l.tree eq p.tree
+                if l.id in held.before
+                    back = held.before[l.id]
+                    if back ne '' and (held.focus eq '' or not (held.focus in p.order)) and back in p.order
+                        held.focus = back
+                    held.before = del[held.before, l.id]
+                --- (nor when it opened, nor what was left of its time)
+                for key in [l.id, 'left:`l.id`', 'seen:`l.id`']
+                    if key in held.since
+                        held.since = del[held.since, key]
+    if p.trap gte 0 and p.trap lt len[p.order] and not _modal_to_come[p]
         kept = slice[p.order, p.trap, len[p.order]]
         if not (held.focus in kept)
             held.focus = kept[0]
-    held.laid = p.laid
+    held.laid = concat[concat[laid, p.laid], after]
     p.held = held
     p
+
+--- the layers as a frame begins, those the last one drew: one it did not
+--- draw, its tree not shown again, is the first tree's to close
+fn _laid_before[laid, tree]
+    out = _no_laid[]
+    for l in laid
+        if not l.now
+            l.tree = tree
+        l.now = false
+        out = push[out, l]
+    out
 
 --- the ids of the layers that will be drawn this frame (one Lory holds,
 --- while it is open), and an open select's choices
@@ -3785,7 +3823,7 @@ fn _no_areas[]
     slice[[Area['', 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [[0.0, 0.0, 0.0, 0.0]]]], 0, 0]
 
 fn _no_laid[]
-    nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false, false]]
+    nothing = [Layered['', 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, false, false, false, '', false]]
     slice[nothing, 0, 0]
 
 --- Tab moves the focus to the next control (Shift-Tab to the one before)
@@ -3796,8 +3834,12 @@ fn _tabbed[p]
     if p.trap gte 0
         order = slice[order, min[p.trap, len[order]], len[order]]
     k = len[order]
-    if k eq 0
+    if k eq 0 or _modal_to_come[p]
         return p
+    --- (nor from a modal layer a tree before this one drew)
+    for l in held.laid
+        if l.modal and l.now and p.trap lt 0
+            return p
     for e in lory.events[p.c]
         if e.on eq 'key' and e.key eq 'Tab'
             --- (of two controls given one id, from the last of them going
@@ -4412,10 +4454,12 @@ fn keys_typed[c]
 --- the one before drew on — finds what that one left: the control it
 --- pressed keeps the focus, and the release told to it is told to this
 --- one's too. (A press it was given and the ones before were not is its
---- own: a program may give each pass the presses on its part of the page)
-fn _passed[held, c, s]
+--- own: a program may give each pass the presses on its part of the page.
+--- `tree`: the place of the first one)
+fn _passed[held, c, s, tree]
     f = held.passed
     if f.put_on eq 0 or _put_on[c] lt f.put_on or lory.time[c] ne f.at
+        held.laid = _laid_before[held.laid, tree]
         if f.let_go
             held.press = ''
             held.pan = _no_pan[]
@@ -4459,16 +4503,16 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     px = lory.px[c]
     s = px * scale
     last = held.passed.at
-    held = _passed[held, c, s]
+    here = '`x`|`y`|`w`'
+    held = _passed[held, c, s, here]
     if held.passed.put_on eq 0
         _let_go[last]
-    here = '`x`|`y`|`w`'
     --- (the layers that will be drawn this frame, whose boxes of the last
     --- keep the pointer from what is under them)
     present = _present[tree, held]
     if held.open ne ''
         present = push[present, 'choices:`held.open`']
-    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least, _no_areas[], _dress_of[look, radius, least], _everywhere[], slice[lory.events[c], 0, 0], _everywhere[]]
+    p = Pass[c, held, [], look, s, map['' = [0.0]], [], _none[], slice[[[0.0, 0.0, 0.0]], 0, 0], _no_laid[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], -1, present, map['' = ''], radius, slice[[''], 0, 0], 0, least, _no_areas[], _dress_of[look, radius, least], _everywhere[], slice[lory.events[c], 0, 0], _everywhere[], here]
     under = _above[p, '']
     given = lory.events[c]
     p.heard = _under[given, under]
@@ -6116,6 +6160,60 @@ test a_first_pass_that_draws_nothing_is_a_pass[]
         told = _all_told[second]
     430.0 lt b[0] + b[2] and 30.0 lt b[1] + b[3]
     told eq 'b1:press:Two'
+
+--- a tree and a button of a page's, each by its own pass, the tree's first
+--- or last
+fn _with_another[c, tree, first]
+    other = button['other', 'Other']
+    if first
+        shown = show_at[c, tree, 20.0, 20.0, 300.0, dark[]]
+        shown.canvas = show_at[shown.canvas, other, 420.0, 20.0, 300.0, dark[]].canvas
+        return shown
+    show_at[show_at[c, other, 420.0, 20.0, 300.0, dark[]].canvas, tree, 20.0, 20.0, 300.0, dark[]]
+
+--- a dialog in one of a page's two trees is there from frame to frame,
+--- whatever the other draws: it takes the focus once, comes to show in
+--- full, is closed by a press outside it and gives the focus back; and so
+--- does one a program lays by itself, while it is open
+test a_dialog_in_one_of_two_trees_stays_open[]
+    yes_no = [button['yes', 'Yes'], button['no', 'No']]
+    plain = column[[button['ask', 'Ask']]]
+    asked = column[[button['ask', 'Ask'], modal['sure', yes_no]]]
+    for first in [true, false]
+        show[_still[], button['x', 'X']]
+        b = _with_another[_frame_at[0.0, '[]', '[]'], plain, first].boxes['ask']
+        _with_another[_frame_at[16.0, _press_at[b[0] + 5.0, b[1] + 5.0], '[]'], plain, first]
+        focused_id[] eq 'ask'
+        opening = _with_another[_frame_at[32.0, '[]', '[]'], asked, first]
+        focused_id[] eq 'yes'
+        for id in ['no', 'yes', 'no']
+            _with_another[_frame_at[48.0, _key_typed['Tab', false], '[]'], asked, first]
+            focused_id[] eq id
+        stood = _with_another[_frame_at[1000.0, '[]', '[]'], asked, first]
+        _opacity[stood.canvas] gt _opacity[opening.canvas] + 1.0
+        away = _with_another[_frame_at[1016.0, _press_at[700.0, 600.0], '[]'], asked, first]
+        _all_told[away] eq 'sure:dismiss:outside'
+        --- (its dimming is over what the trees before its own drew)
+        if not first
+            other = show_at[_frame_at[1024.0, _press_at[430.0, 30.0], '[]'], button['other', 'Other'], 420.0, 20.0, 300.0, dark[]]
+            len[other.events] eq 0
+            show_at[other.canvas, asked, 20.0, 20.0, 300.0, dark[]]
+        _with_another[_frame_at[1032.0, '[]', '[]'], plain, first]
+        focused_id[] eq 'ask'
+    alone = modal['alone', yes_no]
+    show_at[_frame_at[2000.0, '[]', '[]'], plain, 20.0, 20.0, 300.0, dark[]]
+    for t in [2016.0, 2032.0, 2048.0]
+        under = show_at[_frame_at[t, '[]', '[]'], plain, 20.0, 20.0, 300.0, dark[]]
+        show_at[under.canvas, alone, 0.0, 0.0, 900.0, dark[]]
+        if t eq 2016.0
+            focused_id[] eq 'yes'
+            focus_only['no']
+        else
+            focused_id[] eq 'no'
+    for t in [2064.0, 2080.0]
+        show_at[_frame_at[t, '[]', '[]'], plain, 20.0, 20.0, 300.0, dark[]]
+    focused_id[] eq 'ask'
+    unfocus[]
 
 --- a press beside a key of the drawn keyboard, on its ground, is none on
 --- the control under it, and leaves the field its focus
