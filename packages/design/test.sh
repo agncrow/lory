@@ -288,6 +288,17 @@ elif [ -e "$work/broken_app/generated" ] || [ -e "$work/broken_app/myna.json" ];
 else
   grep -c '^fault:' "$work/refused.txt" | sed 's/^/   refused, faults said: /'
 fi
+# (the names Crow keeps lie beside Build. Run from another folder it does not
+# find them, and an output called `tabs` would be written as Crow's own name,
+# which the interpreter lets by and a compiled app is refused for)
+here="$PWD"
+mkdir -p "$work/elsewhere"
+if (cd "$work" && "$CROW" run -i "$here/generate.co" "$here/tests/trial/design" "$work/elsewhere" "$KIT") > "$work/elsewhere.txt" 2>&1 \
+  || ! grep -q 'reserved.txt' "$work/elsewhere.txt" || [ -n "$(ls "$work/elsewhere")" ]; then
+  echo "   NOT refused from another folder, where the names Crow keeps are not found:"; cat "$work/elsewhere.txt"; status=1
+else
+  echo "   and a Build run from another folder, where the names Crow keeps are not found"
+fi
 
 echo "== a Build that cannot keep the manifest, or write a file, says so"
 mkdir -p "$work/shut/custom"
