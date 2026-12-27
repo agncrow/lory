@@ -1693,7 +1693,19 @@ may run, is written byte for byte as before. Else the page also
   run is shut for them (`disabled = ... or not <flow>_runs`), with a line
   under its section saying who may ("Remove: an owner may.", the screen's
   "Buy and Reset the book: an owner or a member may."); with
-  `when-refused: hide` it is not drawn for them at all (`_<el>_shown[]`);
+  `when-refused: hide` it is not drawn for them at all (`_<el>_shown[]`).
+  A press in the frame's top bar stands in no section, so no line says who
+  may make it;
+- a button that `stands: in-rows` and the entries of a list a flow takes a
+  press of, `off` or `hide`: Crow's table shuts no button of a row, so one
+  a reader may not press is left out of the rows they see (`if not
+  <flow>_runs`, the table without it), and the entries are words alone, as
+  in a list no flow presses. The line under the section the table or the
+  list stands in names them with the others ("Pinned: an owner or an
+  editor may.");
+- an input whose change starts an action (`trigger: { change }`: a select,
+  tabs, a slider) stays as it is, since what it holds is read by every flow
+  that takes it: the action is refused at its handler (next);
 - the server's refusal, whatever the page sends: a write, change or
   remove goes through `table_rows.written_by[access.app_role,
   <flow>_may_run[], ...]` in `design.rows`, which writes nothing for a

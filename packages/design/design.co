@@ -4970,26 +4970,21 @@ fn in_rows_faults[el, pg, flows]
 --- `stands: in-rows`): Crow's `actions = map[...]` on the table, a button
 --- of each row sending its key to a handler of the button's own, which
 --- picks that row and runs the button's press (asking first where its
---- action does: `confirm = map[...]`)
-fn row_action_lines[lines, s, pg, flows, kept]
+--- action does: `confirm = map[...]`). Crow shuts no button of a row: one
+--- of a flow some reader of the page may not run (`gr`) is left out of
+--- the rows drawn for them
+fn row_action_lines[lines, s, pg, flows, kept, gr]
     bs = row_buttons[pg, flows, s.element]
     if len[bs] eq 0
         return lines
     t = named[s.element, kept]
     bt = '\`'
-    acts = no_texts[]
-    asks = no_texts[]
-    for b in bs
-        acts = push[acts, '`lit[b.label]` = `named[b.id, kept]`_in_row']
-        if ask_of[flows, b.id] ne ''
-            asks = push[asks, '`lit[b.label]` = `lit[ask_of[flows, b.id]]`']
-    said = ', actions = map[`commas[acts]`]'
-    if len[asks] gt 0
-        said = '`said`, confirm = map[`commas[asks]`]'
     found = no_texts[]
     for line in lines
         if starts[line, '    return table['] and ends[line, ', page = 50]']
-            found = push[found, '`slice[line, 0, len[line] - 12]``said`, page = 50]']
+            drawn = slice[line, 0, len[line] - 12]
+            found = concat[found, fewer_actions_lines[drawn, bs, pg, flows, kept, gr]]
+            found = push[found, '`drawn``row_actions[bs, flows, kept]`, page = 50]']
         else
             found = push[found, line]
     for b in bs
@@ -4999,6 +4994,49 @@ fn row_action_lines[lines, s, pg, flows, kept]
         found = push[found, '    `t`_picked = \'`bt`k`bt`\'']
         found = push[found, '    `handler_of[b.id, kept]`[]']
     return found
+
+--- the words that draw buttons in a table's rows, after what else its
+--- line says; '' for none
+fn row_actions[bs, flows, kept]
+    if len[bs] eq 0
+        return ''
+    acts = no_texts[]
+    asks = no_texts[]
+    for b in bs
+        acts = push[acts, '`lit[b.label]` = `named[b.id, kept]`_in_row']
+        if ask_of[flows, b.id] ne ''
+            asks = push[asks, '`lit[b.label]` = `lit[ask_of[flows, b.id]]`']
+    said = ', actions = map[`commas[acts]`]'
+    if len[asks] gt 0
+        said = '`said`, confirm = map[`commas[asks]`]'
+    return said
+
+--- a table (`drawn`, its line up to where its rows' buttons are said) as a
+--- reader sees it who may not run the flow of each of them: once for each
+--- set of them some role may not press, none where every reader of the page
+--- may press them all. The widest set comes first, that of a reader of no
+--- role, who may press none of them: each reader meets the set that is
+--- theirs
+fn fewer_actions_lines[drawn, bs, pg, flows, kept, gr]
+    lines = no_texts[]
+    met = no_texts[]
+    for r in ['', 'viewer', 'editor']
+        left = no_elements[]
+        unrun = no_texts[]
+        for b in bs
+            whose = press_flow[flows, b.id]
+            if not refused_here[gr, whose, pg.id] or r in roles_in[runs_of[gr, whose]]
+                left = push[left, b]
+            else if 'not `named[whose, kept]`_runs' not in unrun
+                unrun = push[unrun, 'not `named[whose, kept]`_runs']
+        cond = join[unrun, ' and ']
+        if len[unrun] gt 0 and cond not in met
+            if len[met] eq 0
+                lines = push[lines, '    --- (a button of its rows is left out for a reader who may not run its flow)']
+            met = push[met, cond]
+            lines = push[lines, '    if `cond`']
+            lines = push[lines, '    `drawn``row_actions[left, flows, kept]`, page = 50]']
+    return lines
 
 --- the buttons that stand in a table's rows, in the page's order
 fn row_buttons[pg, flows, table_id]
@@ -6273,8 +6311,11 @@ fn text_tone[el]
 --- a list of the entries of a column of an output of rows (list.yaml):
 --- the entries' words, then the kit's list of them; where a flow takes a
 --- press of it (`pressed`), each entry is a button the page writes with
---- the handler of the action it starts, handed its words
-fn list_lines[s, el, kept, kit_parts, shut]
+--- the handler of the action it starts, handed its words. Where some
+--- reader of the page may not run that flow (`runs`, the name of what
+--- says whether they may; '' where all may), its entries are words alone
+--- for them
+fn list_lines[s, el, kept, kit_parts, shut, runs = '']
     n = named[s.element, kept]
     bt = '\`'
     part = part_drawing[kit_parts, 'list']
@@ -6324,7 +6365,11 @@ fn list_lines[s, el, kept, kit_parts, shut]
     if not pressed
         lines = push[lines, '    return `plain`']
         return lines
-    lines = push[lines, '    if len[words] eq 0']
+    unpressed = 'len[words] eq 0'
+    if runs ne ''
+        lines = push[lines, '    --- (its entries are words alone for a reader who may not press them)']
+        unpressed = '`unpressed` or not `runs`'
+    lines = push[lines, '    if `unpressed`']
     lines = push[lines, '        return `plain`']
     lines = push[lines, '    made = for i in range[len[words]]']
     lines = push[lines, '        _`n`_entry[words[i], i + 1]']
@@ -7148,6 +7193,15 @@ fn granted_group_lines[g, pg, flows, kept, kit_parts, pages, gr]
                 refused_presses = push[refused_presses, el.id]
                 refused_labels = push[refused_labels, el.label]
                 refused_flows = push[refused_flows, whose]
+            --- (the buttons in a table's rows, which it leaves out for a
+            --- reader who may not press them: said with the section's others)
+            if el.type eq 'table'
+                for b in row_buttons[pg, flows, el.id]
+                    whose = press_flow[flows, b.id]
+                    if refused_here[gr, whose, pg.id]
+                        refused_presses = push[refused_presses, b.id]
+                        refused_labels = push[refused_labels, b.label]
+                        refused_flows = push[refused_flows, whose]
             if el.type eq 'dialog' or el.type eq 'drawer'
                 --- (a layer takes no room where it stands: written after the
                 --- group's other parts, the row it is handed read by the group)
@@ -8388,7 +8442,7 @@ fn made_page_code[pg, every_flow, sources, samples, inputs, kept, kit_parts, pag
                 --- (a row pressed lets go the pick of the tables of one pick
                 --- with it, and of those its take says it lets go; a
                 --- button of its rows its table's action)
-                lines = concat[lines, row_action_lines[picking_table_lines[s, a, ask_source[a, seen, sources], kept, s.element in picks, concat[one_of_partners[flows, s.element], let_go_by[flows, s.element]], is_several[flows, s.element]], s, pg, flows, kept]]
+                lines = concat[lines, row_action_lines[picking_table_lines[s, a, ask_source[a, seen, sources], kept, s.element in picks, concat[one_of_partners[flows, s.element], let_go_by[flows, s.element]], is_several[flows, s.element]], s, pg, flows, kept, gr]]
             if el.type eq 'spans'
                 lines = push[lines, '']
                 lines = concat[lines, spans_lines[s, el, kept, s.element in picks]]
@@ -8418,10 +8472,14 @@ fn made_page_code[pg, every_flow, sources, samples, inputs, kept, kit_parts, pag
                 lines = concat[lines, text_lines[s, el, kept, 'crow' in ask_giving[seen, s.reads].columns or 'crow' in give_named[seen, s.reads].columns]]
             if el.type eq 'list' and s.reads ne ''
                 shut = '-'
+                runs = ''
                 if el.id in pressed_lists[pg, flows]
                     shut = shut_of[flows, el.id, kept]
+                    whose = press_flow[flows, el.id]
+                    if whose ne '' and refused_here[gr, whose, pg.id]
+                        runs = '`named[whose, kept]`_runs'
                 lines = push[lines, '']
-                lines = concat[lines, list_lines[s, el, kept, kit_parts, shut]]
+                lines = concat[lines, list_lines[s, el, kept, kit_parts, shut, runs]]
             if el.type eq 'button' and s.reads ne ''
                 lines = push[lines, '']
                 lines = concat[lines, words_lines[s, el, kept]]
@@ -12618,7 +12676,10 @@ fn grants_json[gr, read_pages, flows]
 ---   - each flow not every role may run has its roles (`<flow>_may_run`)
 ---     and whether the reader is one (`<flow>_runs`); its presses are shut
 ---     for a reader who is not, and a line under its group says who may
----     (or, `when-refused: hide`, they are not drawn);
+---     (or, `when-refused: hide`, they are not drawn). A button in a
+---     table's rows is left out of the rows for them, and a list's entries
+---     are words alone, either way; an input whose change starts an action
+---     stays as it is, and its handler refuses them;
 ---   - the server refuses it whatever the page sends: a write, change or
 ---     remove goes through design.rows' `written_by`, the one checked
 ---     path, handed the reader's role; any other action (custom code, a
@@ -14794,6 +14855,60 @@ test build_writes_the_grants_where_the_page_reads_them_and_the_server_refuses[]
     --- (the manifest says who may see the page, for the frame's sidebar)
     m = manifest_code[json['{"id": "a", "pages": [{"id": "p", "label": "P", "route": "/p", "may-see": ["owner", "editor"]}, {"id": "q", "label": "Q", "route": "/q"}]}']]
     assert['"page": "/p",\n      "see": ["owner", "editor"],\n      "tiles": []\n    }' in m and '"page": "/q",\n      "tiles": []\n    }' in m, m]
+
+--- the presses that are no button of a section: one in a table's rows is
+--- left out of the rows for a reader who may not run its flow, a list's
+--- entries are words alone for them, and who may is said under the section
+--- the table or the list stands in
+test a_rows_button_and_a_lists_entries_are_left_out_for_who_may_not_press_them[]
+    kit_parts = test_kit[]
+    pages = share_pages[]
+    flows = grant_flows[]
+    pg = pages[0]
+    els = no_elements[]
+    for el in pg.elements
+        if el.id eq 't-change' or el.id eq 't-remove'
+            el.looked = true
+            el.look_keys = ['stands']
+            el.look_vals = ['in-rows']
+        els = push[els, el]
+    pg.elements = els
+    pages = [pg, pages[1], pages[2]]
+    drawn = '        return table[t_list_shown[asked, t_list_picked], click = t_list_chose, key = \'id\', mark = \'_picked\', hide = [\'id\', \'_picked\']'
+    whole = '`slice[drawn, 4, len[drawn]]`, actions = map[\'Change\' = t_change_in_row, \'Remove\' = t_remove_in_row], confirm = map[\'Remove\' = \'Remove this thing?\'], page = 50]'
+    --- (Change is an owner's or an editor's, Remove an owner's)
+    gr = granted_by['{}', ['', '', ''], [false, true, true, false], ['', 'owner editor', 'owner', '']]
+    code = granted_page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, gr]
+    assert['    if not change_v_runs and not remove_runs\n`drawn`, page = 50]\n    if not remove_runs\n`drawn`, actions = map[\'Change\' = t_change_in_row], page = 50]\n`whole`' in code, code]
+    assert['p[\'Remove: an owner may.\'' in code and 'p[\'Change: an owner or an editor may. Remove: an owner may.\'' in code, code]
+    --- (Remove an owner's or a viewer's, so that each of the two others has
+    --- a set of its own)
+    ga = granted_by['{}', ['', '', ''], [false, true, true, false], ['', 'owner editor', 'owner viewer', '']]
+    apart = granted_page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, ga]
+    assert['    if not change_v_runs and not remove_runs\n`drawn`, page = 50]\n    if not change_v_runs\n`drawn`, actions = map[\'Remove\' = t_remove_in_row], confirm = map[\'Remove\' = \'Remove this thing?\'], page = 50]\n    if not remove_runs\n`drawn`, actions = map[\'Change\' = t_change_in_row], page = 50]\n`whole`' in apart, apart]
+    --- (both the owner's: one table for everyone else, with no button)
+    go = granted_by['{}', ['', '', ''], [false, true, true, false], ['', 'owner', 'owner', '']]
+    owned = granted_page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, go]
+    assert['views.blank[\'Nothing to show yet\']\n    --- (a button of its rows is left out for a reader who may not run its flow)\n    if not change_v_runs and not remove_runs\n`drawn`, page = 50]\n`whole`' in owned, owned]
+    --- (a page fewer see than the flows say: none who see it is refused)
+    gs = granted_by['{}', ['owner', '', ''], [false, true, false, false], ['', 'owner editor', '', '']]
+    seen = granted_page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, gs]
+    assert['views.blank[\'Nothing to show yet\']\n`whole`' in seen and 'kit-who-may' not in seen and '    if not t_seen\n' in seen, seen]
+    --- (hidden where the app says so: left out the same, and nothing said)
+    gh = granted_by['{"when-refused": "hide"}', ['', '', ''], [false, false, true, false], ['', '', 'owner', '']]
+    hid = granted_page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages, gh]
+    assert['    if not remove_runs\n`drawn`, actions = map[\'Change\' = t_change_in_row], page = 50]\n`whole`' in hid and 'kit-who-may' not in hid, hid]
+    --- (every reader's: the one line that draws them all)
+    alike = page_code[pg, flows, act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, pages]
+    assert['views.blank[\'Nothing to show yet\']\n`whole`' in alike and '_runs' not in alike, alike]
+    --- (a list whose entries are pressed)
+    pinned = [Element['w-pins', 'list', 'Pinned', 'wg', false, false, no_texts[], no_texts[], '', no_texts[]]]
+    lp = Page['w', 'W', '/w', [Group['wg', 'G', '', '', no_texts[], no_texts[], no_texts[], no_texts[]]], pinned, false, '']
+    lf = act_flow['flow:\n  id: pins\n  page: w\n  takes:\n    - { press: w-pins }\n  asks:\n    - { id: pins, custom: lists.pins, with: [], columns: [symbol] }\n  does:\n    - { id: unpin, trigger: { press: w-pins }, custom: lists.unpinned, as: function, with: [w-pins] }\n  gives:\n    - { id: pins, shape: rows, reach: flow }\n  shows:\n    - { element: w-pins, reads: pins, column: symbol, empty: None pinned }\n']
+    lg = grants_made[json['{}'], [lp], [lf], [false], [''], [true], ['owner editor']]
+    listed_code = granted_page_code[lp, [lf], act_sources[], no_samples[], json['{}'], kept_names[], kit_parts, [lp], lg]
+    assert['    if len[words] eq 0 or not pins_runs\n        return views.entries[\'w-pins\', \'Pinned\', words, \'None pinned\']\n    made = ' in listed_code, listed_code]
+    assert['p[\'Pinned: an owner or an editor may.\'' in listed_code, listed_code]
 
 
 --- ---- two outputs combined ----
