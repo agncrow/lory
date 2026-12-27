@@ -25,19 +25,22 @@ nothing on disk that the page has not read is written over unseen.
 6. An import's query that is no queries/NAME.sql is said, and is no file to
    save. A new project is not made over unsaved work, which reading every
    design again would drop.
-7. The page opened again on a data.yaml that a hand broke: a table is added
+7. A column taken out of a table and saved, the reader's answer held: the
+   table is shown as it was saved, not as the reader said it before, so what
+   is done to a column by its place is done to that one.
+8. The page opened again on a data.yaml that a hand broke: a table is added
    and saved twice, and the broken file stands as it was. A design with a
    file that is no text: the status says it is not read.
-8. The helper stopped and started again on another project while the page
+9. The helper stopped and started again on another project while the page
    stands open with work not saved: Save writes nothing there and says so, and
    writes the page's own once its project is open again, wherever in the list.
-9. A copy of the project opened beside it, whose application has the same id,
+10. A copy of the project opened beside it, whose application has the same id,
    is said and not shown: a flow changed and saved is the project's own, and
    the copy stands as it was.
-10. The page opened with `?helper=` asks the helper it names where that is
+11. The page opened with `?helper=` asks the helper it names where that is
    one of this machine, and never another's, whose answers it would show and
    frame as its own helper's.
-11. The helper and Chrome are stopped; the copy is kept, and its place said.
+12. The helper and Chrome are stopped; the copy is kept, and its place said.
 
 Standard library only; the browser is driven through studio.py's Chrome and Tab.
 """
@@ -327,6 +330,28 @@ def not_lost(me, ck):
     me.save()
 
 
+def still_being_read(me, ck, go):
+    """A table saved, and looked at again before the reader has answered."""
+    columns = '[...document.querySelectorAll(".dp-cols tbody tr")].map((r) => r.querySelector("input").value)'
+    was = me.on_disk('data.yaml')
+    me.data('stock')
+    before = me.js(columns)
+    me.press('dp.col.1.remove')
+    me.js('gate.hold(/flow.describe/)')
+    me.press('#save')
+    me.wait('gate.caught', 20, 'the ask of the reader')
+    me.press('dp.table.things')
+    me.press('dp.table.stock')
+    now, side = me.js(columns), me.js('document.querySelector(".dp-side").textContent')
+    ck.that(before[0] == now[0] and now == before[:1] + before[2:], 'a column taken out of a table and saved stays out of it while the reader is still at work (%s)' % ', '.join(now))
+    ck.that('not saved' not in side, 'and the table is not said to be unsaved')
+    me.js('gate.release()')
+    me.quiet()
+    ck.that(me.js(columns) == now, 'and once it has answered (%s)' % ', '.join(me.js(columns)))
+    me.by_hand('data.yaml', was)
+    go()
+
+
 def cannot_be_read(me, ck, go):
     whole = me.on_disk('data.yaml')
     broken = whole + '  a line: [broken by hand\n'
@@ -476,7 +501,7 @@ def main():
         go()
         me.wait(OPENED, 60, 'the flows')
         for name, part in [('changed while it is written', lambda: changed_while_written(me, ck)), ('made again', lambda: made_again(me, ck)), ('another hand', lambda: another_hand(me, ck)),
-                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('started again', lambda: started_again(me, ck, again)),
+                           ('one fails', lambda: one_fails(me, ck)), ('nothing lost', lambda: not_lost(me, ck)), ('still being read', lambda: still_being_read(me, ck, go)), ('started again', lambda: started_again(me, ck, again)),
                            ('a copy beside', lambda: copy_beside(me, ck, go)), ('a helper named', lambda: helper_named(me, ck, go)),
                            ('cannot be read', lambda: cannot_be_read(me, ck, go))]:
             try:

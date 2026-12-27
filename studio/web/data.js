@@ -26,6 +26,7 @@
     pick: null,     // {kind: 'table' | 'source', id}
     asking: '',     // 'table' | 'source' while a new one's name is asked
     edits: {},      // app id -> {text, value}: data.yaml as changed here
+    wrote: {},      // app id -> what the reader last said as data.yaml was saved: older than the file, until it answers again
     samples: {},    // 'app::samples/x.yaml' -> {text, value}
     queries: {},    // app id -> {'queries/x.sql': text}, as the helper read them
     qtext: {},      // 'app::queries/x.sql' -> the text written on Save
@@ -62,7 +63,10 @@
     }
     return D.edits[a.id];
   }
-  const changed_here = (a) => st.dirty.has(a.id + '::data.yaml');
+  const unsaved = (a) => st.dirty.has(a.id + '::data.yaml');
+  // (saved, it is still shown as this page holds it until the reader has read it: a column taken out
+  // would stand there again, and what is then done to one, by its place, be done to the next)
+  const changed_here = (a) => unsaved(a) || (!!D.wrote[a.id] && D.wrote[a.id] === desc_of(a));
   function changed(a, file) { st.dirty.add(a.id + '::' + (file || 'data.yaml')); draw(); }
 
   // the tables: the reader's, and those made here and not saved yet
@@ -231,7 +235,7 @@
     for (const key of wrote || []) {
       if (st.dirty.has(key)) continue;
       const [id, file] = key.split('::');
-      if (file === 'data.yaml') delete D.edits[id];
+      if (file === 'data.yaml') { delete D.edits[id]; D.wrote[id] = desc_of(S.app_of(st.model, id)); }
       else delete D.samples[key];
     }
   }
@@ -459,7 +463,7 @@
     } else tacts.append(btn('Rename…', () => { D.naming = t.id; D.dropping = ''; D.refused = ''; draw(); focus_soon('dp.rename.name'); }, '', 'dp.rename'), btn('Remove the table…', () => { D.dropping = t.id; D.naming = ''; D.refused = ''; draw(); }, '', 'dp.remove'));
     side.append(tacts);
     if (D.refused) { const p = h('p', 'fv-said bad', D.refused); p.setAttribute('role', 'status'); p.dataset.k = 'dp.refused'; side.append(p); }
-    side.append(h('p', 'fv-hint', 'Table, ' + ({ copied: 'copied in', flows: 'written by flows', other: 'filled by ' + (FILL_WORDS[(t.fills || {}).how] || 'nothing yet') })[group_of(t)] + (changed_here(a) ? ' · changed, not saved' : '')));
+    side.append(h('p', 'fv-hint', 'Table, ' + ({ copied: 'copied in', flows: 'written by flows', other: 'filled by ' + (FILL_WORDS[(t.fills || {}).how] || 'nothing yet') })[group_of(t)] + (unsaved(a) ? ' · changed, not saved' : '')));
     // (its columns: name, kind, key, needed)
     const grid = h('table', 'dp-cols');
     const hd = h('tr');
@@ -674,7 +678,7 @@
     if (!s) return;
     const at = (f) => { const m = source_mine(a, s.id); if (m) { f(m); changed(a); } };
     side.append(h('h1', '', s.id));
-    side.append(h('p', 'fv-hint', 'A database the app copies from, read only' + (changed_here(a) ? ' · changed, not saved' : '')));
+    side.append(h('p', 'fv-hint', 'A database the app copies from, read only' + (unsaved(a) ? ' · changed, not saved' : '')));
     side.append(choice(ENGINES, s.kind, (v) => at((m) => { m.kind = v; }), 'dp.src.kind', 'Kind'));
     side.append(text(s.env, (v) => at((m) => { m.env = v.trim(); }), 'dp.src.env', 'Its address, from the variable'));
     side.append(h('p', 'fv-hint', 'Where it is and its password are this machine\'s settings: the variable holds its address (as postgres://…, clickhouse://… or sqlite://…), never the design.'));
