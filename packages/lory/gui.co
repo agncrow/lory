@@ -83,15 +83,21 @@ struct Look [page, panel, edge, ink, muted, accent, on_accent, field, hover, pre
 --- field's caret is and where its selection starts (`carets`, `anchors`)
 --- (`passed`: what the frame's passes have done so far; `met`, `met_in`:
 --- the field typed in and the pass that laid it; `pan`: a finger drawn along
---- a window that scrolls; `dragger`: which pointer has the slider dragged)
-struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, pan, dragger]
+--- a window that scrolls; `dragger`: which pointer has the slider dragged,
+--- and `presser`: which made the last press)
+struct Held [hover, press, focus, texts, scrolls, drag, open, opened, keyboard, caps, laid, before, raised, since, down_x, down_y, roved, carets, anchors, passed, met, met_in, pan, dragger, presser]
+
+--- the pointer that pressed a control: its id, whether it is a finger, and
+--- where it was last. Another finger's moves and its release are not its
+struct Presser [id, finger, x, y]
 
 --- the passes of a frame (`show_at` called once or more): the frame's
 --- time, how much was on the canvas as the last of them ended
 --- (`_put_on`: 0 before any), the presses they were given, whether what was
 --- pressed was let go, and the slider dragged, what had the focus before
---- the frame, and where the trees laid in it so far stand
-struct Passed [at, put_on, downs, let_go, dropped, was, trees]
+--- the frame, where the trees laid in it so far stand, and whether the
+--- finger drawn along a window was lifted
+struct Passed [at, put_on, downs, let_go, dropped, was, trees, lifted]
 
 --- a finger set down where windows scroll: the window it moves (none till
 --- it has gone far enough to say which: a tap trembles), the finger's id,
@@ -1214,7 +1220,8 @@ fn _inside[x, y, bx, by, bw, bh]
 --- while it was the one pressed (this frame or an earlier one) — of the
 --- pointer's first button: the others press nothing, as on any page (a
 --- right press opens a menu), and not of a finger that has scrolled a
---- window by then
+--- window by then. It is let go by the pointer that pressed it: a finger
+--- lifted elsewhere leaves it pressed
 fn _pressed_in[p, id, x, y, w, h]
     pressed = false
     held = p.held
@@ -1223,12 +1230,13 @@ fn _pressed_in[p, id, x, y, w, h]
         if e.on eq 'down' and e.button eq 0
             if _inside[e.x, e.y, x, y, w, h]
                 held.press = id
+                held.presser = Presser[e.id, e.device eq 'touch', e.x, e.y]
                 let_go = false
             else
                 --- (pressed, let go and pressed elsewhere in one frame)
                 if let_go and held.press eq id
                     held.press = ''
-        if e.on eq 'up' and e.button eq 0 and held.press eq id and not let_go
+        if e.on eq 'up' and e.button eq 0 and held.press eq id and e.id eq held.presser.id and not let_go
             let_go = true
             if _inside[e.x, e.y, x, y, w, h] and not (held.pan.going and e.device eq 'touch')
                 pressed = true
@@ -3789,16 +3797,26 @@ fn _drawn[p, n, x, y, w, h]
         p = _cursor[p, n.id, 'pointer']
     at_x = lory.pointer_x[p.c]
     at_y = lory.pointer_y[p.c]
+    --- (held by a finger, it is told where that one is, wherever another)
+    by = p.held.presser
+    by_finger = holding and by.finger
+    if by_finger
+        at_x = by.x
+        at_y = by.y
     typed = slice[[''], 0, 0]
     given = lory.events[p.c]
     if len[p.heard] gt len[given]
         p.c = _given[p.c, _heard_at[p.heard, p.opening, x, y, w, h]]
     for e in lory.events[p.c]
-        if e.on eq 'down' or e.on eq 'move' or e.on eq 'up'
+        if (e.on eq 'down' or e.on eq 'move' or e.on eq 'up') and (not by_finger or e.id eq by.id)
             at_x = e.x
             at_y = e.y
         if focused and e.on eq 'key' and e.key ne 'Tab'
             typed = push[typed, e.key]
+    if by_finger
+        held = p.held
+        held.presser = Presser[by.id, true, at_x, at_y]
+        p.held = held
     p.c = _painted[p.c, n, x, y, w, h, s, p.look, hot, holding, pressed, focused, at_x - x, at_y - y, typed]
     p.c = _given[p.c, given]
     if live
@@ -3833,7 +3851,7 @@ fn _painted[c, n, x, y, w, h, s, look, hot, holding, pressed, focused, px, py, t
     d.c
 
 fn _fresh[]
-    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, '', slice[[''], 0, 0]], '', '', _no_pan[], '']
+    Held['', '', '', map['' = ''], map['' = 0.0], '', '', false, false, false, _no_laid[], map['' = ''], map['' = 0.0], map['' = 0.0], 0.0, 0.0, map['' = ''], map['' = 0], map['' = 0], Passed[-1.0, 0, 0, false, false, '', slice[[''], 0, 0], false], '', '', _no_pan[], '', Presser['', false, 0.0, 0.0]]
 
 fn _no_pan[]
     Pan['', '', 0.0, false, 0.0, false]
@@ -4482,10 +4500,11 @@ fn _passed[held, c, s, tree]
         held.hover = ''
         if f.let_go
             held.press = ''
+        if f.lifted
             held.pan = _no_pan[]
         if f.dropped
             held.drag = ''
-        f = Passed[lory.time[c], 0, 0, false, false, held.focus, slice[[''], 0, 0]]
+        f = Passed[lory.time[c], 0, 0, false, false, held.focus, slice[[''], 0, 0], false]
     downs = 0
     for e in lory.events[c]
         if e.on eq 'down'
@@ -4576,12 +4595,15 @@ fn show_at[c, tree, x, y, w, look, scale = 1.0, radius = 1.0, board = true, leas
     f = held.passed
     kept = _areas_held[f, p.areas]
     for e in lory.events[c]
+        --- (each by the pointer that has it: another's release is not its)
         if e.on eq 'up' and e.button eq 0
-            f.let_go = true
+            f.let_go = f.let_go or e.id eq held.presser.id
             f.dropped = f.dropped or e.id eq held.dragger
+            f.lifted = f.lifted or e.id eq held.pan.finger
         if e.on eq 'down' and e.button eq 0
-            f.let_go = false
+            f.let_go = f.let_go and e.id ne held.presser.id
             f.dropped = f.dropped and e.id ne held.dragger
+            f.lifted = f.lifted and e.id ne held.pan.finger
     held.passed = f
     --- (a field given the focus brings up a phone's keyboard, and one
     --- pressed again too: the press takes the page's own field, which holds
@@ -6742,6 +6764,35 @@ test a_window_its_program_moves_is_not_moved_by_tab[]
     focused_id[] eq 'o4'
     show[_still[], own].boxes['o1'][1] eq top
     unfocus[]
+
+--- a control is held by the finger that pressed it, a painter told where
+--- that one is and a window drawn along by its own, whatever a second
+--- finger does beside them: it had ended all three as it was lifted, and a
+--- knob had jumped to it
+test a_second_finger_lets_go_of_nothing_another_holds[]
+    hold = drawn['hold', 0.0, 200.0, 40.0, _held_painted, hi = 200.0]
+    tree = column[[button['held', 'Held'], hold, scroll['along', 100.0, [area['in_along', 100.0, 900.0]]], space[300.0]]]
+    boxes = show[_still[], tree].boxes
+    told = slice[[''], 0, 0]
+    for id in ['held', 'hold', 'along']
+        x = boxes[id][0] + 20.0
+        y = boxes[id][1] + 30.0
+        beside = replace[_finger['down', 700.0, 650.0], '"id": 7', '"id": 8']
+        for e in [_finger['down', x, y], _finger['move', x, y - 12.0], beside, replace[beside, '"down"', '"up"'], _finger['move', x + 3.0, y - 20.0], _finger['up', x + 3.0, y - 20.0]]
+            told = push[told, _all_told[show[_frame_of[_in_one[[e]], '[{"x": 700, "y": 650, "down": true}]'], tree]]]
+    told[5] eq 'held:press:Held'
+    for i in range[4]
+        told[6 + i] eq 'hold:at:20'
+    told[10] eq 'hold:at:23'
+    show[_frame_of['[]', '[]'], tree].boxes['in:along|in_along'][4] eq 20.0
+    unfocus[]
+
+--- a painter that tells how far across it is held
+fn _held_painted[d]
+    if d.down
+        across = int[d.px]
+        d = tell[d, 'at', '`across`', 0.0]
+    d
 
 --- a finger that has begun to move what a program moves in its window
 --- stays with it to the end, and past it
