@@ -222,25 +222,22 @@ fn point_at[k, p, o, x, y]
     t = store.time_of[k, i]
     v = store.value_in_pane[k, p, y]
     if o.mode ne 'normal' and p.id eq 'candle_pane' and i gte 0 and i lt store.count[k]
-        v = _snapped[k, p, o, i, v]
+        v = _snapped[k, p, o, i, v, y]
     store.Point[i, t, v]
 
-fn _snapped[k, p, o, i, v]
+fn _snapped[k, p, o, i, v, y]
     b = k.bars
     high = b.h[i]
     low = b.l[i]
+    --- (the weak one takes a pointer beyond the bar only where it is within
+    --- ten pixels of the bar's end, above it and under it alike, whichever
+    --- way the axis runs)
     if v gt high
-        if o.mode eq 'weak_magnet'
-            buff = store.value_in_pane[k, p, store.y_in_pane[k, p, high] - 10.0]
-            if v lt buff
-                return high
+        if o.mode eq 'weak_magnet' and abs[store.y_in_pane[k, p, high] - y] gte 10.0
             return v
         return high
     if v lt low
-        if o.mode eq 'weak_magnet'
-            buff = store.value_in_pane[k, p, store.y_in_pane[k, p, low] - 10.0]
-            if v gt buff
-                return low
+        if o.mode eq 'weak_magnet' and abs[store.y_in_pane[k, p, low] - y] gte 10.0
             return v
         return low
     top = max[b.o[i], b.c[i]]
@@ -293,7 +290,7 @@ fn figures_of[k, p, o, xs, ys, w, h]
         return [_line[[x0, end], [y0, y0]]]
     if name eq 'priceLine'
         precision = store.precision_of[k, p]
-        words = format.fold[format.thousands[format.fixed[o.points[0].value, precision], ','], 3]
+        words = store.price_words[o.points[0].value, precision]
         return [_line[[x0, w], [y0, y0]], Fig['text', [x0], [y0], words, 'left', 'bottom', false]]
     if name eq 'simpleAnnotation'
         sy = y0 - 6.0
@@ -337,7 +334,7 @@ fn figures_of[k, p, o, xs, ys, w, h]
             --- logarithmic axis: the line stands at the price it says)
             if p.axis eq 'logarithm'
                 y = 0.0 + store.y_in_pane[k, p, level]
-            value = format.fold[format.thousands[format.fixed[level, precision], ','], 3]
+            value = store.price_words[level, precision]
             out = push[out, _line[[0.0, w], [y, y]]]
             out = push[out, Fig['text', [0.0], [y], '`value` (`format.fixed[pct * 100.0, 1]`%)', 'left', 'bottom', false]]
         return out
@@ -483,7 +480,7 @@ fn _axis_labels[c, k, p, o]
     if o.name eq 'simpleTag' and len[o.points] gt 0
         words = o.words
         if words eq ''
-            words = format.fixed[o.points[0].value, store.precision_of[k, p]]
+            words = store.price_words[o.points[0].value, store.precision_of[k, p]]
         y = p.top + _y_of_point[k, p, o.points[0]]
         return _text_box[c, k, o, k.w, y, words, 'right', 'middle']
     if not (o.hover or o.selected or not o.done) or not _labels_axes[o.name]
@@ -492,7 +489,7 @@ fn _axis_labels[c, k, p, o]
     for pt in o.points
         y = p.top + _y_of_point[k, p, pt]
         if y gte p.top and y lte p.top + p.h
-            c = _text_box[c, k, o, k.w, y, format.fixed[pt.value, precision], 'right', 'middle']
+            c = _text_box[c, k, o, k.w, y, store.price_words[pt.value, precision], 'right', 'middle']
         x = _x_of_point[k, pt]
         if x gte 0.0 and x lte k.main_w and store.count[k] gt 0
             words = format.date[k.zone, pt.t, store.cross_template[k.period.unit]]
@@ -634,7 +631,7 @@ fn _hover[k, x, y]
     k
 
 --- a drag of an overlay: one point, or all of them by the pointer's move
---- in bars and in value
+--- in bars and along the price axis
 fn _moved[k, ex, ey]
     i = _index_of_id[k, k.drag.pane]
     if i lt 0
@@ -649,14 +646,16 @@ fn _moved[k, ex, ey]
         o.points = _kept_level[o.name, pts, pt]
     else
         di = store.index_of[k, ex] - store.index_of[k, k.drag.x0]
-        dv = store.value_in_pane[k, p, ey - p.top] - store.value_in_pane[k, p, k.drag.y0 - p.top]
+        --- (by its way on the axis: on a logarithmic one the same way is
+        --- another number of dollars at 10 than at 1,000)
+        dv = store.real_in_pane[k, p, ey - p.top] - store.real_in_pane[k, p, k.drag.y0 - p.top]
         moved = []
         for pt in o.from
             idx = pt.index
             if store.count[k] gt 0 and pt.t gt 0.0
                 idx = store.index_at_time[k, pt.t]
             ni = idx + di
-            moved = push[moved, store.Point[ni, store.time_of[k, ni], pt.value + dv]]
+            moved = push[moved, store.Point[ni, store.time_of[k, ni], store.value_moved[k, p, pt.value, dv]]]
         o.points = moved
     k.overlays[i] = o
     k
@@ -880,3 +879,49 @@ test an_overlay_is_moved_by_the_hand_that_holds_it[]
     k = _offered[k, store._finger['move', 'b', -410.0, 900.0]]
     k.cross.x eq 400.0
     k.drag.what eq 'overlay'
+
+--- a weak magnet takes a price of the bar the pointer is near, above the
+--- bar and under it alike, whichever way the axis runs, and leaves the
+--- pointer where it is farther off
+test a_weak_magnet_takes_the_end_of_a_bar_it_is_near[]
+    k = store._laid[]
+    k = mode[create[k, 'segment', [], 'candle_pane', ''], 'overlay_1_200', 'weak_magnet']
+    for turned in [false, true]
+        p = k.panes[0]
+        p.reverse = turned
+        up = 1.0
+        if turned
+            up = -1.0
+        o = k.overlays[0]
+        o.mode eq 'weak_magnet'
+        i = 150
+        x = 0.0 + store.x_of[k, 150.0]
+        high = k.bars.h[i]
+        low = k.bars.l[i]
+        top = 0.0 + store.y_in_pane[k, p, high]
+        bottom = 0.0 + store.y_in_pane[k, p, low]
+        point_at[k, p, o, x, top - 6.0 * up].value eq high
+        point_at[k, p, o, x, bottom + 6.0 * up].value eq low
+        point_at[k, p, o, x, top - 14.0 * up].value gt high
+        point_at[k, p, o, x, bottom + 14.0 * up].value lt low
+        o.mode = 'strong_magnet'
+        point_at[k, p, o, x, top - 60.0 * up].value eq high
+        point_at[k, p, o, x, bottom + 60.0 * up].value eq low
+
+--- a drawing dragged by its line goes with the pointer, every point as far
+--- as another, on a logarithmic axis too
+test a_drawing_keeps_its_shape_as_it_is_dragged[]
+    for axis in ['normal', 'percentage', 'logarithm']
+        k = store._prices[[10.0, 20.0, 40.0, 100.0], axis]
+        k = create[k, 'segment', [store.Point[0, store.time_of[k, 0], 10.0], store.Point[3, store.time_of[k, 3], 100.0]], 'candle_pane', '']
+        p = k.panes[0]
+        was = _places[k, p, k.overlays[0]]
+        k.overlays[0].moving = 'all'
+        k.overlays[0].from = k.overlays[0].points
+        k.drag = store.Drag['overlay', 100.0, 200.0, 0.0, k.overlays[0].id, 0.0, 0.0, store._empty_range[], 1.0, '1']
+        now_at = _places[k, p, _moved[k, 100.0, 230.0].overlays[0]]
+        for i in range[2]
+            now_at[0][i] eq was[0][i]
+            abs[now_at[1][i] - was[1][i] - 30.0] lt 1.5
+        --- (and one dragged sideways alone keeps its prices as they were)
+        _moved[k, 100.0, 200.0].overlays[0].points[1].value eq 100.0
