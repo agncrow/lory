@@ -1020,20 +1020,40 @@ fn _whole[key]
 
 --- the widgets' boxes of a panel's laying (its charts', `x:`, and its
 --- pictures', `i:`): what is drawn over the panel, and met by the hand,
---- found without the panel's other boxes
-struct Boxes [ids, boxes]
+--- found without the panel's other boxes; and the top and foot of what
+--- shows of each (`shows`): all of it, or what the parts it stands in
+--- that scroll themselves do
+struct Boxes [ids, boxes, shows]
 
 fn no_boxes[]
-    Boxes[tree.no_texts[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0]]
+    Boxes[tree.no_texts[], slice[[[0.0, 0.0, 0.0, 0.0]], 0, 0], slice[[[0.0, 0.0]], 0, 0]]
 
 fn boxes_of[boxes]
     out = no_boxes[]
+    --- (each part's window over what is laid in it: gui's
+    --- `in:<part>|<control>` boxes)
+    parts = map['' = [0.0, 0.0]]
+    for id in keys[boxes]
+        if starts[id, 'in:'] and (find[id, '|x:'].ok or find[id, '|i:'].ok)
+            cut = split[id, '|']
+            one = cut[len[cut] - 1]
+            window_at = boxes[id]
+            top = window_at[1]
+            foot = window_at[1] + window_at[3]
+            if one in parts
+                top = max[top, parts[one][0]]
+                foot = min[foot, parts[one][1]]
+            parts[one] = [top, foot]
     for id in keys[boxes]
         if starts[id, 'x:'] or starts[id, 'i:']
             b = boxes[id]
             if len[b] eq 4
                 out.ids = push[out.ids, id]
                 out.boxes = push[out.boxes, b]
+                shown_of = [-1000000.0, 1000000.0]
+                if id in parts
+                    shown_of = parts[id]
+                out.shows = push[out.shows, shown_of]
     out
 
 --- boxes of two panels together
@@ -1042,6 +1062,7 @@ fn boxes_and[a, b]
     for id in b.ids
         a.ids = push[a.ids, id]
         a.boxes = push[a.boxes, b.boxes[i]]
+        a.shows = push[a.shows, b.shows[i]]
         i = i + 1
     a
 
@@ -1053,22 +1074,25 @@ fn drawn_in[c, bx, shows, edges]
     i = 0
     for id in bx.ids
         b = bx.boxes[i]
+        --- (in a part that scrolls itself, only what the part shows)
+        top = max[shows[0], bx.shows[i][0]]
+        foot = min[shows[1], bx.shows[i][1]]
         i = i + 1
         --- (charts laid for another width than they stand in are drawn
         --- anew, shown or not: the page is laid as tall as they are before
         --- the reader scrolls to them)
         if starts[id, 'x:']
             _charts_fit[slice[id, 2, len[id]], b]
-        if b[1] + b[3] gt shows[0] and b[1] lt shows[1]
+        if foot gt top and b[1] + b[3] gt top and b[1] lt foot
             key = slice[id, 2, len[id]]
             --- (what is drawn on the panel clipped to the part shown, and
             --- what stands out of it cut at the window's edges)
             kept = lory.clipped[c]
-            c = lory.clip[c, b[0], shows[0], b[2], shows[1] - shows[0]]
+            c = lory.clip[c, b[0], top, b[2], foot - top]
             if len[edges] eq 16
                 c = space.cut[c, edges]
             if starts[id, 'x:']
-                c = _charts_drawn[c, key, b, shows, edges]
+                c = _charts_drawn[c, key, b, [top, foot], edges]
             else
                 c = _picture_drawn[c, key, b]
             if len[edges] eq 16
@@ -1121,7 +1145,7 @@ fn _charts_drawn[c, key, b, shows, edges]
     st.given = _given_at[key, w.version, lory.time[c]]
     x = lory.pointer_x[c]
     y = lory.pointer_y[c]
-    there = lory.pointing[c] and x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+    there = lory.pointing[c] and x gte b[0] and x lt b[0] + b[2] and y gte max[b[1], shows[0]] and y lt min[b[1] + b[3], shows[1]]
     c = wall.drawn[c, st, grids, there, shows, edges]
     if there and wall.picked[].n gte 0
         remember['drawn.wpick', Pick[key, wall.picked[].id, wall.picked[].at]]
@@ -1143,12 +1167,15 @@ fn _picture_drawn[c, key, b]
 
 --- the charts of the widgets laid (`bx`), each a target to press: named
 --- `chart <its title>`, its id `x:<key>:<i>`, its box where it was last
---- drawn (for Lory Studio's sizes and the host's `drawn_press`)
-struct Target [name, id, box]
+--- drawn (for Lory Studio's sizes and the host's `drawn_press`), and
+--- whether the part it stands in that scrolls itself shows it whole
+struct Target [name, id, box, shown]
 
 fn chart_targets[bx]
-    out = slice[[Target['', '', [0.0, 0.0, 0.0, 0.0]]], 0, 0]
+    out = slice[[Target['', '', [0.0, 0.0, 0.0, 0.0], true]], 0, 0]
+    n = -1
     for id in bx.ids
+        n = n + 1
         if starts[id, 'x:']
             key = slice[id, 2, len[id]]
             held = grid_held[key]
@@ -1159,7 +1186,9 @@ fn chart_targets[bx]
                     title = cell.title
                     if title eq ''
                         title = _own_id[key, cell.id]
-                    out = push[out, Target['chart `title`', '`id`:`i`', wall.cell_box[k, lay, i]]]
+                    cell_at = wall.cell_box[k, lay, i]
+                    whole = cell_at[1] gte bx.shows[n][0] - 0.5 and cell_at[1] + cell_at[3] lte bx.shows[n][1] + 0.5
+                    out = push[out, Target['chart `title`', '`id`:`i`', cell_at, whole]]
     out
 
 --- ---- the reader's hand on a widget's charts ----
@@ -1186,9 +1215,11 @@ fn _hit_at[bx, x, y]
     i = 0
     for id in bx.ids
         b = bx.boxes[i]
+        top = max[b[1], bx.shows[i][0]]
+        foot = min[b[1] + b[3], bx.shows[i][1]]
         i = i + 1
         if starts[id, 'x:']
-            if x gte b[0] and x lt b[0] + b[2] and y gte b[1] and y lt b[1] + b[3]
+            if x gte b[0] and x lt b[0] + b[2] and y gte top and y lt foot
                 key = slice[id, 2, len[id]]
                 held = grid_held[key]
                 if len[held.k] gt 0
@@ -1373,6 +1404,42 @@ test a_widgets_table_is_drawn_as_a_table_of_the_page[]
     not local_moved['41', '__sort', '["x"]']
     touched_now[] eq ['41']
     len[touched_now[]] eq 0
+
+--- the foot each corner drawn is cut at, of the pictures of these boxes
+--- drawn in a panel that shows all of itself (none: nothing is drawn)
+fn _feet[boxes]
+    c = drawn_in[_frame[], boxes_of[boxes], [0.0, 1000000.0], slice[[0.0], 0, 0]]
+    out = tree.no_numbers[]
+    i = lory.floats[] - 1
+    while i lt len[c.verts]
+        out = push[out, c.verts[i]]
+        i = i + lory.floats[]
+    out
+
+--- a widget's picture in a part that scrolls itself is drawn as far as the
+--- part shows it: whole where no such part holds it, cut at the part's
+--- foot where that is over its own, and not at all where it has scrolled
+--- out (it was drawn there, over what stands under the part)
+test what_its_part_does_not_show_of_a_widget_is_not_drawn[]
+    _laid[named['widget x', 'why']]
+    pane = [0.0, 20.0, 300.0, 100.0, 0.0, 90.0]
+    boxes = map['' = [0.0]]
+    boxes['i:41'] = [10.0, 100.0, 200.0, 50.0]
+    alone = _feet[boxes]
+    len[alone] gt 0
+    min[alone] gt 1000.0
+    boxes['in:v:7|i:41'] = pane
+    cut = _feet[boxes]
+    len[cut] eq len[alone]
+    min[cut] eq 120.0 and max[cut] eq 120.0
+    --- (a part within a part: what both show)
+    boxes['in:v:8|i:41'] = [0.0, 0.0, 300.0, 110.0, 0.0, 90.0]
+    max[_feet[boxes]] eq 110.0
+    --- (scrolled out of it)
+    gone = map['' = [0.0]]
+    gone['i:41'] = [10.0, 130.0, 200.0, 50.0]
+    gone['in:v:7|i:41'] = pane
+    len[_feet[gone]] eq 0
 
 --- a picture is asked for once, drawn as big as the view says (or as it
 --- is, once it has loaded), and no wider than its panel
