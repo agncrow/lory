@@ -871,7 +871,8 @@ fn numeric_ticks[bounds, step, user_min, user_max, decimals, count, max_ticks, m
         nice_max = (0.0 + ceil[rmax / spacing]) * spacing
     stepped = step eq step and step ne 0.0
     if min_defined and max_defined and stepped and _almost_whole[(user_max - user_min) / step, spacing / 1000.0]
-        spaces = charts_model.js_round[min[(user_max - user_min) / spacing, max_ticks]]
+        --- (one space at the least: the ends are ticks however few may be)
+        spaces = max[1.0, charts_model.js_round[min[(user_max - user_min) / spacing, max_ticks]]]
         spacing = (user_max - user_min) / spaces
         nice_min = user_min
         nice_max = user_max
@@ -891,23 +892,22 @@ fn numeric_ticks[bounds, step, user_min, user_max, decimals, count, max_ticks, m
     places = max[charts_model.decimals_of[spacing], charts_model.decimals_of[nice_min]]
     if precision eq precision
         places = precision
-    factor = 10.0 ^ places
-    nice_min = charts_model.js_round[nice_min * factor] / factor
-    nice_max = charts_model.js_round[nice_max * factor] / factor
+    nice_min = charts_model.rounded_to[nice_min, places]
+    nice_max = charts_model.rounded_to[nice_max, places]
     j = 0.0
     if min_defined
         if include_bounds and nice_min ne user_min
             out = push[out, user_min]
             if nice_min lt user_min
                 j = j + 1.0
-            near = charts_model.js_round[(nice_min + j * spacing) * factor] / factor
+            near = charts_model.rounded_to[nice_min + j * spacing, places]
             if _almost_equals[near, user_min, _label_room[user_min, min_spacing, horizontal, min_rotation]]
                 j = j + 1.0
         else if nice_min lt user_min
             j = j + 1.0
     going = true
     while going and j lt spaces
-        v = charts_model.js_round[(nice_min + j * spacing) * factor] / factor
+        v = charts_model.rounded_to[nice_min + j * spacing, places]
         if max_defined and v gt user_max
             going = false
         else
@@ -1080,8 +1080,10 @@ fn _time_ticked[sc0, a, ch, ps, pen]
             sc.max = sc.user_max
     vals = _between[stamps, sc.min, sc.max]
     unit = a.unit
-    if unit eq ''
+    if unit eq '' and a.auto_skip
         unit = _auto_unit[a.min_unit, sc.min, sc.max, _label_capacity[sc, a, pen, sc.min]]
+    if unit eq ''
+        unit = _written_unit[a.min_unit, sc.min, sc.max, len[vals]]
     sc.unit = unit
     major = ''
     if a.major and unit ne 'year'
@@ -1135,6 +1137,19 @@ fn _auto_unit[least, lo, hi, capacity]
             return u
         i = i + 1
     all_units[n - 1]
+
+--- the unit a time axis writes its ticks in where none of them is to be
+--- left out (`autoSkip` false): the greatest common unit, from `least` on,
+--- of which its range holds as many as there are steps between its ticks
+fn _written_unit[least, lo, hi, n_ticks]
+    all_units = charts_time.units[]
+    i = len[all_units] - 1
+    while i gt charts_time.unit_place[least]
+        u = all_units[i]
+        if charts_time.unit_common[u] and charts_time.units_between[hi, lo, u] gte 0.0 + n_ticks - 1
+            return u
+        i = i - 1
+    least
 
 fn _major_unit[unit]
     all_units = charts_time.units[]
@@ -1506,6 +1521,21 @@ test a_range_asked_for_is_one_an_axis_can_be_laid_over[]
     _ends_asked[c, ['a', 'b', 'c']] eq [1.0, 2.0]
     numeric_ticks['ticks', nan, nan, nan, nan, nan, 11.0, 20.0, false, 0.0, true, 3.0, 3.0] eq [3.0]
 
+--- an axis that starts at an odd number near naught, as one scrolled or
+--- zoomed may, keeps the tick after it, and ends on the number asked for;
+--- one with room for two ticks alone has both its ends
+test an_axis_that_starts_at_an_odd_number_keeps_its_ticks[]
+    from = 0.00039439598635510563
+    t = numeric_ticks['data', nan, from, 52254533.64051409, nan, nan, 11.0, 14.0, true, 0.0, true, from, 52254533.64051409]
+    len[t] eq 6
+    t[0] eq from
+    abs[t[1] - 10000000.0] lt 0.001
+    from = -0.0000000001968163797935926
+    u = numeric_ticks['data', 2.0, nan, nan, nan, nan, 11.0, 20.0, true, 0.0, true, from, 794.0]
+    u[0] eq from
+    numeric_label[u, len[u] - 1] eq '794'
+    numeric_ticks['ticks', 1.0, 0.0, 24.0, nan, nan, 2.0, 20.0, false, 0.0, true, 0.0, 24.0] eq [0.0, 24.0]
+
 test labels_are_written_as_an_axis_writes_them[]
     numeric_label[[0.0, 0.5, 1.0, 1.5], 1] eq '0.5'
     numeric_label[[0.0, 20.0, 40.0], 2] eq '40'
@@ -1567,6 +1597,31 @@ test a_time_axis_steps_by_part_of_a_unit_and_marks_its_major_ones[]
     _major_flags[[day - 3600000.0, day], 'day'] eq [false, true]
     _major_flags[[day + 7200000.0, day + 3600000.0, day], 'day'] eq [false, false, true]
     _major_flags[[day + 3600000.0, day, day - 3600000.0], 'day'] eq [false, false, false]
+
+--- (five points a year apart, every one with its label: the years, where
+--- an axis that may leave some out writes the months it steps by)
+test a_time_axis_that_leaves_no_label_out_writes_the_unit_its_ticks_are_apart[]
+    day = 86400000.0
+    from = charts_time.time_of[2020, 1, 1, 0, 0, 0, 0]
+    ch = charts_model.chart_of['t', 'line', slice[[''], 0, 0]]
+    ch.axes = [charts_model.axis_of['x', 'time', 'x', 'bottom'], charts_model.axis_of['y', 'linear', 'y', 'left']]
+    d = charts_model.dataset['line', 'd', [1.0, 2.0, 3.0, 4.0, 5.0]]
+    d.xs = [from, from + 366.0 * day, from + 731.0 * day, from + 1096.0 * day, from + 1461.0 * day]
+    ch.sets = [d]
+    ch.axes[0].source = 'data'
+    ch.axes[0].auto_skip = false
+    scales = scales_of[ch]
+    ps = parsed_of[ch, scales]
+    sc = ranged[ch, ps, scales][0]
+    sc.width = 600.0
+    whole = _time_ticked[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]]
+    whole.unit eq 'year'
+    whole.texts eq ['2020', '2021', '2022', '2023', '2024']
+    ch.axes[0].auto_skip = true
+    _time_ticked[sc, ch.axes[0], ch, ps, charts_model.plain_pen[]].unit eq 'month'
+    _written_unit['millisecond', 0.0, 86400000.0, 2] eq 'day'
+    _written_unit['millisecond', 0.0, 86400000.0, 25] eq 'hour'
+    _written_unit['hour', 0.0, 1000.0, 25] eq 'hour'
 
 test a_time_no_date_is_stands_nowhere_and_a_very_long_axis_is_marked_all_along[]
     ch = _a_line['time', slice[[''], 0, 0], [1.0, 2.0, 3.0]]
