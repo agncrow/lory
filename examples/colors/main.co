@@ -201,9 +201,10 @@ fn swatches[]
     sw
 
 --- where the two cards of swatches stand: their top left in the
---- drawing's pixels, and `u`, the drawing's pixels in one of their units
---- (a page pixel, or less where the window is too small for the cards)
-struct Grid [x, y, u]
+--- drawing's pixels, `u`, the drawing's pixels in one of their units (a
+--- page pixel, or less where the window is too small for the cards), and
+--- how far across and down the dark card stands from the light one
+struct Grid [x, y, u, across, down]
 
 --- the cards' measures, in units: where they start (after the theme's
 --- column), a card's width and height and the gap between the two, the
@@ -258,15 +259,41 @@ fn grid_of[c]
     wide = lory.width[c] / s
     tall = lory.height[c] / s
     k = min[1.0, min[(wide - _left[] - 24.0) / _cards_w[], (tall - _top[] - 24.0) / _card_h[]]]
-    Grid[_left[] * s, _top[] * s, max[k, 0.3] * s]
+    u = max[k, 0.3] * s
+    Grid[_left[] * s, _top[] * s, u, (_card_w[] + _card_gap[]) * u, 0.0]
 
---- a card's left edge (0 the light card, 1 the dark one)
+--- whether the window is too narrow for the cards beside the theme's
+--- column (a phone's): they stand under it there, and the page scrolls
+fn narrow[c]
+    lory.width[c] / lory.px[c] lt 780.0
+
+--- the cards from (x, y) of the drawing, in a box `wide` CSS pixels
+--- across (`s` drawing's pixels to one): side by side where each is seven
+--- tenths of its size or more, else one under the other
+fn grid_in[x, y, wide, s]
+    k = wide / _cards_w[]
+    if k gte 0.7
+        u = min[1.0, k] * s
+        return Grid[x, y, u, (_card_w[] + _card_gap[]) * u, 0.0]
+    u = min[1.0, wide / _card_w[]] * s
+    Grid[x, y, u, 0.0, (_card_h[] + _card_gap[]) * u]
+
+--- how tall the cards are in such a box, in CSS pixels
+fn cards_tall[wide]
+    g = grid_in[0.0, 0.0, wide, 1.0]
+    g.down + _card_h[] * g.u
+
+--- a card's left edge and its top (0 the light card, 1 the dark one)
 fn card_x[g, which]
-    g.x + (0.0 + which) * (_card_w[] + _card_gap[]) * g.u
+    g.x + (0.0 + which) * g.across
 
---- the top of a row: 0 to 30 the scales, 31 the overlays (a little lower)
-fn row_y[g, row]
-    y = g.y + (_inset[] + _title_h[] + _head_h[] + (0.0 + row) * _row_h[]) * g.u
+fn card_y[g, which]
+    g.y + (0.0 + which) * g.down
+
+--- the top of a row of a card: 0 to 30 the scales, 31 the overlays (a
+--- little lower)
+fn row_y[g, row, which = 0]
+    y = card_y[g, which] + (_inset[] + _title_h[] + _head_h[] + (0.0 + row) * _row_h[]) * g.u
     if row gte 31
         y = y + 6.0 * g.u
     y
@@ -281,28 +308,28 @@ fn swatch_x[g, which, place]
 struct Spot [card, row, place]
 
 fn spot_at[g, x, y]
-    nowhere = Spot[-1, -1, -1]
-    ly = (y - row_y[g, 0]) / g.u
-    row = -1
-    if ly gte 0.0 and ly lt 31.0 * _row_h[]
-        row = int[ly / _row_h[]]
-    if ly gte 31.0 * _row_h[] + 6.0 and ly lt 32.0 * _row_h[] + 6.0
-        row = 31
-    lx = (x - g.x) / g.u
-    side = -1
-    if lx gte 0.0 and lx lt _card_w[]
-        side = 0
-    if lx gte _card_w[] + _card_gap[] and lx lt _cards_w[]
-        side = 1
-        lx = lx - _card_w[] - _card_gap[]
-    if row lt 0 or side lt 0
-        return nowhere
-    ix = lx - _inset[] - _name_w[]
-    if ix gte 0.0 and ix lt 12.0 * _cell[]
-        return Spot[side, row, int[ix / _cell[]]]
-    if ix lt 0.0 and lx gte _inset[]
-        return Spot[side, row, -1]
-    nowhere
+    for side in [0, 1]
+        lx = (x - card_x[g, side]) / g.u
+        row = _row_at[(y - row_y[g, 0, which = side]) / g.u]
+        if row gte 0 and lx gte _inset[] and lx lt _card_w[]
+            ix = lx - _inset[] - _name_w[]
+            if ix lt 0.0
+                return Spot[side, row, -1]
+            if ix lt 12.0 * _cell[]
+                return Spot[side, row, int[ix / _cell[]]]
+    _nowhere[]
+
+--- the pointer over no swatch and no name
+fn _nowhere[]
+    Spot[-1, -1, -1]
+
+--- the row `down` units under the first one's top (-1 for none)
+fn _row_at[down]
+    if down gte 0.0 and down lt 31.0 * _row_h[]
+        return int[down / _row_h[]]
+    if down gte 31.0 * _row_h[] + 6.0 and down lt 32.0 * _row_h[] + 6.0
+        return 31
+    -1
 
 --- the role of a step (its place, 0 to 11), in a few words
 fn role_of[place]
@@ -387,12 +414,13 @@ fn card[c, g, sw, which, a, spot]
     ink = colors.step['gray', look, 12]
     muted = colors.step['gray', look, 11]
     x0 = card_x[g, which]
-    c = lory.round_rect[c, x0, g.y, _card_w[] * u, _card_h[] * u, 10.0 * u, colors.page_of[look]]
-    c = lory.round_outline[c, x0, g.y, _card_w[] * u, _card_h[] * u, 10.0 * u, 1.0 * u, colors.step['gray', look, 6]]
-    c = lory.text[c, x0 + _inset[] * u, g.y + (_inset[] + 2.0) * u, heading_words, 15.0 * u, ink]
+    y0 = card_y[g, which]
+    c = lory.round_rect[c, x0, y0, _card_w[] * u, _card_h[] * u, 10.0 * u, colors.page_of[look]]
+    c = lory.round_outline[c, x0, y0, _card_w[] * u, _card_h[] * u, 10.0 * u, 1.0 * u, colors.step['gray', look, 6]]
+    c = lory.text[c, x0 + _inset[] * u, y0 + (_inset[] + 2.0) * u, heading_words, 15.0 * u, ink]
     lc_x = x0 + (_inset[] + _name_w[] + 12.0 * _cell[] + 8.0) * u
-    c = lory.text_right[c, lc_x + 2.0 * _lc_w[] * u, g.y + (_inset[] + 5.0) * u, 'Lc on step 2', 11.0 * u, muted]
-    head_y = g.y + (_inset[] + _title_h[]) * u
+    c = lory.text_right[c, lc_x + 2.0 * _lc_w[] * u, y0 + (_inset[] + 5.0) * u, 'Lc on step 2', 11.0 * u, muted]
+    head_y = y0 + (_inset[] + _title_h[]) * u
     j = 0
     while j lt 12
         c = lory.text_centered[c, swatch_x[g, which, j] + (_cell[] - 1.0) / 2.0 * u, head_y + 7.0 * u, str[j + 1], 10.0 * u, muted]
@@ -404,7 +432,7 @@ fn card[c, g, sw, which, a, spot]
     lift = (_row_h[] * u - lory.line_height[c, 11.0 * u]) / 2.0
     r = 0
     while r lt 32
-        y = row_y[g, r]
+        y = row_y[g, r, which = which]
         steps = overlay
         shown = overlay
         name = overlay_name
@@ -433,7 +461,7 @@ fn card[c, g, sw, which, a, spot]
             c = lory.text_right[c, lc_x + (2.0 * _lc_w[] - 2.0) * u, y + lift - 1.0 * u, str[int[pair[1]]], 11.0 * u, kept_color[pair[1], 90.0, ink, look]]
         r = r + 1
     if spot.card eq which and spot.place gte 0
-        c = lory.outline[c, swatch_x[g, which, spot.place] - 2.0 * u, row_y[g, spot.row] - 2.0 * u, (_cell[] + 3.0) * u, (_row_h[] + 3.0) * u, 1.5 * u, ink]
+        c = lory.outline[c, swatch_x[g, which, spot.place] - 2.0 * u, row_y[g, spot.row, which = which] - 2.0 * u, (_cell[] + 3.0) * u, (_row_h[] + 3.0) * u, 1.5 * u, ink]
     c
 
 --- ---- a frame ----
@@ -445,15 +473,22 @@ struct Painted [canvas, app, spot, boxes]
 fn painted[c, a]
     t = colors.theme[a.accent, a.gray, a.appearance]
     sw = swatches[]
+    if narrow[c]
+        return _painted_down[c, a, t, sw]
     g = grid_of[c]
-    spot = Spot[-1, -1, -1]
+    spot = _nowhere[]
     if lory.pointing[c]
         spot = spot_at[g, lory.pointer_x[c], lory.pointer_y[c]]
     c = lory.clear[c, t.page]
     c = card[c, g, sw, 0, a, spot]
     c = card[c, g, sw, 1, a, spot]
     remember['lory_colors.chips', chips_of[t]]
-    shown = gui.show_at[c, preview_of[a, said_of[sw, spot]], 24.0, 24.0, 300.0, look_of[t]]
+    theme = preview_of[a, said_of[sw, spot]]
+    --- (a window lower than the theme's column scrolls it)
+    tall = lory.height[c] / lory.px[c]
+    if tall lt 700.0
+        theme = gui.scroll['theme', max[120.0, tall - 48.0], [theme]]
+    shown = gui.show_at[c, theme, 24.0, 24.0, 300.0, look_of[t]]
     told = shown.events
     i = 0
     while i lt len[told]
@@ -470,6 +505,44 @@ fn painted[c, a]
                 a = named[a, sw.names[let_go.row]]
         i = i + 1
     Painted[shown.canvas, a, spot, shown.boxes]
+
+--- such a frame in a narrow window: the theme's column, and the cards
+--- under it as a control drawn in the tree's own pass, all scrolled (what
+--- the pointer is over is said a frame late: the column is drawn first)
+fn _painted_down[c, a, t, sw]
+    s = lory.px[c]
+    room = max[120.0, lory.width[c] / s - 48.0]
+    remember['lory_colors.chips', chips_of[t]]
+    remember['lory_colors.cards', a]
+    was = recall['lory_colors.spot', _nowhere[]]
+    cards = gui.drawn['cards', 0.0, 0.0, cards_tall[room], cards_painted]
+    --- (a finger drawn up or down over them scrolls the page)
+    cards.opts['pans'] = 'y'
+    theme = gui.row[[gui.sized[preview_of[a, said_of[sw, was]], min[_card_w[], room]]]]
+    tree = gui.scroll['page', max[120.0, lory.height[c] / s - 24.0], [theme, cards, gui.space[14.0]]]
+    shown = gui.show_at[lory.clear[c, t.page], tree, 24.0, 24.0, room, look_of[t]]
+    for e in shown.events
+        if e.id eq 'cards' and e.act eq 'name'
+            a = named[a, e.words]
+        a = applied[a, e]
+    Painted[shown.canvas, a, recall['lory_colors.spot', _nowhere[]], shown.boxes]
+
+--- the cards' painter: both in the control's box, the swatch or the name
+--- under the pointer marked, and a press on a scale's name told
+fn cards_painted[d]
+    a = recall['lory_colors.cards', fresh[]]
+    sw = swatches[]
+    g = grid_in[d.x, d.y, d.w / d.s, d.s]
+    under = spot_at[g, d.x + d.px, d.y + d.py]
+    spot = _nowhere[]
+    if d.hover
+        spot = under
+    remember['lory_colors.spot', spot]
+    d.c = card[d.c, g, sw, 0, a, spot]
+    d.c = card[d.c, g, sw, 1, a, spot]
+    if d.pressed and under.card gte 0 and under.row lt 31 and under.place lt 0
+        d = gui.tell[d, 'name', sw.names[under.row], 0.0]
+    d
 
 --- the page's frame: the app recalled, drawn and answered, and kept
 fn draw[frame]
@@ -608,6 +681,48 @@ test the_pointer_over_a_swatch_says_what_it_is[]
     named_spot.place eq -1
     said_of[swatches[], named_spot][1] eq 'Press to make it the theme\'s gray.'
     spot_at[g, 2.0, 2.0].card eq -1
+
+--- a phone's window, as its page hands it: `ratio` drawing pixels to a CSS
+--- pixel
+fn _phone[ratio, given, pointers]
+    json['{"t": 0, "width": `375 * ratio`, "height": `667 * ratio`, "ratio": `ratio`, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": `375 * ratio`, "height": `667 * ratio`, "projection": [], "camera": []}], "input": `given`, "pointers": `pointers`, "controllers": [], "said": []}']
+
+--- on a phone the cards stand under the theme's column, each as wide as
+--- the page; scrolled to, a swatch is read and a scale's name themes with
+--- it there too
+test on_a_phone_the_cards_stand_under_the_theme_and_answer_as_beside_it[]
+    for ratio in [1, 3]
+        gui.unfocus[]
+        first = painted[lory.begin[_phone[ratio, _press_at[1.0, 1.0], '[]']], fresh[]]
+        for id in keys[first.boxes]
+            b = first.boxes[id]
+            if len[b] eq 4
+                assert[b[0] gte 0.0 and b[0] + b[2] lte 375.0, id]
+        first.boxes['cards'][1] gt first.boxes['press'][1]
+        --- (turned until the cards' top is at the window's)
+        turn = first.boxes['cards'][1] - 24.0
+        x = 180.0 * ratio
+        wheel = '[{"type": "wheel", "x": `x`, "y": `100.0 * ratio`, "dx": 0, "dy": `turn`}]'
+        second = painted[lory.begin[_phone[ratio, wheel, '[]']], first.app]
+        b = second.boxes['cards']
+        g = grid_in[b[0] * ratio, b[1] * ratio, b[2], 0.0 + ratio]
+        g.across eq 0.0 and g.down gt 0.0
+        blue = _row_of['blue']
+        x = swatch_x[g, 0, 8] + 3.0
+        y = row_y[g, blue] + 3.0
+        third = painted[lory.begin[_phone[ratio, '[]', _standing[x, y]]], second.app]
+        third.spot.card eq 0 and third.spot.row eq blue and third.spot.place eq 8
+        x = card_x[g, 0] + (_inset[] + 10.0) * g.u
+        y = row_y[g, _row_of['grass']] + 6.0 * g.u
+        p = painted[lory.begin[_phone[ratio, _press_at[x, y], _standing[x, y]]], third.app]
+        p.app.accent eq 'grass'
+        p.app.family eq 'greens'
+        painted[lory.begin[_phone[ratio, '[{"type": "wheel", "x": `x`, "y": `100.0 * ratio`, "dx": 0, "dy": -9000}]', '[]']], p.app]
+    --- (the dark card's rows are found in their own place)
+    g = grid_in[0.0, 0.0, 327.0, 1.0]
+    spot = spot_at[g, swatch_x[g, 1, 2] + 3.0, row_y[g, 4, which = 1] + 3.0]
+    spot.card eq 1 and spot.row eq 4 and spot.place eq 2
+    cards_tall[327.0] eq (2.0 * _card_h[] + _card_gap[]) * 327.0 / _card_w[]
 
 test alpha_steps_are_drawn_over_checkers_when_asked[]
     a = fresh[]
