@@ -27,10 +27,10 @@ Escape closes the top layer.
 | Text field and text area | Typed in at a caret, with selection, copy and paste; text, password or number |
 | Slider | Dragged, or stepped by the arrows, Page Up and Down, Home and End |
 | Toggle and checkbox | A switch and a ticked box; a checkbox may be mixed |
-| Radio group, tabs, select | One choice of several, chosen by press or arrows |
+| Radio group, tabs, select | One choice of several, chosen by press or arrows; tabs with no room beside the others go on to the next line |
 | Disclosure | A summary that shows and hides what follows it |
 | Progress bar | Determinate, or going on with no known end |
-| Table | Rows of text under a header, a row chosen by press |
+| Table | Rows of text under a header, a row chosen by press; in a place narrower than its columns it goes by sideways |
 | Drawn control | A box your program paints in the tree's own pass, pressed, dragged and keyed like any other |
 | Layer | Anything drawn over the rest: placed against a control or at a place of the page |
 | Dropdown | A button that opens a panel under it |
@@ -52,10 +52,31 @@ layer the reader may dismiss closes on Escape or a press outside it, and
 tells how it was closed. A focused layer takes the focus as it opens and
 gives it back as it closes.
 
+The page a layer keeps to is the whole canvas. A program that draws several
+pages on one canvas, or shows a part of a longer one, names each one's own
+place in `gui.show_at`'s `within` (left, top, width and height), and a
+select's choices, a menu or a tip stay in it.
+
 Controls can be moved, faded or scaled as they are drawn (`gui.moved`,
-`gui.faded`, `gui.scaled`); the pointer finds them where they are drawn,
-which is what `lory.motion`'s tweens and springs drive. A disabled control
-is dimmed and passed over by Tab and the pointer.
+`gui.faded`, `gui.scaled`), which is what `lory.motion`'s tweens and
+springs drive. The pointer finds a moved control where it is drawn, and a
+scaled one where it stands at its own size. A disabled control is dimmed
+and passed over by Tab and the pointer; `shown.boxes` says so beside its
+box (`off:<its id>`), for a program that finds the presses itself.
+
+## In a narrow place
+
+A control is never wider than the place it stands in, so a page made for a
+window fits a phone. A field, a slider or a select takes the column's
+width. The words of a button, a toggle, a checkbox, a choice, an entry or a
+summary go on in lines, and so do a header's controls, tabs and what stands
+in a row made with `wrap = true`. A table goes by sideways. A row that does
+not wrap keeps its controls beside one another at their own widths.
+
+`gui.sized` asks a control to be a width, and `gui.filling` gives it what
+is left of its row's line (240 CSS pixels at the least, or a line of its
+own). A drawn control or an area of no width takes the width of its column,
+or fills its row's line the same way.
 
 ## Themes
 

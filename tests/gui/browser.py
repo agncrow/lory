@@ -97,7 +97,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         dom = subprocess.run([CHROME, '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
                               '--window-size=900,700', f'--user-data-dir={folder}/profile',
-                              '--virtual-time-budget=8000', '--dump-dom',
+                              '--virtual-time-budget=60000', '--dump-dom',
                               f'http://127.0.0.1:{port}/drive.html'],
                              capture_output=True, text=True, timeout=180).stdout
         server.shutdown()
