@@ -187,17 +187,23 @@ class Headset(play.Player):
     """A drawn page of one control, stood in for: what a press or a key of it sends."""
 
     def __init__(self, tag, value, **more):
-        self.at, self.tag, self.told, self.more, self.said = value, tag, value, more, []
+        self.at, self.tag, self.told, self.more, self.said, self.open = value, tag, value, more, [], False
 
     def js(self, code, timeout=60):
         return True
 
     def drawn_own(self, eid, label, kinds):
-        return {'toggle': 't:1', 'radio': 'c:1', 'slider': 'r:1'}[self.tag], 'by its target'
+        return {'toggle': 't:1', 'radio': 'c:1', 'slider': 'r:1', 'select': 's:1'}[self.tag], 'by its target'
 
     def drawn_audit(self):
-        return {'nodes': [{'key': 1, 'up': -1, 'id': 'h-it', 'node': 'control', 'tag': self.tag, 'words': 'It', 'lo': str(self.more.get('lo', ''))}],
-                'targets': [{'id': 'c:1:%d' % i, 'name': x} for i, x in enumerate(self.more.get('items', []))]}
+        items = list(enumerate(self.more.get('items', [])))
+        targets = [{'id': 'c:1:%d' % i, 'name': x} for i, x in items]
+        if self.tag == 'select':
+            # (a button that reads as a choice does, the select, and what its open list shows)
+            targets = [{'id': 'p:9', 'name': 'grid'}, {'id': 's:1', 'name': 'It'}]
+            targets += [{'id': 'choices:s:1:%d' % i, 'name': x} for i, x in items if self.open and abs(i - self.more['items'].index(self.at)) < 5]
+        return {'nodes': [{'key': 1, 'up': -1, 'id': 'h-it', 'node': 'control', 'tag': self.tag, 'words': 'It %s' % self.at if self.tag == 'select' else 'It', 'lo': str(self.more.get('lo', ''))}],
+                'targets': targets}
 
     def drawn_told(self, eid):
         return str(self.told)
@@ -218,8 +224,19 @@ class Headset(play.Player):
             self.tell(not self.at)
         if self.tag == 'radio':
             self.tell(self.more['items'][int(name.split(':')[2])])
+        if self.tag == 'select':
+            self.open = name == 's:1'
+            if name.startswith('choices:'):
+                self.tell(self.more['items'][int(name.split(':')[3])])
 
     def drawn_key(self, key):
+        if self.tag == 'select':
+            if key == 'Escape':
+                self.open = False
+            else:
+                items = self.more['items']
+                self.tell(items[max(0, min(len(items) - 1, items.index(self.at) + (1 if key == 'ArrowDown' else -1)))])
+            return
         lo, hi, step = (self.more[k] for k in ('lo', 'hi', 'step'))
         self.tell(lo if key == 'Home' else min(hi, self.at + step))
 
@@ -247,6 +264,27 @@ class InTheHeadset(unittest.TestCase):
             deaf = Headset('radio', 'list', items=['list', 'grid'])
             deaf.tell = lambda value: None
             self.assertFalse(deaf.drawn_enter('h-it', 'It', 'grid').get('nothing_to_send'))
+
+    def test_a_drop_downs_choice_is_pressed_in_its_own_list(self):
+        with mock.patch.object(play.time, 'time', side_effect=range(0, 10000)):
+            pl = Headset('select', 'list', items=['list', 'grid'])
+            did = pl.drawn_enter('h-it', 'It', 'grid')
+            self.assertEqual((pl.at, pl.open, did.get('nothing_to_send')), ('grid', False, None), did)
+            self.assertIn('choices:s:1:1', did['how'])
+            # (one that is on is pressed too, and says nothing)
+            pl = Headset('select', 'grid', items=['list', 'grid'])
+            self.assertTrue(pl.drawn_enter('h-it', 'It', 'grid').get('nothing_to_send'))
+            deaf = Headset('select', 'list', items=['list', 'grid'])
+            deaf.tell = lambda value: None
+            self.assertFalse(deaf.drawn_enter('h-it', 'It', 'grid').get('nothing_to_send'))
+            # (sixty choices, of which its list shows a few: the last and the first are reached all the same)
+            for was, value in ((30, 'x59'), (30, 'x0'), (0, 'x40'), (3, 'x3')):
+                pl = Headset('select', 'x%d' % was, items=['x%d' % i for i in range(60)])
+                did = pl.drawn_enter('h-it', 'It', value)
+                self.assertEqual((pl.at, pl.open), (value, False), did)
+            pl = Headset('select', 'x3', items=['x%d' % i for i in range(9)])
+            self.assertRaises(play.Played, pl.drawn_enter, 'h-it', 'It', 'x77')
+            self.assertFalse(pl.open)
 
 
 if __name__ == '__main__':

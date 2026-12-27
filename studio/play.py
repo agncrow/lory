@@ -760,6 +760,12 @@ class Player(conform.Held):
                 return None
             self.js('__sw.frames(3)')
 
+    def drawn_shows(self, eid, label):
+        """The choice a drawn select shows (its first, where the app chose none for it), '' where it is
+        not drawn."""
+        words = [s.get('words') for s in self.subtree(self.drawn_audit(), eid) or [] if s['node'] == 'control' and s.get('tag') == 'select']
+        return without_label(words[0], label) if words else ''
+
     def drawn_told(self, eid):
         """The value the app gave the control of an element in the last whole tree it sent (the audit
         does not carry a choice's), None where it gave none."""
@@ -793,30 +799,36 @@ class Player(conform.Held):
         if kind == 'f' and re.match(r'^\d\d:\d\d$', str(value)) and any(x['node'] == 'control' and x.get('type') == 'time' for x in self.subtree(self.drawn_audit(), eid) or []):
             return self.drawn_clock(eid, label, name, how, str(value))
         if kind == 's':
-            # (a select: opened, then its choice pressed by its words)
+            # (a select: opened, then its choice pressed, the one of its own list that reads the value,
+            # since a button or another control of the page may read the same)
+            want, stood = said_as(value), self.drawn_shows(eid, label) == said_as(value)
             self.drawn_hit(name)
-            if self.js('__sw.until(() => drawn_named(%s), 1500)' % json.dumps(str(value))):
-                self.drawn_hit(str(value))
-                return {'how': 'select opened %s, “%s” pressed' % (how, value)}
-            # (its choices open over the page, Lory's, and the drawn page names none of them: chosen by
-            # the arrows, as a reader with the focus on it does, down and then up until it sends the
-            # value; then Escape shuts them)
-            want = said_as(value)
-            for key in ['ArrowDown'] * 12 + ['ArrowUp'] * 24:
+            of_list = 'choices:%s:' % tid
+            self.js('__sw.until(() => __sw.targets().some((t) => t.id.startsWith(%s)), 1500)' % json.dumps(of_list))
+            one = next((t for t in self.drawn_audit()['targets'] if t['id'].startswith(of_list) and t['name'] == want), None)
+            if one:
                 n0 = self.sent_count()
-                self.drawn_key(key)
-                self.js("__sw.until(() => (window.__played_sent || []).length > %d, 600)" % n0)
-                got = self.sent_since(n0)
-                if any(said_as(g.get('value')) == want for g in got):
-                    self.drawn_key('Escape')
-                    return {'how': 'select opened %s, “%s” chosen by the arrows (it names no choice)' % (how, value)}
+                self.drawn_hit(one['id'])
+                if self.drawn_sends(n0) is None and stood:
+                    # (it stands on it: a press of the choice that is on tells the app nothing)
+                    return {'how': 'select opened %s, “%s” chosen already' % (how, value), 'nothing_to_send': True}
+                return {'how': 'select opened %s, its choice “%s” pressed, its target %s' % (how, value, one['id'])}
+            # (a list longer than its panel has room for shows, and tells, those near the one that is
+            # on: one out of sight is chosen by the arrows, as a reader with the focus on it does, down
+            # and then up until it sends the value; then Escape shuts them. At an end of the list an
+            # arrow sends nothing: three in a row that do not are the end, one may be a slow page)
+            for key in ('ArrowDown', 'ArrowUp'):
+                quiet, turns = 0, 0
+                while quiet < 3 and turns < 500:
+                    n0 = self.sent_count()
+                    self.drawn_key(key)
+                    self.js("__sw.until(() => (window.__played_sent || []).length > %d, 600)" % n0)
+                    got = self.sent_since(n0)
+                    if any(said_as(g.get('value')) == want for g in got):
+                        self.drawn_key('Escape')
+                        return {'how': 'select opened %s, “%s” chosen by the arrows (it is not among the choices its list shows)' % (how, value)}
+                    quiet, turns = 0 if got else quiet + 1, turns + 1
             self.drawn_key('Escape')
-            # (a select that shows the value already and names no choice, its one choice shown while it
-            # holds none (Access's table, where the page takes nothing chosen as its first): left as it
-            # is, as a reader leaves it, since no arrow sends what it shows)
-            shows = [s.get('words') for s in self.subtree(self.drawn_audit(), eid) or [] if s['node'] == 'control' and s.get('tag') == 'select']
-            if shows and without_label(shows[0], label) == said_as(value):
-                return {'how': 'select opened %s, showing “%s” already and naming no choice, left as it is' % (how, value), 'nothing_to_send': True}
             raise Played('its select opened, but no choice reads “%s”, and its arrows never chose it' % value)
         if kind == 't':
             # (the tree does not tell how it stands: one that stood as wanted already is off it now, and
