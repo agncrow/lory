@@ -31,7 +31,11 @@ use math
 --- (`mono`: whether words were asked in the monospace face, whose atlas
 --- is then made too, of the same characters, and held as the font's is:
 --- `masked`, `mglyphs`, `msize` …)
-struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits, mono, masked, mglyphs, msize, mascent, mdescent, mpad, mspread, maw, mah]
+--- (`rests`: the hand whose ray was last told as resting on the drawing,
+--- '' for none, and where it was)
+struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw, ah, last, pressing, audit, audits, mono, masked, mglyphs, msize, mascent, mdescent, mpad, mspread, maw, mah, rests]
+
+struct Resting [hand, x, y]
 
 --- what happened since the last frame, one event: `on` says what
 --- (`down`, `move`, `up`, `leave`, `wheel`, `key`, `keyup`, `text`,
@@ -42,7 +46,9 @@ struct Held [made, asked, chars, glyphs, size, ascent, descent, pad, spread, aw,
 --- (`trackpad`) or a wheel's notch (`mouse`); a pinch is a wheel with Ctrl,
 --- and with Shift a mouse's goes across (`dx`), whichever the browser.
 --- A headset's ray is where the hand that pressed its trigger points, its
---- `id` the hand (`left`, `right`), and moves in each frame it is held
+--- `id` the hand (`left`, `right`), and moves in each frame it is held; the
+--- one that is the pointer moves as a mouse does with none held, told each
+--- time it has gone a pixel, and leaves where it points past the drawing
 struct Ev [on, x, y, button, dx, dy, key, code, words, shift, ctrl, alt, meta, device, id]
 
 --- one frame being drawn: its size and views, its input, the vertices so
@@ -150,7 +156,7 @@ fn _first_chars[]
     ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_abcdefghijklmnopqrstuvwxyz{|}~·•–—…°×÷±≤≥←→↑↓✓✕▲▼€£¥‘’“”‹›«»●○◀▶◆■□★☆⏎⇧⌫'
 
 fn _fresh[]
-    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, [], false, slice[[''], 0, 0], false, false, map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+    Held[false, false, _first_chars[], map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, [], false, slice[[''], 0, 0], false, false, map['?' = [0.0, 0.0, 0.0, 0.0, 0.0]], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, Resting['', 0.0, 0.0]]
 
 --- ---- colours ----
 
@@ -234,6 +240,16 @@ fn _flag[v]
 
 fn _no_event[]
     Ev['', 0.0, 0.0, 0, 0.0, 0.0, '', '', '', false, false, false, false, '', '']
+
+--- what a hand's ray does (`move`, `leave`) at (x, y) of the drawing
+fn _rays_event[on, hand, x, y]
+    ev = _no_event[]
+    ev.on = on
+    ev.device = 'ray'
+    ev.id = hand
+    ev.x = x
+    ev.y = y
+    ev
 
 --- one event the page described, by what it is: each kind of event
 --- carries its own fields, so each is read only where it is there
@@ -358,8 +374,9 @@ fn _begun[frame, r]
     --- trigger is held on it, or else the right hand's, or the first that
     --- meets it)
     hits = map['' = [-1.0, -1.0]]
+    best = 0
+    pointer = ''
     if c.xr
-        best = 0
         for ctl in frame.controllers
             hand = '`ctl.hand`'
             hit = _ray_hit[c, ctl]
@@ -371,6 +388,7 @@ fn _begun[frame, r]
                 claim = 3
             if (hit[0] gte 0.0 or claim eq 3) and claim gt best
                 best = claim
+                pointer = hand
                 c.px = hit[0]
                 c.py = hit[1]
                 c.there = hit[0] gte 0.0
@@ -379,13 +397,18 @@ fn _begun[frame, r]
             --- move, as a mouse's or a finger's is, so what is dragged by
             --- them is dragged by a ray)
             if claim eq 3 and hit[0] gte 0.0
-                ev = _no_event[]
-                ev.on = 'move'
-                ev.device = 'ray'
-                ev.id = hand
-                ev.x = hit[0]
-                ev.y = hit[1]
-                evs = push[evs, ev]
+                evs = push[evs, _rays_event['move', hand, hit[0], hit[1]]]
+                held.rests = Resting[hand, hit[0], hit[1]]
+    --- (nor does the page tell where a ray goes with no trigger held: what
+    --- opens or lights up as a mouse moves onto it, a tooltip, a menu's
+    --- entry, a chart's crosshair, is told of it as of a mouse's move)
+    was = held.rests
+    if best in [1, 2] and (was.hand ne pointer or abs[c.px - was.x] + abs[c.py - was.y] gte 1.0)
+        evs = push[evs, _rays_event['move', pointer, c.px, c.py]]
+        held.rests = Resting[pointer, c.px, c.py]
+    if best eq 0 and was.hand ne ''
+        evs = push[evs, _rays_event['leave', was.hand, -1.0, -1.0]]
+        held.rests = Resting['', 0.0, 0.0]
     for j in frame.input
         ev = _event[j]
         if ev.device eq 'ray'
@@ -1967,9 +1990,8 @@ test a_ray_is_held_where_its_own_hand_points_until_it_is_let_go[]
     left = _a_hand_at['left', 100.0, 200.0]
     down = _a_trigger['down', 'left']
     c = _a_ray_frame['[`down`]', '[]', '[`left`, `right`]']
-    len[events[c]] eq 1
-    abs[events[c][0].x - 100.0] lt 0.001
-    abs[events[c][0].y - 200.0] lt 0.001
+    --- (the right hand's ray, the pointer until then, was told first)
+    _told_of[c] eq 'move right 700 300, down left 100 200'
     abs[pointer_x[c] - 100.0] lt 0.001
     pressed[c]
     end[c]
@@ -1999,11 +2021,54 @@ test a_ray_is_held_where_its_own_hand_points_until_it_is_let_go[]
     --- (let go, the right hand's ray is the pointer again)
     c = _a_ray_frame['[]', '[]', '[`left`, `right`]']
     abs[pointer_x[c] - 700.0] lt 0.001
-    len[events[c]] eq 0
+    end[c]
     --- (a session that ends with a trigger held leaves none held)
     c = _a_ray_frame['[`down`]', '[]', '[`left`]']
     end[c]
     not pressed[_a_frame[]]
+
+--- the frame's events in words: what, whose, and where
+fn _told_of[c]
+    out = slice[[''], 0, 0]
+    for ev in events[c]
+        x = int[round[ev.x]]
+        y = int[round[ev.y]]
+        out = push[out, '`ev.on` `ev.id` `x` `y`']
+    join[out, ', ']
+
+--- the ray that is the pointer is told as a mouse is while no trigger is
+--- held: moving where it goes, a pixel or more, and leaving as it points
+--- past the panel, once
+test a_ray_at_rest_moves_and_leaves_as_a_mouse_does[]
+    --- (a screen's frame first, which holds no trigger)
+    end[_a_frame[]]
+    told = slice[[''], 0, 0]
+    hands = [_a_hand_at['right', 700.0, 300.0], _a_hand_at['right', 700.0, 300.0], _a_hand_at['right', 700.4, 300.4], _a_hand_at['right', 701.0, 301.0], _a_hand_at['right', 1400.0, 300.0], _a_hand_at['right', 1500.0, 300.0], _a_hand_at['right', 701.0, 301.0]]
+    for hand in hands
+        c = _a_ray_frame['[]', '[]', '[`hand`]']
+        told = push[told, _told_of[c]]
+        end[c]
+    told eq ['move right 700 300', '', '', 'move right 701 301', 'leave right -1 -1', '', 'move right 701 301']
+    --- (the other hand's, where the first points at nothing)
+    left = _a_hand_at['left', 100.0, 200.0]
+    away = _a_hand_at['right', 1400.0, 300.0]
+    c = _a_ray_frame['[]', '[]', '[`away`, `left`]']
+    _told_of[c] eq 'move left 100 200'
+    end[c]
+    --- (a hand's trigger let go elsewhere: where the pointer is again is
+    --- told, though it had not moved)
+    right = _a_hand_at['right', 700.0, 300.0]
+    up = _a_trigger['up', 'left']
+    down = _a_trigger['down', 'left']
+    said = for given in ['[]', '[`down`]', '[]', '[`up`]', '[]', '[]']
+        c = _a_ray_frame[given, '[]', '[`right`, `left`]']
+        end[c]
+        _told_of[c]
+    said eq ['move right 700 300', 'down left 100 200', 'move left 100 200', 'move left 100 200, up left 100 200', 'move right 700 300', '']
+    --- (the controllers put down)
+    c = _a_ray_frame['[]', '[]', '[]']
+    _told_of[c] eq 'leave right -1 -1'
+    end[c]
 
 --- a mouse left over the page when the headset was put on is no pointer
 --- beside a ray, whichever hand holds the one controller

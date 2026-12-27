@@ -622,8 +622,9 @@ fn tip_open[]
 --- on it `delay` ms opens it (at once while another has just been open),
 --- the focus coming to it by the keys opens it at once; it closes as the
 --- pointer leaves (unless on its way to the tip: `hoverable`), a press on
---- the control, Escape, and the focus leaving. Words longer than the page
---- is wide stand in lines
+--- the control, Escape, and the focus leaving. A pointer that was never on
+--- it leaves one the keys opened as it is. Words longer than the page is
+--- wide stand in lines
 fn tooltip[c, n, words, side = 'top', gap = 5.0, delay = 700.0, hoverable = true]
     tips = _tips[]
     id = n.id
@@ -685,6 +686,18 @@ fn _tip_closed[tips, clock]
     tips.grace = slice[[0.0], 0, 0]
     tips
 
+--- the pointer gone from the control, or from the page: its tip waits no
+--- more, and it may open again
+fn _tip_left[tips, id]
+    if tips.over eq id
+        tips.over = ''
+        tips.moved = false
+        if tips.downed eq id
+            tips.downed = ''
+        if tips.waiting eq id
+            tips.waiting = ''
+    tips
+
 --- a probe at a corner of a control with a tooltip: the first keeps its
 --- top left, the second its box, and answers the pointer while its tip is
 --- closed: moving onto it (not a touch), it opens at once or waits its
@@ -730,13 +743,10 @@ fn _tip_probed[d]
                 else
                     tips = _tip_opened[tips, id, clock]
                     tips.why = 'pointer'
-            if not inside and tips.over eq id
-                tips.over = ''
-                tips.moved = false
-                if tips.downed eq id
-                    tips.downed = ''
-                if tips.waiting eq id
-                    tips.waiting = ''
+            if not inside
+                tips = _tip_left[tips, id]
+        if e.on eq 'leave' and e.device ne 'touch'
+            tips = _tip_left[tips, id]
     if tips.waiting eq id and clock - tips.waiting_at gte delay
         tips = _tip_opened[tips, id, clock]
         tips.why = 'pointer'
@@ -750,7 +760,8 @@ fn _tip_probed[d]
 --- an open tooltip: its words on the ink's ground; it keeps its box, and
 --- answers the pointer while it is open: off the control and the tip, it
 --- closes, unless on its way between them, inside their grace (where
---- `hoverable`); a press on the control, and Escape, close it
+--- `hoverable`) — one the keys opened only once the pointer has been
+--- there; a press on the control, and Escape, close it
 fn _bubble[d]
     clock = lory.time[d.c]
     if not clock.ok
@@ -778,12 +789,16 @@ fn _bubble[d]
             if e.on eq 'down' and on_trigger
                 tips.downed = id
                 tips = _tip_closed[tips, clock]
+            if e.on eq 'leave' and e.device ne 'touch' and tips.why eq 'pointer'
+                --- (gone from the page, which hears no more of it)
+                tips = _tip_closed[tips, clock]
             if e.on eq 'move' and e.device ne 'touch' and tips.open eq id
                 if on_trigger or on_tip
                     tips.grace = slice[[0.0], 0, 0]
-                else
+                    tips.why = 'pointer'
+                else if tips.why eq 'pointer'
                     if len[tips.grace] eq 0
-                        if hoverable and tips.why eq 'pointer'
+                        if hoverable
                             --- (leaving the control toward the tip, or the
                             --- tip toward the control)
                             target = box
@@ -797,11 +812,8 @@ fn _bubble[d]
                     if len[tips.grace] gt 0
                         if not menus.inside_polygon[x, y, tips.grace]
                             tips = _tip_closed[tips, clock]
-                if not on_trigger and tips.over eq id
-                    tips.over = ''
-                    tips.moved = false
-                    if tips.downed eq id
-                        tips.downed = ''
+                if not on_trigger
+                    tips = _tip_left[tips, id]
     remember['lory.overlays.tips', tips]
     menus._scaling_met[d]
     c = d.c
@@ -1825,6 +1837,68 @@ test a_tooltip_waits_700_ms_skips_the_wait_for_300_ms_and_a_press_closes_it[]
     _tips_page[6780.0, '[]']
     _focus_now[] eq 'italic'
     tip_open[] eq 'italic'
+
+--- the pointer gone from the page, which tells no move past its edge: a
+--- tip that waits does not open, and an open one closes
+test a_tooltip_goes_with_the_pointer_that_leaves_the_page[]
+    _begun[]
+    gone = _one_event['leave', 40.0, -3.0, 'mouse']
+    _tips_page[4000.0, '[]']
+    _tips_page[4016.0, _move[40.0, 40.0]]
+    _tips_page[4100.0, gone]
+    _tips_page[4732.0, '[]']
+    tip_open[] eq ''
+    _tips_page[5000.0, _move[40.0, 40.0]]
+    _tips_page[5700.0, '[]']
+    tip_open[] eq 'bold'
+    _tips_page[5716.0, gone]
+    tip_open[] eq ''
+    --- (one the keys opened stays, and stays as the pointer moves
+    --- elsewhere; it goes with a pointer that has been on it)
+    _tips_page[5732.0, _typed_key['Tab']]
+    _tips_page[5748.0, '[]']
+    tip_open[] eq 'bold'
+    _tips_page[5764.0, gone]
+    tip_open[] eq 'bold'
+    _tips_page[5780.0, _move[600.0, 500.0]]
+    _tips_page[5796.0, _move[610.0, 505.0]]
+    tip_open[] eq 'bold'
+    _tips_page[5812.0, _move[40.0, 40.0]]
+    tip_open[] eq 'bold'
+    _tips_page[5828.0, _move[600.0, 500.0]]
+    _tips_page[5844.0, _move[610.0, 505.0]]
+    tip_open[] eq ''
+
+--- a headset's frame of the tips' and the hover card's page, its ray at
+--- rest on a place of it
+fn _ray_page[t, x, y]
+    unit = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]'
+    c = lory.begin[json['{"t": `t`, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": [], "pointers": [], "controllers": [{"hand": "right", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}], "said": []}']]
+    shown = gui.show[c, gui.column[[tooltip[c, gui.button['bold', 'Bold'], 'Bold (Ctrl+B)'], hover_card[c, 'profile', '@lory_site', [gui.text['Lory']]]], gap = 120.0]]
+    lory.end[c]
+    shown
+
+--- in a headset a ray resting on a control, no trigger pulled, opens its
+--- tip or its card as a mouse does, and closes them as it goes
+test a_ray_at_rest_opens_a_tip_and_a_card[]
+    _begun[]
+    boxes = _ray_page[4000.0, 900.0, 500.0].boxes
+    b = boxes['bold']
+    p = boxes['profile']
+    _ray_page[4016.0, b[0] + 5.0, b[1] + 5.0]
+    _ray_page[4700.0, b[0] + 5.0, b[1] + 5.0]
+    tip_open[] eq ''
+    _ray_page[4716.0, b[0] + 5.0, b[1] + 5.0]
+    tip_open[] eq 'bold'
+    _ray_page[4732.0, p[0] + 5.0, p[1] + 5.0]
+    _ray_page[4748.0, p[0] + 5.0, p[1] + 5.0]
+    tip_open[] eq ''
+    _ray_page[5448.0, p[0] + 5.0, p[1] + 5.0]
+    card_open['profile']
+    --- (the ray past the panel's edge)
+    _ray_page[5464.0, 1400.0, 500.0]
+    _ray_page[5780.0, 1400.0, 500.0]
+    not card_open['profile']
 
 --- the grace on the way to a tip: the side a box was left by, the two
 --- points 5 CSS pixels either side of the exit stepped back into it, and
