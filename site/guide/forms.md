@@ -81,7 +81,10 @@ fn draw[frame]
 sys.frames[draw]
 ```
 
-`a.form.sent` is true on the frame the form passes its rules. For a
+`a.form.sent` is true on the frame the form passes its rules. A group
+ticked apart (`checkbox_cards`, a `toggle_group` of several) holds the
+values ticked with commas between them, as the rule `minCount[2]` counts
+them. For a
 Markdown editor, keep `editors.notes_of[text]` in your record, draw
 `editors.markdown_editor['about', notes]` and bring it up to date with
 `editors.markdown_after['about', notes, shown]`.
