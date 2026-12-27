@@ -5494,35 +5494,38 @@ fn show_of[flows, id]
 --- condition says so (unless-empty). The input may hold words where the
 --- column holds numbers (a select of a table's keys, a field typed in):
 --- they are read as one, and words that say none keep no row; a yes or no
---- is kept as the words true and false
+--- the same, which design.rows keeps as one. (The lines name nothing of
+--- their own: a page's input may have any name, `n-count` too)
 fn cond_lines[c, holds, kept]
     bt = '\`'
     p = 'p_`named[c.source, kept]`'
     said = '\'`bt``p``bt`\''
     held = col_code['f', c.column]
     pad = ''
+    says_one = ''
+    one = ''
+    if holds eq 'whole'
+        says_one = 'int[`said`].ok'
+        one = 'table_rows.whole_or[`said`, 0]'
+    else if is_number_kind[holds]
+        says_one = 'float[`said`].ok'
+        one = 'table_rows.number_or[`said`, 0.0]'
+    else if holds eq 'yes-no'
+        says_one = '`said` in [\'true\', \'false\']'
+        one = '(`said` eq \'true\')'
     lines = no_texts[]
     if c.unless_empty
         pad = '    '
-        if is_number_kind[holds] or holds eq 'yes-no'
+        if one ne ''
             lines = push[lines, '    if `said` ne \'\'']
         else
             lines = push[lines, '    if `p` ne \'\'']
-    if is_number_kind[holds]
-        reads = 'float'
-        if holds eq 'whole'
-            reads = 'int'
-        tail = sub[c.column, '[^A-Za-z0-9_]', '_']
-        n = 'n_`tail`'
-        lines = push[lines, '    `pad``n` = `reads`[`said`]']
-        lines = push[lines, '    `pad`if `n`.ok']
-        lines = push[lines, '    `pad`    f = f[`held` eq `n`]']
-        lines = push[lines, '    `pad`else']
-        lines = push[lines, '    `pad`    f = head[f, 0]']
-        return lines
-    if holds eq 'yes-no'
-        p = said
-    return push[lines, '    `pad`f = f[`held` eq `p`]']
+    if one eq ''
+        return push[lines, '    `pad`f = f[`held` eq `p`]']
+    lines = push[lines, '    `pad`if `says_one`']
+    lines = push[lines, '    `pad`    f = f[`held` eq `one`]']
+    lines = push[lines, '    `pad`else']
+    return push[lines, '    `pad`    f = head[f, 0]']
 
 --- a question as the function that asks it: the table read at `place` (an
 --- expression for its folder), then its conditions, order, limit, columns
@@ -7827,6 +7830,12 @@ fn cell_lit[t, holds]
         if '.' in t
             return t
         return '`t`.0'
+    --- (as design.rows keeps one: a column keeps the kind it was first
+    --- written in, so a page's write over rows of words was refused)
+    if holds eq 'yes-no'
+        if t eq 'true'
+            return 'true'
+        return 'false'
     return lit[t]
 
 --- a table's sample rows as the frame that holds them, written as Crow:
@@ -15992,6 +16001,14 @@ fn kd_code[takes, where, does, shows]
     assert[len[found] eq 0, faults_said[found]]
     return page_code[kd_page[], [fl], kd_sources[], no_samples[], json['{}'], kept_names[], test_kit[], [kd_page[]]]
 
+test a_samples_yes_or_no_is_written_as_a_page_writes_one[]
+    --- (a column keeps the kind it was first written in: over sample rows
+    --- of the words true and false each write of a page was refused, and
+    --- the words are held to no yes or no)
+    sm = Samples['things', 2, ['1', '2', 'Lamp', 'Cup', '3', '', '2.5', '10', 'true', 'false']]
+    sample_frame[sm, kd_sources[][0]] eq 'frame.new[id = [1, 2], name = [\'Lamp\', \'Cup\'], count = [3, 0], price = [2.5, 10.0], live = [true, false]]'
+    cell_lit['', 'yes-no'] eq 'false'
+
 test an_input_starts_as_is_set_to_and_holds_a_value_of_its_own_kind[]
     starts_right = '    - { element: k-word, default: lots }\n    - { element: k-many, default: -7 }\n    - { element: k-on, default: true }\n'
     assert[len[kd_said[starts_right, '', kd_does[], '']] eq 0, faults_said[kd_said[starts_right, '', kd_does[], '']]]
@@ -16028,12 +16045,13 @@ test an_input_starts_as_is_set_to_and_holds_a_value_of_its_own_kind[]
     assert[any_says[odd, 'the group kh of the page k is drawn while k-on holds "open", which is not true or false'], faults_said[odd]]
 
 test a_question_holds_a_column_to_an_input_of_another_kind_as_its_own[]
-    --- (words held to a column of numbers are read as one, a yes or no as
-    --- the words it is kept as; a column of words is held as it was)
+    --- (words held to a column of numbers are read as one, those held to a
+    --- yes or no as one too, which is how design.rows keeps it; a column of
+    --- words is held as it was)
     by_word = kd_code[kd_takes[], '{ column: count, is: k-word, unless-empty: true }, { column: price, is: k-word }', kd_does[], '']
-    assert['    if \'\`p_k_word\`\' ne \'\'\n        n_count = int[\'\`p_k_word\`\']\n        if n_count.ok\n            f = f[f.count eq n_count]\n        else\n            f = head[f, 0]\n    n_price = float[\'\`p_k_word\`\']\n    if n_price.ok\n        f = f[f.price eq n_price]\n    else\n        f = head[f, 0]\n' in by_word, by_word]
+    assert['    if \'\`p_k_word\`\' ne \'\'\n        if int[\'\`p_k_word\`\'].ok\n            f = f[f.count eq table_rows.whole_or[\'\`p_k_word\`\', 0]]\n        else\n            f = head[f, 0]\n    if float[\'\`p_k_word\`\'].ok\n        f = f[f.price eq table_rows.number_or[\'\`p_k_word\`\', 0.0]]\n    else\n        f = head[f, 0]\n' in by_word, by_word]
     by_on = kd_code[kd_takes[], '{ column: live, is: k-on, unless-empty: true }, { column: name, is: k-word, unless-empty: true }', kd_does[], '']
-    assert['    if \'\`p_k_on\`\' ne \'\'\n        f = f[f.live eq \'\`p_k_on\`\']\n    if p_k_word ne \'\'\n        f = f[f.name eq p_k_word]\n' in by_on, by_on]
+    assert['    if \'\`p_k_on\`\' ne \'\'\n        if \'\`p_k_on\`\' in [\'true\', \'false\']\n            f = f[f.live eq (\'\`p_k_on\`\' eq \'true\')]\n        else\n            f = head[f, 0]\n    if p_k_word ne \'\'\n        f = f[f.name eq p_k_word]\n' in by_on, by_on]
     --- (what no value of the input could be is said)
     odd = kd_said[kd_takes[], '{ column: name, is: k-many }, { column: count, is: k-on }, { column: live, is: k-many }', kd_does[], '']
     assert[any_says[odd, 'flow kinds, question all: name holds text, and is held to k-many, which holds a whole number'], faults_said[odd]]
