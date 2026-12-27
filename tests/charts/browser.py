@@ -328,7 +328,8 @@ def columns_of(wide):
 def card_box(wide, tall, n, i):
     columns = columns_of(wide)
     rows = -(-n // columns)
-    top = MARGIN + HEAD + GAP
+    # (the header's words stand under its controls on a narrower page)
+    top = MARGIN + HEAD + (48.0 if wide < 880 else 0.0) + GAP
     w = (wide - 2 * MARGIN - GAP * (columns - 1)) / columns
     h = max(LEAST, (tall - top - MARGIN - GAP * (rows - 1)) / rows)
     return (MARGIN + (i % columns) * (w + GAP), top + (i // columns) * (h + GAP), w, h)
