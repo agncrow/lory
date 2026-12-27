@@ -274,8 +274,11 @@ fn _keys_in[ds, out]
 struct Gone [keys]
 
 --- the keys of nodes that are gone (`were` stood, `stand` do) given back
-fn _let_go[were, stand]
+--- (`by`: the bound controls that stand, there or elsewhere: `_still_bound`)
+fn _let_go[were, stand, by]
     still = map['' = true]
+    for name in keys[by]
+        still['`by[name]`'] = true
     for key in _keys_in[stand, no_ints[]]
         still['`key`'] = true
     gone = no_ints[]
@@ -317,12 +320,13 @@ fn gone_now[]
 --- stood there (`were`): one that is one of those keeps its key, and with
 --- it what the reader did to it here; any other is given a key of its own,
 --- and those gone give theirs back. Which is which is told as the HTML page
---- tells it: a bound control by its binding, wherever it stands now; any
---- other among the children of the node over it, by its `key` or its `id`,
---- else by its turn among those of its kind
-fn _in_place[came, were]
-    stand = _kids_as[came, were, _still_bound[came, were]]
-    gone = _let_go[were, stand]
+--- tells it: a bound control by its binding, wherever it stands now (`by`,
+--- `_still_bound`: of all that one message changes); any other among the
+--- children of the node over it, by its `key` or its `id`, else by its turn
+--- among those of its kind
+fn _in_place[came, were, by]
+    stand = _kids_as[came, were, by]
+    gone = _let_go[were, stand, by]
     out = no_kids[]
     for d in stand
         out = push[out, _keyed[d]]
@@ -350,14 +354,13 @@ fn _bound_in[ds, out]
         out = _bound_in[d.kids, out]
     out
 
---- the bound controls that stand in both, by what they are told by: the
---- key each has
-fn _still_bound[came, were]
+--- the bound controls that stand in both (`_bound_in` of the nodes that
+--- came and of those that stood), by what they are told by: the key each
+--- has
+fn _still_bound[stands, stood]
     out = map['' = 0]
-    stood = _bound_in[were, map['' = 0]]
-    if len[keys[stood]] lt 2
+    if len[keys[stood]] lt 2 or len[keys[stands]] lt 2
         return out
-    stands = _bound_in[came, map['' = 0]]
     for name in keys[stood]
         if name in stands and stood[name] gt 0 and stands[name] gte 0
             out[name] = stood[name]
@@ -802,7 +805,8 @@ fn _spotted[d, path, found]
 --- stands where it stood is the one it was (`_in_place`); a page left for
 --- another is let go first (`left`)
 fn read_tree[h, m]
-    for d in _in_place[[_bare_sure[m.tree]], [h.root]]
+    came = [_bare_sure[m.tree]]
+    for d in _in_place[came, [h.root], _still_bound[_bound_in[came, map['' = 0]], _bound_in[[h.root], map['' = 0]]]]
         h.root = d
     h.spots = spots_of[h.root]
     if m.head.ok and m.head.title.ok
@@ -815,7 +819,7 @@ fn read_tree[h, m]
 --- the tree held let go, its page left for another: what the reader did
 --- to its controls is done to none of the next page's
 fn left[h]
-    gone = _let_go[[h.root], no_kids[]]
+    gone = _let_go[[h.root], no_kids[], map['' = 0]]
     h.root = fresh[].root
     h.spots = fresh[].spots
     h
@@ -839,16 +843,28 @@ fn with_changes_marked[h, m, unmarked]
     root = h.root
     marks = h.marks
     v = h.version + 1
+    --- (the nodes each change puts, read once, and the bound controls that
+    --- stand among all of them and among all they take the place of: the
+    --- server tells a page by its places, and a field with a line come
+    --- above it and one gone from under it is told as two nodes changed,
+    --- each in another's place)
+    puts = slice[[no_kids[]], 0, 0]
+    stands = map['' = 0]
+    stood = map['' = 0]
+    for ch in m.changes
+        put = _put_by[ch]
+        puts = push[puts, put]
+        if len[put] gt 0
+            stands = _bound_in[put, stands]
+        stood = _bound_in[_taken_by[root, _way_of[ch], ch], stood]
+    by = _still_bound[stands, stood]
     at = -1
     for ch in m.changes
         at = at + 1
-        path = no_ints[]
-        if ch.at.ok
-            for i in ch.at
-                path = push[path, 0 + int[i]]
+        path = _way_of[ch]
         --- (a change that leads nowhere is let go)
         if len[keys_along[root, path]] eq len[path] + 1
-            root = _changed_at[root, path, 0, ch]
+            root = _changed_at[root, path, 0, ch, puts[at], by]
             over = keys_along[root, path]
             quiet = at lt len[unmarked] and unmarked[at]
             if ch.splice.ok and not quiet
@@ -868,6 +884,35 @@ fn with_changes_marked[h, m, unmarked]
     h.version = v
     _read_over[]
     h
+
+--- the path a change is at
+fn _way_of[ch]
+    path = no_ints[]
+    if ch.at.ok
+        for i in ch.at
+            path = push[path, 0 + int[i]]
+    path
+
+--- the nodes a change puts, read (no keys given them yet)
+fn _put_by[ch]
+    out = no_kids[]
+    if ch.node.ok
+        return push[out, _bare_sure[ch.node]]
+    if ch.splice.ok and ch.put.ok
+        for n in ch.put
+            out = push[out, _bare_sure[n]]
+    out
+
+--- the nodes a change takes away, as they stand
+fn _taken_by[root, path, ch]
+    out = no_kids[]
+    if not (ch.node.ok or ch.splice.ok) or len[keys_along[root, path]] ne len[path] + 1
+        return out
+    d = at_path[root, path]
+    if ch.node.ok
+        return push[out, d]
+    from = _num_of[ch.splice, 0, 0]
+    slice[d.kids, from, from + _num_of[ch.splice, 1, 0]]
 
 --- each of those keys marked made anew at version `v` (the nodes a splice
 --- put: a slot given again must not find what was kept of its last node)
@@ -893,11 +938,12 @@ fn _put_keys[root, path, ch]
         j = j + 1
     out
 
---- the change made at the node the path leads to
-fn _changed_at[d, path, i, ch]
+--- the change made at the node the path leads to (`put`: the nodes it
+--- puts; `by`: the bound controls the message moves, `_still_bound`)
+fn _changed_at[d, path, i, ch, put, by]
     if i eq len[path]
         if ch.node.ok
-            for got in _in_place[[_bare_sure[ch.node]], [d]]
+            for got in _in_place[put, [d], by]
                 d = got
             return d
         if ch.own.ok
@@ -911,10 +957,6 @@ fn _changed_at[d, path, i, ch]
         if ch.splice.ok
             from = _num_of[ch.splice, 0, 0]
             drop = _num_of[ch.splice, 1, 0]
-            put = no_kids[]
-            if ch.put.ok
-                for n in ch.put
-                    put = push[put, _bare_sure[n]]
             before = no_kids[]
             were = no_kids[]
             after = no_kids[]
@@ -927,7 +969,7 @@ fn _changed_at[d, path, i, ch]
                 else
                     after = push[after, k]
                 j = j + 1
-            d.kids = _named_again[d, concat[before, _in_place[put, were], after]]
+            d.kids = _named_again[d, concat[before, _in_place[put, were, by], after]]
             return d
         return d
     at = nth_int[path, i]
@@ -935,7 +977,7 @@ fn _changed_at[d, path, i, ch]
     j = 0
     for k in d.kids
         if j eq at
-            kids = push[kids, _changed_at[k, path, i + 1, ch]]
+            kids = push[kids, _changed_at[k, path, i + 1, ch, put, by]]
         else
             kids = push[kids, k]
         j = j + 1
@@ -992,7 +1034,7 @@ fn _set_at[d, path, i, child, option, node, said, given]
             j = 0
             for k in d.kids
                 if j eq child
-                    kids = concat[kids, _in_place[[node], [k]]]
+                    kids = concat[kids, _in_place[[node], [k], _still_bound[_bound_in[[node], map['' = 0]], _bound_in[[k], map['' = 0]]]]]
                 else
                     kids = push[kids, k]
                 j = j + 1
@@ -1254,6 +1296,45 @@ test a_page_told_again_keeps_the_keys_of_its_nodes[]
     h = read_tree[left[h], _told_whole[[_bound_field['one', '']]]]
     h.root.key ne root
     h.root.kids[0].key ne was[0]
+
+--- a control the page only moved is the one it was, though the server
+--- tells the page by its places: as many children as before are told as
+--- one changed at each place, so a field with a line come above it and
+--- one gone from under it comes as two nodes, each in another's place.
+--- Two that change places, and one put in another box, the same
+test a_control_moved_by_changes_is_the_one_it_was[]
+    note = '{"node": "element", "kind": "p", "options": {}, "events": [], "children": [{"node": "text", "text": "Give a name"}]}'
+    one = _bound_field['one', 'a']
+    two = _bound_field['two', '']
+    box = '{"node": "element", "kind": "stack", "options": {}, "events": [], "children": []}'
+    h = read_tree[fresh[], _told_whole[[one, note, two, box]]]
+    was = _kid_keys[h.root]
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `note`}, {"at": [1], "node": `one`}]}']]
+    is = _kid_keys[h.root]
+    is[1] eq was[0] and is[2] eq was[2]
+    not (is[0] in was)
+    --- (two that change places)
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [1], "node": `two`}, {"at": [2], "node": `one`}]}']]
+    is = _kid_keys[h.root]
+    is[1] eq was[2] and is[2] eq was[0]
+    --- (one put in the box under it, a line where it stood)
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [1], "node": `note`}, {"at": [3], "splice": [0, 0], "put": [`two`]}]}']]
+    h.root.kids[3].kids[0].key eq was[2]
+    not (h.root.kids[1].key in was)
+    --- (one that went for good, another come where it stood: another's key,
+    --- and its slot given again)
+    three = _bound_field['three', '']
+    h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `three`}, {"at": [2], "node": `note`}]}']]
+    not (h.root.kids[0].key in was) and not (h.root.kids[2].key in was)
+    slots = [0]
+    for n in range[20]
+        h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `note`}, {"at": [1], "node": `three`}]}']]
+        h = with_changes[h, json['{"type": "changes", "changes": [{"at": [0], "node": `three`}, {"at": [1], "node": `note`}]}']]
+        for k in h.root.kids
+            slot = slot_of[k.key]
+            if not (slot in slots)
+                slots = push[slots, slot]
+    assert[len[slots] lt 10, 'the slots stay as many as the nodes: `encode[slots]`']
 
 --- the tables and the widgets gone are told once, for what is held for
 --- them to be forgotten; one told again where it stood is not gone
