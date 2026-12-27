@@ -1177,9 +1177,7 @@ fn _swipe_move[k, x, y]
     k.has_length = true
     upward = _round_half_up[sqrt[(y - k.start_y) * (y - k.start_y)]]
     if not s.vertical_swiping and not k.swiping and upward gt 10.0
-        k.scrolling = true
-        k.dirty = true
-        return k
+        return _left_to_page[k]
     if s.vertical_swiping
         k.swipe_length = upward
     way = -1.0
@@ -1218,6 +1216,18 @@ fn _swipe_move[k, x, y]
     if k.swipe_length gt 10.0
         k.swiping = true
         k.clickable = false
+    k
+
+--- the drag left to the page, which scrolls by it: it is no swipe
+--- however it goes on, and the track goes back where it was
+fn _left_to_page[k]
+    if not k.dragging or k.scrolling
+        return k
+    k.scrolling = true
+    k.dirty = true
+    if k.has_swipe_left
+        k.has_swipe_left = false
+        k = _tracked[k, _track_left[k, k.current], true]
     k
 
 --- the drag let go: far enough, a move the way it went (to the
@@ -1583,8 +1593,9 @@ fn adapted_height[k]
 --- many slides, its state, and what the reader is doing to it (whether the
 --- pointer rests on its list and on its dots, whether it has the focus, a
 --- press held on its list and by which device, where the pointer was,
---- which pointer holds it and which control of a slide it pressed)
-struct Kept [made, given, slides, k, hovered, dots_hovered, focused, down, device, last_x, last_y, pointer, pressed]
+--- which pointer holds it and which control of a slide it pressed, where it
+--- was pressed and which way it set out)
+struct Kept [made, given, slides, k, hovered, dots_hovered, focused, down, device, last_x, last_y, pointer, pressed, press_x, press_y, set_out]
 
 --- what its painters measured as the last frame was drawn, under
 --- 'lory.carousel.sizes/' and its id: the list's width (CSS pixels) and
@@ -1597,7 +1608,7 @@ fn _no_sizes[]
 
 fn _no_kept[]
     s = settings[]
-    Kept[false, s, 0, _fresh[s, 1, 0.0, _no_floats[], _no_floats[], 0.0], false, false, false, false, '', 0.0, 0.0, '', '']
+    Kept[false, s, 0, _fresh[s, 1, 0.0, _no_floats[], _no_floats[], 0.0], false, false, false, false, '', 0.0, 0.0, '', '', 0.0, 0.0, '']
 
 fn _kept_key[id]
     'lory.carousel/`id`'
@@ -1665,7 +1676,7 @@ fn carousel[c, id, slides, s]
     heights = _heights_of[sizes, s, count]
     widths = _widths_of[slides, s, count]
     if not kept.made
-        kept = Kept[true, s, count, mount_at[s, count, wide, heights, widths, at], false, false, false, false, '', 0.0, 0.0, '', '']
+        kept = Kept[true, s, count, mount_at[s, count, wide, heights, widths, at], false, false, false, false, '', 0.0, 0.0, '', '', 0.0, 0.0, '']
     else
         k = _moved_on[kept.k, at]
         if kept.given ne s or kept.slides ne count
@@ -1985,15 +1996,25 @@ fn _caught[d]
             kept.device = got.device
             kept.pointer = got.id
             kept.pressed = '?'
+            kept.press_x = got.x / px
+            kept.press_y = got.y / px
+            kept.set_out = ''
             k = pointed[k, 'down', device, got.x / px, got.y / px, at]
         else if got.on eq 'move' and kept.down and its
-            if device eq 'mouse' and not on_list
+            if not s.vertical_swiping
+                kept.set_out = _set_out[kept.set_out, got, kept.press_x, kept.press_y, px]
+            --- (one that went across first is its own to the end)
+            k.swiping = k.swiping or (k.dragging and kept.set_out eq 'across')
+            if kept.set_out eq 'along'
+                k = _committed[_left_to_page[k]]
+            else if device eq 'mouse' and not on_list
                 k = pointed[k, 'leave', device, got.x / px, got.y / px, at]
                 kept.down = false
             else
                 k = pointed[k, 'move', device, got.x / px, got.y / px, at]
         else if got.on eq 'up' and got.main and kept.down and its
-            clicked = k.clickable and on_list
+            --- (a finger that scrolled the page pressed nothing)
+            clicked = k.clickable and on_list and not (got.device eq 'touch' and (k.scrolling or kept.set_out eq 'along'))
             k = pointed[k, 'up', device, got.x / px, got.y / px, at]
             kept.down = false
             if clicked
@@ -2104,6 +2125,34 @@ fn _across[catcher, vertical]
     if not vertical
         catcher.opts['pans'] = 'y'
     catcher
+
+--- which way the finger that pressed at (x0, y0), CSS pixels, has set out by
+--- the move `got`, `was` as it was known before ('': not yet): 'across', and
+--- it is the control's to its end, or 'along', and it is what the control
+--- stands in's, which scrolls by it. gui's windows and `scrolling.co`'s
+--- areas tell the two apart so: once it has gone 8 pixels, by whether it
+--- went further up or down than across, and up or down only where something
+--- there goes on that way. No other device scrolls by a drag
+fn _set_out[was, got, x0, y0, px]
+    if was ne '' or got.device ne 'touch'
+        return was
+    over = abs[got.x / px - x0]
+    by = y0 - got.y / px
+    if over gte 8.0 and abs[by] lte over
+        return 'across'
+    if abs[by] gte 8.0 and abs[by] gt over and _goes_on[x0 * px, y0 * px, by]
+        return 'along'
+    ''
+
+--- whether something at (x, y), as it was laid last, scrolls further by a
+--- finger drawn up (`by` over 0) or down there (a page that is gone leaves
+--- its windows among them)
+fn _goes_on[x, y, by]
+    for a in recall['lory.gui/areas', gui.Areas[gui._no_areas[], gui._no_areas[]]].laid
+        goes = (by gt 0.0 and a.at lt a.most) or (by lt 0.0 and a.at gt 0.0)
+        if goes and _within[x, y, a.x, a.y, a.w, a.h] and not gui._in_one_of[a.covered, x, y]
+            return true
+    false
 
 --- whether a press of the frame's reaches the control being drawn: gui
 --- takes out of the input it hands it what a layer over it has
@@ -2518,10 +2567,10 @@ fn swipe_way[x0, y0, x1, y1]
 --- touch's or a headset ray's swipe
 --- tell `change` under its id, `num` the pane asked for: the program sets
 --- the index to it (`step` names it from the index and a way)
-struct Panes [made, shown, from, began, back, heights, way, down, device, start_x, start_y, count, continuous, rtl, vertical, backward, pointer, pressed, drawn]
+struct Panes [made, shown, from, began, back, heights, way, down, device, start_x, start_y, count, continuous, rtl, vertical, backward, pointer, pressed, drawn, set_out]
 
 fn _no_panes[]
-    Panes[false, 0, 0, -1000000.0, false, map['' = 0.0], 0, false, '', 0.0, 0.0, 0, false, false, false, false, '', '', 0.0]
+    Panes[false, 0, 0, -1000000.0, false, map['' = 0.0], 0, false, '', 0.0, 0.0, 0, false, false, false, false, '', '', 0.0, '']
 
 fn _panes_key[id]
     'lory.carousel.panes/`id`'
@@ -2654,7 +2703,8 @@ fn panes[c, id, slides, index, backward = false, vertical = false, continuous = 
             block = gui.overlay[block, gui.drawn['`id`:next', 1.0, _arrow_size[], _arrow_size[], _pane_arrow, words = id], anchor = _panes_anchor[vertical, true]]
     --- (its own control, under the panes and as tall: a negative gap sets
     --- them over it)
-    catcher = _across[gui.drawn[id, shown + 0.0, 0.0, tall, _panes_caught, words = id], vertical]
+    --- (they are swiped across, whichever way they slide)
+    catcher = _across[gui.drawn[id, shown + 0.0, 0.0, tall, _panes_caught, words = id], false]
     gui.column[[catcher, block], gap = 0.0 - tall]
 
 fn _panes_anchor[vertical, forward]
@@ -2695,6 +2745,11 @@ fn _panes_caught[d]
             p.pressed = '?'
             p.start_x = got.x / d.s
             p.start_y = got.y / d.s
+            p.set_out = ''
+        else if got.on eq 'move' and p.down and got.id eq p.pointer
+            p.set_out = _set_out[p.set_out, got, p.start_x, p.start_y, d.s]
+            if p.set_out eq 'along'
+                p.down = false
         else if got.on eq 'up' and p.down and got.id eq p.pointer
             p.down = false
             way = swipe_way[p.start_x, p.start_y, got.x / d.s, got.y / d.s]
@@ -2781,10 +2836,10 @@ fn pane_after[shown, id, index]
 --- ray drags it along. By the keyboard, a control of it that takes the
 --- focus scrolls into view, and Enter or space, which press it, choose it;
 --- with the focus on the group itself the arrows, Home and End scroll it.
-struct Group [made, chosen, at_px, from_px, to_px, began, down, start_x, start_px, dragged, count, room, content, begins, finishes, mandatory, multiple, most, center, snap, distance, pointer, device, pressed, press_x, drawn, focused, presses]
+struct Group [made, chosen, at_px, from_px, to_px, began, down, start_x, start_px, dragged, count, room, content, begins, finishes, mandatory, multiple, most, center, snap, distance, pointer, device, pressed, press_x, drawn, focused, presses, press_y, set_out]
 
 fn _no_group[]
-    Group[false, slice[[0], 0, 0], 0.0, 0.0, 0.0, -1000000.0, false, 0.0, 0.0, false, 0, 0.0, 0.0, _no_floats[], _no_floats[], false, false, 0, false, '', 0.0, '', '', '', 0.0, 0.0, -1, false]
+    Group[false, slice[[0], 0, 0], 0.0, 0.0, 0.0, -1000000.0, false, 0.0, 0.0, false, 0, 0.0, 0.0, _no_floats[], _no_floats[], false, false, 0, false, '', 0.0, '', '', '', 0.0, 0.0, -1, false, 0.0, '']
 
 fn _group_key[id]
     'lory.carousel.group/`id`'
@@ -3096,12 +3151,21 @@ fn _group_caught[d]
             g.pressed = '?'
             g.dragged = false
             g.press_x = got.x / d.s
+            g.press_y = got.y / d.s
+            g.set_out = ''
             g.start_x = x
             g.start_px = _group_px[g, at]
         else if got.on eq 'move' and g.down and got.id eq g.pointer and got.device ne 'mouse' and got.device ne 'pen'
-            if abs[x - g.start_x] gt 4.0
+            g.set_out = _set_out[g.set_out, got, g.press_x, g.press_y, d.s]
+            if g.set_out eq 'along'
+                --- (what it stands in scrolls by this finger: it is let go of,
+                --- and chooses nothing)
+                g.down = false
+                if g.dragged and g.snap ne ''
+                    g = _group_scrolled[g, _snap_near[g, _group_px[g, at]], at]
+            else if abs[x - g.start_x] gt 4.0
                 g.dragged = true
-            if g.dragged
+            if g.down and g.dragged
                 target = max[0.0, min[_group_most[g], g.start_px - (x - g.start_x)]]
                 g.from_px = target
                 g.to_px = target
@@ -3202,11 +3266,11 @@ fn _group_arrow[d]
 --- (eased there over 300 ms on `cubic-bezier(0.25, 0.1, 0.35, 1)`). `draggable`: a press drags it, and
 --- let go it is thrown on (`lory.motion`'s `glide`)
 --- before it ticks on again.
-struct Ticker [made, offset, last, factor_from, factor_to, factor_began, hovered, down, start, start_offset, last_x, last_at, speed, thrown, throw_at, glide, inertia, measured, total, room, vertical, draggable, pointer, device, pressed]
+struct Ticker [made, offset, last, factor_from, factor_to, factor_began, hovered, down, start, start_offset, last_x, last_at, speed, thrown, throw_at, glide, inertia, measured, total, room, vertical, draggable, pointer, device, pressed, press_x, press_y, set_out]
 
 fn _no_ticker[]
     thrown = motion.inertia[0.0, 0.0]
-    Ticker[false, 0.0, -1.0, 1.0, 1.0, -1000000.0, false, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, motion.glide[thrown], thrown, false, 0.0, 0.0, false, false, '', '', '']
+    Ticker[false, 0.0, -1.0, 1.0, 1.0, -1000000.0, false, false, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, motion.glide[thrown], thrown, false, 0.0, 0.0, false, false, '', '', '', 0.0, 0.0, '']
 
 fn _ticker_key[id]
     'lory.carousel.ticker/`id`'
@@ -3374,17 +3438,27 @@ fn _ticker_caught[d]
                 k.device = got.device
                 k.pressed = '?'
                 k.thrown = false
+                k.press_x = got.x / d.s
+                k.press_y = got.y / d.s
+                k.set_out = ''
                 k.start = along
                 k.start_offset = k.offset
                 k.last_x = along
                 k.last_at = at
                 k.speed = 0.0
             else if got.on eq 'move' and k.down and its
-                if at gt k.last_at
-                    k.speed = (along - k.last_x) / ((at - k.last_at) / 1000.0)
-                k.last_x = along
-                k.last_at = at
-                k.offset = k.start_offset + (along - k.start)
+                if not k.vertical
+                    k.set_out = _set_out[k.set_out, got, k.press_x, k.press_y, d.s]
+                if k.set_out eq 'along'
+                    --- (what it stands in scrolls by this finger: the line
+                    --- ticks on)
+                    k.down = false
+                else
+                    if at gt k.last_at
+                        k.speed = (along - k.last_x) / ((at - k.last_at) / 1000.0)
+                    k.last_x = along
+                    k.last_at = at
+                    k.offset = k.start_offset + (along - k.start)
             else if got.on eq 'up' and got.main and k.down and its
                 k.down = false
                 k.offset = k.start_offset + (along - k.start)
@@ -4449,3 +4523,132 @@ test a_page_that_slept_wakes_to_the_slide_it_left[]
     goes_on = slide_of['slept']
     log['slept an hour: at `left_at`, woke at `woke_at` with `told` events, 1.5 s later at `goes_on`']
     left_at eq 1 and woke_at eq 1 and told eq 0 and goes_on eq 2
+
+--- ---- a finger that scrolls what they stand in, tested ----
+
+--- one of them in a column 400 high, `tall` pixels under it: 'picks' is a
+--- carousel that goes to the slide pressed, 'upright' panes that slide up
+--- and down
+fn _over_strip[t, given, kind, id, tall]
+    c = _screen[t, given, '[]']
+    kids = slice[[gui.space[0.0]], 0, 0]
+    for i in range[8]
+        kids = push[kids, gui.button['`id`:`i`', 'Choice number `i`']]
+    strip = gui.space[0.0]
+    if kind eq 'group'
+        strip = slide_group[c, id, kids]
+    else if kind eq 'ticker'
+        strip = ticker[c, id, kids, velocity = 0.0, draggable = true]
+    else if kind eq 'picks'
+        strip = carousel[c, id, kids, settings[show = 3, focus_on_select = true]]
+    else
+        strip = panes[c, id, kids, 1, continuous = true, vertical = kind eq 'upright']
+    _whole[c, gui.scroll['page `id`', 400.0, [gui.space[100.0], strip, gui.item['foot `id`', [gui.space[tall]]]]]]
+
+--- a finger set down on the middle of one of them, drawn by each of
+--- `points` and lifted: a frame each, or `quick` its release with the last,
+--- or `quickest` all in one. What was told under its id, how far the column
+--- scrolled, and how far it went itself, by the last move and once it rests
+struct Way [said, column, drawn, rest]
+
+fn _finger_over[kind, id, points, tall = 1200.0, frames = '']
+    gui.unfocus[]
+    --- (the windows of the ones before are gone)
+    remember['lory.gui/areas', gui.Areas[gui._no_areas[], gui._no_areas[]]]
+    placed = kind
+    if kind eq 'picks'
+        placed = 'carousel'
+    t = 0.0
+    shown = _over_strip[t, '[]', kind, id, tall]
+    while t lt 100.0
+        t = t + 16.0
+        shown = _over_strip[t, '[]', kind, id, tall]
+    b = _box_of[shown, id]
+    x = b[0] + 400.0
+    y = b[1] + b[3] / 2.0
+    before = _place_of[placed, id, t]
+    out = Way['', 0.0, 0.0, 0.0]
+    given = slice[[''], 0, 0]
+    given = push[given, _touch['down', 1, x, y]]
+    for by in points
+        given = push[given, _touch['move', 1, x + by[0], y + by[1]]]
+    last = points[len[points] - 1]
+    given = push[given, _touch['up', 1, x + last[0], y + last[1]]]
+    i = 0
+    while i lt len[given] or t lt 2000.0
+        t = t + 16.0
+        heard = '[]'
+        if i lt len[given]
+            heard = _one_event[given[i]]
+            if frames eq 'quickest'
+                heard = concat['[', join[given, ', '], ']']
+                i = len[given]
+            else if frames eq 'quick' and i eq len[given] - 2
+                heard = '[`given[i]`, `given[i + 1]`]'
+                i = i + 1
+        i = i + 1
+        shown = _over_strip[t, heard, kind, id, tall]
+        for ev in shown.events
+            if ev.id eq id
+                out.said = concat[out.said, '`ev.act` ']
+        if i eq len[given] - 1
+            out.drawn = _place_of[placed, id, t] - before
+    out.column = _box_of[shown, 'in:page `id`|foot `id`'][4]
+    out.rest = _place_of[placed, id, t] - before
+    out
+
+--- a finger that goes up or down first scrolls the column that one of them
+--- stands in, and does nothing to it, wherever it goes then. (The column
+--- comes along with the finger, so that it was lifted over the control it
+--- was set down on: a slide group chose that one, a carousel went to that
+--- slide, and drawn aside as well they were dragged as the column scrolled)
+test a_finger_that_scrolls_the_column_does_nothing_to_them[]
+    kinds = ['group', 'picks', 'panes', 'upright', 'ticker']
+    k = 0
+    while k lt len[kinds]
+        kind = kinds[k]
+        k = k + 1
+        up = _finger_over[kind, 'up-`kind`', [[0.0, -20.0], [0.0, -80.0]]]
+        up.said eq '' and up.column eq 80.0 and up.rest eq 0.0
+        wide = _finger_over[kind, 'wide-`kind`', [[-9.0, -30.0], [-220.0, -100.0]]]
+        wide.said eq '' and wide.column eq 100.0 and wide.rest eq 0.0
+        quick = _finger_over[kind, 'quick-`kind`', [[-2.0, -60.0]], frames = 'quick']
+        quick.said eq '' and quick.column eq 60.0 and quick.rest eq 0.0
+        once = _finger_over[kind, 'once-`kind`', [[-2.0, -60.0]], frames = 'quickest']
+        once.said eq '' and once.column eq 60.0 and once.rest eq 0.0
+        --- (a little across, then up: a carousel's track goes back)
+        turned = _finger_over[kind, 'turned-`kind`', [[-5.0, -2.0], [-6.0, -20.0]]]
+        turned.said eq '' and turned.column eq 20.0
+        turned.rest eq 0.0 or (abs[turned.rest] eq 5.0 and kind in ['group', 'ticker'])
+
+--- one that goes across first is theirs to its end, wherever it goes, and
+--- the column stands still
+test a_finger_that_goes_across_first_is_theirs[]
+    kinds = ['group', 'picks', 'panes', 'upright', 'ticker']
+    k = 0
+    while k lt 2 * len[kinds]
+        kind = kinds[k % len[kinds]]
+        points = [[-12.0, -2.0], [-60.0, -80.0], [-220.0, -100.0]]
+        if k gte len[kinds]
+            points = [[-9.0, -4.0], [-10.0, -12.0], [-220.0, -14.0]]
+        way = _finger_over[kind, 'over-`k`', points]
+        k = k + 1
+        way.column eq 0.0
+        if kind eq 'group' or kind eq 'ticker'
+            abs[way.drawn] eq 220.0 and way.said eq ''
+        else if kind eq 'picks'
+            way.drawn eq -220.0 and starts[way.said, 'swipe change ']
+        else
+            way.said eq 'change '
+
+--- where nothing scrolls by it, a finger that goes up first is theirs
+--- still: it presses though it trembles, and swipes
+test a_finger_that_scrolls_nothing_is_theirs[]
+    picked = _finger_over['group', 'still-group', [[0.0, -9.0]], tall = 0.0]
+    picked.said eq 'change ' and picked.column eq 0.0
+    went = _finger_over['picks', 'still-picks', [[0.0, -9.0]], tall = 0.0]
+    starts[went.said, 'change ']
+    drawn = _finger_over['group', 'still-drawn', [[0.0, -9.0], [-60.0, -9.0]], tall = 0.0]
+    drawn.said eq '' and drawn.rest eq 60.0
+    swiped = _finger_over['panes', 'still-panes', [[0.0, -9.0], [-60.0, -9.0]], tall = 0.0]
+    swiped.said eq 'change '
