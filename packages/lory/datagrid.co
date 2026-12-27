@@ -2704,9 +2704,10 @@ struct Fed [rows, flashes]
 
 --- The grid with a feed's changes made: each cell written into its row
 --- by the row's id (the cell key its column reads), the page, the sorting,
---- the focus and the selection kept (they hold ids, so a row that sorts
---- elsewhere takes them with it), and each cell flashing from now, up or
---- down where a number rose or fell. A feed's change is no edit: it
+--- the focus and the selection's corners kept (they hold ids: a row that
+--- sorts elsewhere takes the focus with it, and what lies between the
+--- corners there is what is chosen), and each cell flashing from now, up
+--- or down where a number rose or fell. A feed's change is no edit: it
 --- leaves no draft and marks nothing dirty.
 fn ticked[g, changes]
     t = g.table
@@ -3509,6 +3510,38 @@ fn _cell_pressed[g, k, at, with_shift, multi]
         g = _editing_begun[g, k]
     g
 
+--- the ids of the page's rows that hold a chosen cell
+fn _rows_chosen[g, k]
+    ids = _no_texts[]
+    picked = _picked[g, k]
+    r = 0
+    while r lt len[k.page]
+        if g.whole or (len[picked] gt 0 and _row_picked[k, picked, r])
+            ids = push[ids, k.page[r].id]
+        r = r + 1
+    ids
+
+--- The grid after the reader put its rows in another order (a header
+--- pressed, an edit or a paste in the column they are sorted by), or
+--- opened or closed some: laid out as `k` before it and as `after` since.
+--- What is chosen is held by its corners: where these have come to hold a
+--- row that was not chosen, the choice is let go and the focused cell
+--- kept, so that no key acts on a cell the reader never chose.
+fn _choice_kept[g, k, after]
+    if not g.selected
+        return g
+    before = _rows_chosen[g, k]
+    --- (one whose corners were not shown comes back as they are)
+    if len[before] eq 0
+        return g
+    chosen = map['' = true]
+    for id in before
+        chosen = set[chosen, id, true]
+    for id in _rows_chosen[g, after]
+        if not (id in chosen)
+            return focused_on[g, g.focus.row, g.focus.column]
+    g
+
 fn _grid_event[g, k, e, tall]
     if e.act eq 'cell'
         at = _spot_words[e.words]
@@ -3541,10 +3574,11 @@ fn _grid_event[g, k, e, tall]
         g = edit_finished[g, k]
     if e.act eq 'toggle'
         g.table = dt.row_expansion_toggled[g.table, e.words]
-        return g
+        return _choice_kept[g, k, grid_laid[g]]
     if e.act eq 'sort'
         if g.sheet.columns eq 0
             g.table = dt.sort_toggled[g.table, e.words, e.num eq 1.0]
+            return _choice_kept[g, k, grid_laid[g]]
         return g
     if e.act eq 'scroll'
         g.scroll = _scroll_shown[g, k, tall] + e.num
@@ -3593,7 +3627,8 @@ fn _grid_event[g, k, e, tall]
         --- (a move leaves the rows where they were laid out)
         if before eq '' and (kind eq 'move' or kind eq 'select')
             return focus_shown[g, k, tall]
-        return focus_shown[g, grid_laid[g], tall]
+        after = grid_laid[g]
+        return focus_shown[_choice_kept[g, k, after], after, tall]
     g
 
 --- the grid after what its body and its edit bar told, in order
@@ -3624,8 +3659,9 @@ fn _told_handled[g, shown]
                 g = _on_drawn[g, k]
             if e.id eq editor
                 g = _grid_refocused[edit_finished[g, k]]
-                k = grid_laid[g]
-                g = focus_shown[g, k, tall]
+                after = grid_laid[g]
+                g = focus_shown[_choice_kept[g, k, after], after, tall]
+                k = after
                 stale = false
             else
                 g = _grid_event[g, k, e, tall]
@@ -4076,6 +4112,27 @@ test keys_go_through_merged_cells_as_they_are_drawn[]
     teams = for r in g.table.rows
         cell_words[r.cells['team']]
     teams eq ['', '', '', '', '', 'gold']
+
+test a_sort_or_a_group_opened_brings_no_cell_into_the_choice[]
+    two = ['cell r1 name', 'cell r2 name shift']
+    left = ['n0', '', 'n2', 'n3', 'n4', 'n5']
+    --- (the rows turned upside down: both are chosen still)
+    _after[_sample[], concat[two, ['sort name', 'sort name', 'key c ctrl']]].copied eq 'n2\nn1'
+    --- (by team, the greatest first: gold comes between red and blue)
+    g = _after[_sample[], concat[two, ['sort team', 'sort team', 'key Delete']]]
+    order = for r in grid_laid[g].page
+        r.id
+    order eq ['r0', 'r1', 'r5', 'r2', 'r3', 'r4']
+    _held_names[g] eq left
+    --- (sorted by name, the first of the two renamed to come last)
+    _held_names[_after[_sample[], concat[concat[['sort name'], two], ['key Enter', 'draft z', 'key Enter']]]] eq ['n0', 'z', 'n2', 'n3', 'n4', 'n5']
+    _held_names[_after[_sample[], concat[concat[['sort name'], two], ['key Enter', 'draft z', 'key Enter', 'key Delete']]]] eq left
+    --- (three groups' rows chosen, and the one between opened)
+    g = _after[dt.grouping_set[_sample[], ['team']], ['cell team:red hours', 'cell team:gold hours shift', 'toggle team:blue', 'key Delete']]
+    len[grid_laid[g].page] eq 6
+    hours = for r in g.table.rows
+        cell_words[r.cells['hours']]
+    hours eq ['0', '2', '4', '6', '8', '10']
 
 test a_cell_taken_away_from_every_cell_leaves_the_rest_chosen[]
     steps = ['cell r2 name', 'key a ctrl', 'cell r4 name ctrl']
