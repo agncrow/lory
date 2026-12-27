@@ -29,8 +29,9 @@ struct Md [tag, attrs, words, kids, href]
 
 struct Doc [nodes]
 
---- a tree grown and the parts made at one level of it
-struct Built [doc, kids]
+--- a tree grown and the parts made at one level of it, and whether a
+--- blank line parts two of them (a list is loose where its items' are)
+struct Built [doc, kids, parted]
 
 fn _no_kids[]
     slice[[0], 0, 0]
@@ -196,8 +197,12 @@ fn _marker_of[line]
         return Marker[form, ch, number, ind + size + 1, '']
     gap = _lead[after]
     if gap gt 4
-        return Marker[form, ch, number, ind + size + 1, slice[after, 1, len[after]]]
-    Marker[form, ch, number, ind + size + gap, slice[after, gap, len[after]]]
+        gap = 1
+    --- (the cut is named before it goes into the record: written there, Crow
+    --- 0.9.0's interpreter counts its bytes for letters once a program's own
+    --- loop has called this with plain letters first)
+    words = slice[after, gap, len[after]]
+    Marker[form, ch, number, ind + size + gap, words]
 
 --- whether the line ends a paragraph where it stands
 fn _interrupts[line]
@@ -211,13 +216,115 @@ fn _interrupts[line]
         return true
     m.form eq 'ordered' and m.number eq 1 and m.rest ne ''
 
---- the blocks the lines make
+--- what a quote's line says, its `>` and the space after it taken off
+fn _unquoted[b]
+    inner = slice[b, 1, len[b]]
+    if starts[inner, ' ']
+        return slice[inner, 1, len[inner]]
+    inner
+
+--- a quote (`wide` 0) or an item (what it says stands `wide` in) open at
+--- a line; `bare`: an item begun with nothing and with nothing in it yet,
+--- `shut`: one that met a blank line then, and takes no line after that
+struct Inside [wide, bare, shut]
+
+--- the lines, each that goes on with a paragraph without the marks of the
+--- quotes and the items the paragraph stands in (a mail's wrapped lines:
+--- `> > a`, then `b`) written with them, its words far in, so that they
+--- are read as the paragraph's own whatever they look like (a `===` is no
+--- heading). It is one walk down the lines, with what stands open at each:
+--- a quote read again from its start at each such line of it, and the
+--- quotes in it at each of theirs, took minutes for a long mail
+fn _in_full[lines]
+    out = slice[[''], 0, 0]
+    within = slice[[Inside[0, false, false]], 0, 0]
+    --- (the block the words before are in: a paragraph still open, a
+    --- fence, or none that a line without its marks goes on with)
+    last = ''
+    fence = Fence['', 0, '']
+    for l in lines
+        rest = l
+        k = 0
+        going = true
+        while going and k lt len[within]
+            one = within[k]
+            if one.wide eq 0
+                going = starts[_unled[rest, 3], '>']
+                if going
+                    rest = _unquoted[_unled[rest, 3]]
+            else if _blank[rest]
+                within[k] = Inside[one.wide, one.bare, one.shut or one.bare]
+            else
+                going = _lead[rest] gte one.wide and not one.shut
+                if going
+                    rest = _unled[rest, one.wide]
+                    within[k] = Inside[one.wide, false, false]
+            if going
+                k = k + 1
+        --- (an item of any list begins a block here, one with nothing in
+        --- it too)
+        if k lt len[within] and last eq 'p' and not (_blank[rest] or _interrupts[rest] or _marker_of[rest].form ne '')
+            marks = ''
+            for one in within
+                if one.wide eq 0
+                    marks = '`marks`> '
+                else
+                    marks = '`marks``_spaces[one.wide]`'
+            out = push[out, '`marks``_spaces[40]``_unled[rest, len[rest]]`']
+        else
+            out = push[out, l]
+            if k lt len[within]
+                within = slice[within, 0, k]
+                last = ''
+            reading = true
+            while reading
+                reading = false
+                if last eq 'fence'
+                    if _shuts[rest, fence]
+                        last = ''
+                else if _blank[rest] or (last eq 'p' and _setext[rest] gt 0)
+                    last = ''
+                else if last ne 'p' or _interrupts[rest]
+                    last = ''
+                    fence = _fence_of[rest]
+                    marker = _marker_of[rest]
+                    body = _unled[rest, 3]
+                    if _lead[rest] gte 4 or _atx_level[body] gt 0 or _is_rule[rest]
+                        last = 'none'
+                    else if fence.size gt 0
+                        last = 'fence'
+                    else if starts[body, '>']
+                        within = push[within, Inside[0, false, false]]
+                        rest = _unquoted[body]
+                        reading = true
+                    else if marker.form ne ''
+                        within = push[within, Inside[marker.width, marker.rest eq '', false]]
+                        rest = marker.rest
+                        reading = true
+                    else
+                        last = 'p'
+    out
+
+fn _spaces[n]
+    each = for i in range[n]
+        ' '
+    join[each, '']
+
+--- whether the line shuts the fence
+fn _shuts[line, fence]
+    inner = _unled[line, 3]
+    k = _run_of[inner, fence.ch]
+    _lead[line] lt 4 and k gte fence.size and _blank[slice[inner, k, len[inner]]]
+
+--- the blocks the lines make (each line with all its marks: `_in_full`)
 fn blocks_of[doc, lines]
     kids = _no_kids[]
+    parted = false
     n = len[lines]
     i = 0
     while i lt n
         line = lines[i]
+        parted = parted or (len[kids] gt 0 and not _blank[line] and _blank[lines[i - 1]])
         ind = _lead[line]
         body = trim[line]
         fence = _fence_of[line]
@@ -246,8 +353,7 @@ fn blocks_of[doc, lines]
             closed = false
             while j lt n and not closed
                 l = lines[j]
-                inner = _unled[l, 3]
-                if _lead[l] lt 4 and _run_of[inner, fence.ch] gte fence.size and _blank[slice[inner, _run_of[inner, fence.ch], len[inner]]]
+                if _shuts[l, fence]
                     closed = true
                 else
                     held = push[held, _unled[l, ind]]
@@ -276,23 +382,10 @@ fn blocks_of[doc, lines]
         else if starts[body, '>']
             held = slice[[''], 0, 0]
             j = i
-            going = true
-            lazy = false
-            while j lt n and going
-                l = lines[j]
-                b = trim[l]
-                if _lead[l] lt 4 and starts[b, '>']
-                    inner = slice[b, 1, len[b]]
-                    if starts[inner, ' ']
-                        inner = slice[inner, 1, len[inner]]
-                    held = push[held, inner]
-                    lazy = not _blank[inner] and not _interrupts[inner] and _fence_of[inner].size eq 0
-                    j = j + 1
-                else if lazy and not _blank[l] and not _interrupts[l]
-                    held = push[held, l]
-                    j = j + 1
-                else
-                    going = false
+            --- (the spaces at a line's end are kept: two of them end it)
+            while j lt n and starts[_unled[lines[j], 3], '>']
+                held = push[held, _unquoted[_unled[lines[j], 3]]]
+                j = j + 1
             got = blocks_of[doc, held]
             doc = _added[got.doc, 'blockquote', '', '', got.kids, '']
             kids = push[kids, _last[doc]]
@@ -303,7 +396,8 @@ fn blocks_of[doc, lines]
             kids = push[kids, got.kids[0]]
             i = got.kids[1]
         else
-            held = [slice[line, ind, len[line]]]
+            first = slice[line, ind, len[line]]
+            held = [first]
             j = i + 1
             heading = 0
             going = true
@@ -327,7 +421,7 @@ fn blocks_of[doc, lines]
             doc = _added[got.doc, tag, '', '', got.kids, '']
             kids = push[kids, _last[doc]]
             i = j
-    Built[doc, kids]
+    Built[doc, kids, parted]
 
 --- a list from line `i`: its part, and the line after it (as the two
 --- `kids`)
@@ -344,25 +438,24 @@ fn _list_of[doc, lines, i]
         j = j + 1
         width = m.width
         ended = false
+        --- (whether the item, begun with nothing, has met a blank line: it
+        --- takes no line further in after that)
+        shut = false
         next = _no_marker[]
         while j lt n and not ended
             l = lines[j]
             if _blank[l]
+                shut = shut or (len[held] eq 1 and held[0] eq '')
                 held = push[held, '']
                 j = j + 1
-            else if _lead[l] gte width
+            else if _lead[l] gte width and not shut
                 held = push[held, _unled[l, width]]
                 j = j + 1
             else
                 nm = _marker_of[l]
                 if nm.form eq m.form and nm.ch eq m.ch and not _is_rule[l]
                     next = nm
-                    ended = true
-                else if held[len[held] - 1] ne '' and not _interrupts[l] and nm.form eq ''
-                    held = push[held, trim[l]]
-                    j = j + 1
-                else
-                    ended = true
+                ended = true
         trailing = 0
         while len[held] gt 1 and held[len[held] - 1] eq ''
             held = slice[held, 0, len[held] - 1]
@@ -382,8 +475,7 @@ fn _list_of[doc, lines, i]
         got = blocks_of[doc, held]
         doc = _added[got.doc, 'li', '', '', got.kids, '']
         made = push[made, _last[doc]]
-        if len[got.kids] gt 1 and '' in held
-            loose = true
+        loose = loose or got.parted
     lis = _no_kids[]
     for item in made
         inside = _no_kids[]
@@ -402,7 +494,7 @@ fn _list_of[doc, lines, i]
         if first.number ne 1
             attrs = 'start=`first.number`'
     doc = _added[doc, tag, attrs, '', lis, '']
-    Built[doc, [_last[doc], j]]
+    Built[doc, [_last[doc], j], false]
 
 --- ---- a line's words read ----
 
@@ -444,7 +536,25 @@ struct Linked [found, href, title, titled, label, after]
 fn _no_link[]
     Linked[false, '', '', false, '', 0]
 
---- the place of the `]` closing the `[` at `i`, or -1
+--- where the run of `run` backticks closing the one that ends before `j`
+--- begins, or -1 (they are words then)
+fn _code_shut[chars, from, run]
+    n = len[chars]
+    j = from
+    while j lt n
+        if chars[j] ne '\`'
+            j = j + 1
+        else
+            k = j
+            while k lt n and chars[k] eq '\`'
+                k = k + 1
+            if k - j eq run
+                return j
+            j = k
+    -1
+
+--- the place of the `]` closing the `[` at `i`, or -1 (one inside a code
+--- span closes nothing)
 fn _closing_bracket[chars, i]
     depth = 0
     k = i
@@ -453,6 +563,15 @@ fn _closing_bracket[chars, i]
         c = chars[k]
         if c eq '\\'
             k = k + 2
+        else if c eq '\`'
+            past = k
+            while past lt n and chars[past] eq '\`'
+                past = past + 1
+            shut = _code_shut[chars, past, past - k]
+            run = past - k
+            k = past
+            if shut gte 0
+                k = shut + run
         else
             if c eq '['
                 depth = depth + 1
@@ -613,16 +732,7 @@ fn inlines_of[doc, words]
             i = i + 2
         else if ch eq '\`'
             run = _run_of[join[slice[chars, i, n], ''], '\`']
-            j = i + run
-            found = -1
-            while j lt n and found lt 0
-                if chars[j] eq '\`'
-                    r2 = _run_of[join[slice[chars, j, n], ''], '\`']
-                    if r2 eq run
-                        found = j
-                    j = j + r2
-                else
-                    j = j + 1
+            found = _code_shut[chars, i + run, run]
             if found lt 0
                 r.held = '`r.held``_joined[slice[chars, i, i + run]]`'
                 i = i + run
@@ -721,7 +831,7 @@ fn inlines_of[doc, words]
     for p in got.pieces
         doc = _piece_made[doc, p]
         kids = push[kids, _last[doc]]
-    Built[doc, kids]
+    Built[doc, kids, false]
 
 fn _letter_start[words]
     if words eq ''
@@ -818,6 +928,16 @@ fn _plain[doc, kids]
             out = '`out``_plain[doc, n.kids]`'
     out
 
+--- the line with each tab as the spaces to the next fourth column (four
+--- of them wherever it stood: a tab after a bullet put the item's words a
+--- column too far in for the lines under them, four spaces in, to be its)
+fn _untabbed[l]
+    parts = split[l, '\t']
+    out = parts[0]
+    for part in slice[parts, 1, len[parts]]
+        out = '`out``_spaces[4 - len[out] % 4]``part`'
+    out
+
 --- the Markdown read
 fn parsed[source]
     lines = split[join[split[source, '\r\n'], '\n'], '\n']
@@ -826,8 +946,8 @@ fn parsed[source]
         lines = slice[lines, 0, len[lines] - 1]
     spaced = slice[[''], 0, 0]
     for l in lines
-        spaced = push[spaced, join[split[l, '\t'], '    ']]
-    blocks_of[Doc[slice[[Md['', '', '', _no_kids[], '']], 0, 0]], spaced]
+        spaced = push[spaced, _untabbed[l]]
+    blocks_of[Doc[slice[[Md['', '', '', _no_kids[], '']], 0, 0]], _in_full[spaced]]
 
 --- ---- the tree written as the tests read a page ----
 
@@ -913,8 +1033,12 @@ fn structure[source]
 struct Run [words, style, href]
 
 --- a block drawn: words, code or a rule; its words' size, how far in it
---- stands, its list marker, its runs, and how deep in quotes it is
+--- stands, its list marker, its runs, and how far in the bar of each
+--- quote it is in stands
 struct Block [form, size, indent, marker, runs, quoted]
+
+fn _no_bars[]
+    slice[[0.0], 0, 0]
 
 fn _code_style[]
     16
@@ -977,7 +1101,7 @@ fn _heading_size[tag]
 
 --- the blocks drawn for parts, in order
 fn blocks_drawn[doc, kids, indent, quoted]
-    out = slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], 0]], 0, 0]
+    out = slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], _no_bars[]]], 0, 0]
     for k in kids
         n = doc.nodes[k]
         t = n.tag
@@ -991,7 +1115,7 @@ fn blocks_drawn[doc, kids, indent, quoted]
         else if t eq 'hr'
             out = push[out, Block['rule', 16.0, indent, '', slice[[Run['', 0, '']], 0, 0], quoted]]
         else if t eq 'blockquote'
-            for b in blocks_drawn[doc, n.kids, indent + 16.0, quoted + 1]
+            for b in blocks_drawn[doc, n.kids, indent + 16.0, push[quoted, indent + 2.0]]
                 out = push[out, b]
         else if t eq 'ul' or t eq 'ol'
             number = 1
@@ -1003,7 +1127,7 @@ fn blocks_drawn[doc, kids, indent, quoted]
                     mark = '`number`.'
                 number = number + 1
                 inline = _no_kids[]
-                parts = slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], 0]], 0, 0]
+                parts = slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], _no_bars[]]], 0, 0]
                 for q in doc.nodes[li].kids
                     if _blocky[doc.nodes[q].tag]
                         if len[inline] gt 0
@@ -1083,10 +1207,8 @@ fn _block_painter[d]
     k = d.s
     left = d.x + b.indent * k
     ink = d.look.ink
-    q = 0
-    while q lt b.quoted
-        d.c = lory.rect[d.c, d.x + (16.0 * float[q] + 2.0) * k, d.y, 3.0 * k, d.h, lory.hex['#dddddd']]
-        q = q + 1
+    for bar in b.quoted
+        d.c = lory.rect[d.c, d.x + bar * k, d.y, 3.0 * k, d.h, lory.hex['#dddddd']]
     if b.marker ne ''
         d.c = lory.text[d.c, left - 20.0 * k, d.y + 0.2 * b.size * k, b.marker, b.size * k, ink]
     if b.form eq 'rule'
@@ -1120,11 +1242,11 @@ fn shown_as[s, typed]
     s.shown_from = typed
     got = parsed[typed]
     s.page = structure_of[got.doc, got.kids, false]
-    s.drawn = blocks_drawn[got.doc, got.kids, 0.0, 0]
+    s.drawn = blocks_drawn[got.doc, got.kids, 0.0, _no_bars[]]
     s
 
 fn fresh[]
-    s = Editor['# hello', '', 0.0, false, '', slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], 0]], 0, 0]]
+    s = Editor['# hello', '', 0.0, false, '', slice[[Block['', 0.0, 0.0, '', slice[[Run['', 0, '']], 0, 0], _no_bars[]]], 0, 0]]
     shown_as[s, '# hello']
 
 fn _wait[]
@@ -1200,11 +1322,65 @@ test a_code_block_is_as_tall_as_its_lines_as_it_is_typed_and_after[]
     _lines_of['\`\`\`\na\nb\n\`\`\`'] eq [2]
     _lines_of['\`\`\`\n\`\`\`'] eq [1]
 
+test a_line_goes_on_with_a_paragraph_without_its_marks_and_with_nothing_else[]
+    structure['> a\nb'] eq 'blockquote{p{a b}}'
+    structure['- a\nb'] eq 'ul{li{a b}}'
+    structure['> - a\nb'] eq 'blockquote{ul{li{a b}}}'
+    --- (a line of `=` alone after a quote or an item is its words, no heading)
+    structure['> a\n==='] eq 'blockquote{p{a ===}}'
+    structure['- a\n==='] eq 'ul{li{a ===}}'
+    --- (a heading, code or an item with nothing in it is over at its end)
+    structure['- # a\nb'] eq 'ul{li{h1{a}}}p{b}'
+    structure['- - \nb'] eq 'ul{li{ul{li{}}}}p{b}'
+    structure['> # a\nb'] eq 'blockquote{h1{a}}p{b}'
+    structure['> a\n- '] eq 'blockquote{p{a}}ul{li{}}'
+    structure['-\n\n  a'] eq 'ul{li{}}p{a}'
+    --- (two spaces end a line in a quote as they do outside one)
+    structure['> a  \n> b'] eq 'blockquote{p{abr{}b}}'
+    structure['> a  \nb'] eq 'blockquote{p{abr{}b}}'
+
+--- (a mail in a mail in a mail, every second line wrapped without its
+--- marks, reads as the one with all of them; read again from its start at
+--- each such line it took minutes)
+test a_long_mails_wrapped_lines_are_read_in_one_walk[]
+    wrapped = for i in range[120]
+        '> > > > the line `i`\nits rest'
+    whole = for i in range[120]
+        '> > > > the line `i`\n> > > > its rest'
+    structure[join[wrapped, '\n']] eq structure[join[whole, '\n']]
+    --- (a quote's blank line ends what it says: no line goes on with it)
+    structure['> > a\n> \nb'] eq 'blockquote{blockquote{p{a}}}p{b}'
+    structure['1. > a\n   >\nb'] eq 'ol{li{blockquote{p{a}}}}p{b}'
+
+test an_item_is_loose_where_a_blank_line_parts_two_of_its_blocks_alone[]
+    structure['- a\n\n  b'] eq 'ul{li{p{a}p{b}}}'
+    structure['- a\n  - b\n\n  c'] eq 'ul{li{p{a}ul{li{b}}p{c}}}'
+    structure['-\n  a\n  > b'] eq 'ul{li{ablockquote{p{b}}}}'
+    structure['- a\n  \`\`\`\n\n  \`\`\`'] eq 'ul{li{apre{code{\\n}}}}'
+
+test a_tab_goes_to_the_next_fourth_column[]
+    structure['-\ta\n\n\tb'] eq 'ul{li{p{a}p{b}}}'
+    structure['-\ta\n    - b'] eq 'ul{li{aul{li{b}}}}'
+    structure['1.\ta\n\n    b'] eq 'ol{li{p{a}p{b}}}'
+    structure['\ta'] eq 'pre{code{a\\n}}'
+    structure['a\tb'] eq 'p{a b}'
+
+test a_code_span_holds_its_brackets[]
+    structure['[a \`](b)\`'] eq 'p{[a code{](b)}}'
+    structure['[a \`]\`](b)'] eq 'p{a[href=b]{a code{]}}}'
+
 test an_item_with_nothing_in_it_yet_shows_its_marker[]
     s = shown_as[fresh[], '1. one\n2.\n3. three']
     marks = for b in s.drawn
         b.marker
     join[marks, ' '] eq '1. 2. 3.'
+
+test a_quotes_bar_stands_where_the_quote_does[]
+    s = shown_as[fresh[], '> a\n> > b\n\n- > c']
+    s.drawn[0].quoted eq [2.0]
+    s.drawn[1].quoted eq [2.0, 18.0]
+    s.drawn[2].quoted eq [26.0]
+    s.drawn[2].indent eq 40.0
 
 test markdown_is_read_into_headings_paragraphs_lists_and_emphasis[]
     structure['# hello'] eq 'h1{hello}'
