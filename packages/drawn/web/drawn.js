@@ -65,13 +65,18 @@ const params = new URLSearchParams(location.search);
 // the page drawn: this page's address less /_drawn
 const page_of = () => (location.pathname.replace(/^\/_drawn/, '') || '/');
 let path = page_of();
-// the page's query, less what is this page's own
-const query_of = () => {
-  const q = new URLSearchParams(location.search);
+// a query, less what is this page's own
+const query_in = (search) => {
+  const q = new URLSearchParams(search);
   q.delete('stats');
   q.delete('enter');
   return q.toString();
 };
+const query_of = () => query_in(location.search);
+// an address's path and its query (which may hold a `?` of its own), and
+// the two written one way: addresses that say the same are the same text
+const parts_of = (to) => { const i = to.indexOf('?'); return i < 0 ? [to, ''] : [to.slice(0, i), to.slice(i + 1)]; };
+const address_in = (to) => { const [p, q] = parts_of(to), own = query_in(q); return p + (own ? '?' + own : ''); };
 
 let room = null;            // the program
 let ws = null;
@@ -79,6 +84,7 @@ let seq = 0;
 let delay = 100;
 let closing = false;        // the socket closed by us (another page), not lost
 let linked = '';            // the link that led to this page, until its socket opens
+let gone_to = '';           // the address this page was gone to by, a link's or Back's, until then
 let panels = null;          // where the program says each panel hangs
 let targets = [];           // what it says can be pressed
 
@@ -197,18 +203,34 @@ function fail(text) {
 // ---- the socket: the page's own, with drawn=1 ----
 
 // the tab's session for a page is kept under its path, as the HTML page
-// keeps it, so the drawn page and the HTML page of one tab are one session
+// keeps it, so the drawn page and the HTML page of one tab are one session;
+// and beside it where that session stands: its token, then the address the
+// server says it has (no address: a page that carries no facts in one)
 const key = () => 'crow-session:' + path;
+const stands = () => 'crow-stands:' + path;
+const stored = (k) => { try { return sessionStorage.getItem(k) || ''; } catch (e) { return ''; } };
+const store = (k, v) => { try { if (v) sessionStorage.setItem(k, v); else sessionStorage.removeItem(k); } catch (e) {} };
+
+// the session a socket brings, the tab's own. A page gone to starts from the
+// address it was gone to by, where the tab's session stands at another: the
+// server shows a session as it was left, address and all, and a link from
+// one day of a page to the next had led nowhere. (One the HTML page left,
+// whose address is not known here: Back brings it, as it does there, and a
+// link does not)
 function token() {
-  try { return sessionStorage.getItem(key()) || ''; } catch (e) { return ''; }
+  const t = stored(key());
+  if (!gone_to || !t) return t;
+  const at = stored(stands());
+  if (at === t || at === t + ' ' + address_in(gone_to)) return t;
+  return linked || at.startsWith(t + ' ') ? '' : t;
 }
 
 function url_of() {
   const q = ['drawn=1', 'changes=1'];
   const t = token();
   if (t) q.push('t=' + encodeURIComponent(t));
-  // (the address's query, which a session made anew starts from: the
-  // server started again, the tab's session let go)
+  // (the address's query, which a session made anew starts from: a link's,
+  // or the page's own with the server started again, the tab's session let go)
   const query = query_of();
   if (query) q.push('q=' + encodeURIComponent(query));
   return location.origin.replace(/^http/, 'ws') + '/_ws' + path + '?' + q.join('&');
@@ -239,6 +261,7 @@ function connect() {
     if (sock !== ws) return sock.close();
     delay = 100;
     linked = '';
+    gone_to = '';
     state.textContent = path;
     give({ type: 'host', path });
     // (what was sent on the socket before this one is answered by the page
@@ -284,7 +307,8 @@ function connect() {
       return;
     }
     if (msg.type === 'session') {
-      try { sessionStorage.setItem(key(), msg.token); } catch (err) {}
+      store(key(), msg.token);
+      store(stands(), msg.token);
       return;
     }
     if (msg.type === 'sign') { fetch(msg.url, { method: 'POST', credentials: 'same-origin' }); return; }
@@ -301,13 +325,14 @@ function connect() {
       // the page's address set by a handler: kept in this page's, under /_drawn
       const to = (msg.path || path);
       const target = '/_drawn' + (to === '/' ? '/' : to) + (msg.query ? '?' + msg.query : '');
+      const t = stored(key());
       if (to !== path) {
-        const before = key();
-        let t = '';
-        try { t = sessionStorage.getItem(before) || ''; } catch (err) {}
+        store(key(), '');
+        store(stands(), '');
         path = to;
-        if (t) { try { sessionStorage.removeItem(before); sessionStorage.setItem(key(), t); } catch (err) {} }
+        store(key(), t);
       }
+      store(stands(), t && t + ' ' + address_in(path + '?' + (msg.query || '')));
       history.replaceState(null, '', target + (params.has('stats') ? (target.includes('?') ? '&' : '?') + 'stats' : ''));
       document.getElementById('html').href = path + (msg.query ? '?' + msg.query : '');
       give({ type: 'url', path });
@@ -368,25 +393,26 @@ function send(text) {
 // address is read from this page's own, and one out of the app — another
 // site, a letter to someone — is the browser's to open
 function follow(href) {
-  const query = query_of();
   let to = null;
-  const here = path + (query ? '?' + query : '');
+  const here = address_in(path + location.search);
   try { to = new URL(href, location.origin + here); } catch (e) { return; }
-  // (a place in the page shown is no other page: its socket is not opened again)
-  if (to.hash && to.origin === location.origin && to.pathname + to.search === here) return;
+  // (a place in the page shown, or its top, `#`, is no other page: its socket
+  // is not opened again)
+  if (to.href.includes('#') && to.origin === location.origin && address_in(to.pathname + to.search) === here) return;
   if (to.origin === location.origin) go(to.pathname + to.search, true);
   else if (/^(https?|mailto|tel|sms):$/.test(to.protocol)) location.href = to.href;
 }
 
 // another page of the app: its socket opened instead, the address kept
 function go(to, push) {
-  const [p, q] = to.split('?');
+  const [p, q] = parts_of(to);
   if (push) history.pushState(null, '', '/_drawn' + p + (q ? '?' + q : '') + (params.has('stats') ? (q ? '&' : '?') + 'stats' : ''));
   path = p;
   document.getElementById('html').href = to;
   closing = true;
   if (ws) ws.close();
   linked = push ? to : '';
+  gone_to = to;
   connect();
 }
 window.addEventListener('popstate', () => go(page_of() + (location.search || ''), false));

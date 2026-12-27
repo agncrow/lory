@@ -12,7 +12,9 @@ and a lost connection or a late answer is made on purpose:
   one made anew says what was sent is answered, and carries the page's query;
 - a title that comes by itself is the tab's;
 - a link is followed as the browser follows it: a page of the app by its
-  socket, wherever its address is written from; anything else by the browser.
+  socket, wherever its address is written from; anything else by the browser;
+- a page gone to is the tab's session where that stands at the address, and
+  begun from the address where it stands at another.
 
     python3 -I tests/drawn/host.py      (from the repository's root)
 
@@ -99,7 +101,9 @@ const run = async () => {
   last().open();
   got.anew = told().slice(-1).map((m) => m.type);
   got.back = told().map((m) => m.type + ' ' + (m.path || m.ack));
-  // links
+  // links (and the session each socket brings: a link's, then Back's)
+  const session = (k) => new URL(k.url).searchParams.get('t') || '';
+  got.sessions = {};
   const follow = async (href) => {
     const n = sockets.length;
     const here = location.pathname + location.search;
@@ -109,10 +113,26 @@ const run = async () => {
     const made = sockets.slice(n).map(at);
     const address = location.pathname + location.search;
     if (sockets.length > n) { last().open(); history.back(); await until(() => location.pathname + location.search === here && sockets.length > n + 1); if (sockets.length > n + 1) last().open(); }
+    got.sessions[href] = sockets.slice(n).map(session);
     return [made.join(', '), led.join(', '), made.length ? address : ''];
   };
   got.links = {};
-  for (const href of ['/two', '/two?x=1', '/two#part', '#part', '/a?tab=2#part', '?tab=3', 'three', location.origin + '/two', 'https://example.com/x', '//example.com/y', 'mailto:a@example.com', 'javascript:document.title=1']) got.links[href] = await follow(href);
+  for (const href of ['/two', '/two?x=1', '/two?q=a?b&c=d%20e', '/two#part', '#part', '#', '/a?tab=2#part', '?tab=3', 'three', location.origin + '/two', 'https://example.com/x', '//example.com/y', 'mailto:a@example.com', 'javascript:document.title=1']) got.links[href] = await follow(href);
+  // the tab's sessions of two pages, each left and led to again by a link:
+  // `/a` stands at `tab=2`, and `/two` says no address of its own
+  const led_to = (href) => { print('@go ' + href); const t = session(last()); last().open(); return t; };
+  got.kept = [led_to('/two')];
+  last().tell({ type: 'session', token: 'T1' });
+  got.kept.push(led_to('/a?tab=2'), led_to('/two?x=1'), led_to('/a'), led_to('/a?tab=2'));
+  // (an address moved to another path takes its session with it; and one
+  // the HTML page left stands no one here knows where)
+  last().tell({ type: 'url', path: '/b', query: 'tab=2' });
+  got.kept.push(led_to('/a?tab=2'), led_to('/b?tab=2'));
+  last().tell({ type: 'url', path: '/b', query: 'tab=a%20b%2Fc' });
+  got.kept.push(led_to('/two'), led_to('/b?tab=a+b/c'));
+  last().tell({ type: 'url', path: '/a', query: 'tab=2' });
+  sessionStorage.setItem('crow-session:/two', 'H1');
+  got.kept.push(led_to('/two'), led_to('/a?tab=2'));
   // a link to what the app serves and is no page: no socket opens for it
   led.length = 0;
   print('@go /report.csv');
@@ -149,10 +169,14 @@ def checked(got, base):
         (got.get('back'), ['host /a', 'ack 2'], 'and it is told of nothing else'),
         (links.get('/two'), ['/_ws/two ', '', '/_drawn/two'], "a link to another page opens its socket"),
         (links.get('/two?x=1'), ['/_ws/two x=1', '', '/_drawn/two?x=1'], 'with its query'),
+        (links.get('/two?q=a?b&c=d%20e'), ['/_ws/two q=a%3Fb&c=d+e', '', '/_drawn/two?q=a?b&c=d%20e'], 'all of it'),
         (links.get('/two#part'), ['/_ws/two ', '', '/_drawn/two'], 'and without a mark of a place in it'),
         (links.get('#part'), ['', '', ''], 'one to a place in the page shown opens nothing'),
+        (links.get('#'), ['', '', ''], 'nor does one to its top'),
         (links.get('/a?tab=2#part'), ['', '', ''], 'nor does the same place named whole'),
         (links.get('?tab=3'), ['/_ws/a tab=3', '', '/_drawn/a?tab=3'], 'a link of a query alone is to this page'),
+        ((got.get('sessions') or {}).get('?tab=3'), ['', 'S1'], "begun from the link's address, not the tab's session at another, which Back brings"),
+        (got.get('kept'), ['', 'S1', 'T1', '', 'S1', '', 'S1', 'T1', 'S1', '', 'S1'], "a link to where the tab's session of a page stands brings it, and one to elsewhere does not"),
         (links.get('three'), ['/_ws/three ', '', '/_drawn/three'], 'one of a name alone is beside it'),
         (links.get(base + '/two'), ['/_ws/two ', '', '/_drawn/two'], 'one that names the app whole is to its page'),
         (links.get('https://example.com/x'), ['', 'https://example.com/x', ''], 'a link out of the app is the browser\'s'),
