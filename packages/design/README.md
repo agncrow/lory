@@ -609,8 +609,10 @@ the question keeps its rows where a column is an input's value (`where`, as
 a query's), keeps every row (`rows: all`, the default), counts them (`rows:
 count`, one row, its column `count`) or adds up `columns` (`rows: sum`, one
 row), a row for each value of `by` where it says one, then orders them
-(`sort`) and cuts them (`limit`). The kit sample's `tally-by-day` (on the
-Counts page) adds up the Things page's list by day:
+(`sort`: by the first column it says, the rows alike in that one by the
+next, as a table's question does too) and cuts them (`limit`). The kit
+sample's `tally-by-day` (on the Counts page) adds up the Things page's list
+by day:
 
 ```yaml
   takes:
@@ -636,8 +638,10 @@ the output does not list: "keeps the rows whose C is I, and X lists no C",
 "asks X for the column C, which X does not list", "counts or adds up by B,
 which X does not list", "adds up C, which X does not list"; "adds up C,
 which is text: a sum adds up numbers"; "adds up no column"; "says by: B, and
-keeps every row"; "counts the rows and names columns"; "orders by C, which
-its rows do not have". A component showing it names columns it gives (the
+keeps every row"; "counts the rows and names columns"; "counts by count, and
+a count is given in a column of that name: the two would be one"; "names the
+column C twice" (a table's question too); "orders by C, which its rows do
+not have". A component showing it names columns it gives (the
 column added up by and those added up; `count`; or those kept). Across
 pages it is not handed over: a flow of another page takes the earlier output
 and asks over it there.
@@ -664,7 +668,9 @@ derive by_day
 ```
 
 (A count groups on a column of ones, `_counted`; one added up whole groups on
-a column of one value, `_all`.) It is read as a combine of the one output
+a column of one value, `_all`; and where the rows have a column named as a
+sum would be, `count_sum` here, each column added up is given another name
+first and its own back after.) It is read as a combine of the one output
 whose how is `over`, so describe gives its ask the `combine` key (`{of:
 [X], how: "over", by, keep: all|count|sum, ...}`, its `where`, `sort`,
 `limit` and `columns` the ask's own), a card `mix:ID` ("Count by day", "Sum

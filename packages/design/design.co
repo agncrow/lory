@@ -3557,6 +3557,36 @@ fn empty_cell[holds]
         return 'false'
     return '\'\''
 
+--- the lines that add up columns by another. `group` names a sum
+--- `<column>_sum`, which is given its column's name back; where the rows
+--- have a column of such a name themselves, each is added up under a name
+--- of its own, so that the two do not meet
+fn added_up_lines[by, cols]
+    lines = no_texts[]
+    meets = false
+    for col in cols
+        summed = '`col`_sum'
+        if summed eq by or summed in cols
+            meets = true
+    by_name = by
+    names = cols
+    if meets
+        by_name = '_by'
+        names = for i in range[len[cols]]
+            '_added_`i`'
+        lines = push[lines, '    f = rename[f, `lit[by]`, \'_by\']']
+        for i in range[len[cols]]
+            lines = push[lines, '    f = rename[f, `lit[cols[i]]`, `lit[names[i]]`]']
+    sums = for n in names
+        '[`lit[n]`, \'sum\']'
+    lines = push[lines, '    f = group[f, [`lit[by_name]`], `commas[sums]`]']
+    for i in range[len[cols]]
+        summed = '`names[i]`_sum'
+        lines = push[lines, '    f = rename[f, `lit[summed]`, `lit[cols[i]]`]']
+    if meets
+        lines = push[lines, '    f = rename[f, \'_by\', `lit[by]`]']
+    return lines
+
 --- the function that combines two outputs (handed them, first and second)
 --- and gives the rows, columns in the order the combine says
 fn mix_function_lines[m, sa, sb, kept]
@@ -3639,16 +3669,11 @@ fn mix_function_lines[m, sa, sb, kept]
     lines = push[lines, '    else']
     lines = push[lines, '        f = frame.stack[frame.select[rows_a, [`lits[same_cols]`]], frame.select[rows_b, [`lits[same_cols]`]]]']
     if m.how eq 'add-up'
-        sums = no_texts[]
         added = no_texts[]
         for c in sa.columns
             if c.id ne m.by and is_number_kind[c.holds]
-                sums = push[sums, '[`lit[c.id]`, \'sum\']']
                 added = push[added, c.id]
-        lines = push[lines, '    f = group[f, [`lit[m.by]`], `commas[sums]`]']
-        for col in added
-            summed = '`col`_sum'
-            lines = push[lines, '    f = rename[f, `lit[summed]`, `lit[col]`]']
+        lines = concat[lines, added_up_lines[m.by, added]]
     k = 0
     while k lt len[m.made]
         given = col_code['f', m.made[k]]
@@ -3689,6 +3714,16 @@ fn mix_lines[m, flows, sources, kept]
 --- It is read as a mix of the one output, `how` over, and written as one
 --- more function of the page and a derive over that output, worked out
 --- again whenever the output changes.
+
+--- the names a list says more than once, each once
+fn named_twice[names]
+    seen = no_texts[]
+    found = no_texts[]
+    for n in names
+        if n in seen and n not in found
+            found = push[found, n]
+        seen = push[seen, n]
+    return found
 
 --- the columns a question over an output gives: what it keeps of them
 --- (every one where it names none); counted, the column it counts by and
@@ -3772,7 +3807,11 @@ fn over_faults[fl, m, a, flows, sources]
     for c in a.conds
         if known and c.column not in ids
             found = push[found, '`what` keeps the rows whose `c.column` is `c.source`, and `side` lists no `c.column`']
+    for col in named_twice[a.columns]
+        found = push[found, '`what` names the column `col` twice']
     if m.by ne ''
+        if m.keep eq 'count' and m.by eq 'count'
+            found = push[found, '`what` counts by `m.by`, and a count is given in a column of that name: the two would be one']
         if m.keep eq 'all'
             found = push[found, '`what` says by: `m.by`, and keeps every row: by is for rows counted or added up (rows: count, rows: sum)']
         else if known and m.by not in ids
@@ -3848,18 +3887,8 @@ fn over_function_lines[m, a, src, kept]
         if by_col eq ''
             by_col = '_all'
             lines = push[lines, '    f._all = \'\'']
-        sums = no_texts[]
-        for col in a.columns
-            sums = push[sums, '[`lit[col]`, \'sum\']']
-        lines = push[lines, '    f = group[f, [`lit[by_col]`], `commas[sums]`]']
-        for col in a.columns
-            summed = '`col`_sum'
-            lines = push[lines, '    f = rename[f, `lit[summed]`, `lit[col]`]']
-    for o in a.orders
-        if o.newest
-            lines = push[lines, '    f = sort[f, `lit[o.column]`, desc = true]']
-        else
-            lines = push[lines, '    f = sort[f, `lit[o.column]`]']
+        lines = concat[lines, added_up_lines[by_col, a.columns]]
+    lines = concat[lines, order_lines[a.orders]]
     if a.limit gt 0
         lines = push[lines, '    f = head[f, `a.limit`]']
     if m.keep ne 'all' or len[a.columns] gt 0
@@ -4786,6 +4815,9 @@ fn faults_with[pg, flows, sources, inputs, kit_parts, every]
             for col in a.columns
                 if src.id ne '' and holds_of[src, col] eq ''
                     found = push[found, 'flow `fl.id`, question `a.id`: the table `a.source` has no column `col`']
+            if not combined[a]
+                for col in named_twice[a.columns]
+                    found = push[found, 'flow `fl.id`, question `a.id` names the column `col` twice']
             for o in a.orders
                 if src.id ne '' and holds_of[src, o.column] eq ''
                     found = push[found, 'flow `fl.id`, question `a.id`: the table `a.source` has no column `o.column` to order by']
@@ -5587,6 +5619,21 @@ fn cond_lines[c, holds, kept]
     lines = push[lines, '    `pad`else']
     return push[lines, '    `pad`    f = head[f, 0]']
 
+--- a question's orders as the lines that sort its rows. The first said
+--- counts most, so its sort is written last: a sort keeps rows alike in
+--- its column in the order it found them
+fn order_lines[orders]
+    lines = no_texts[]
+    i = len[orders] - 1
+    while i gte 0
+        o = orders[i]
+        if o.newest
+            lines = push[lines, '    f = sort[f, `lit[o.column]`, desc = true]']
+        else
+            lines = push[lines, '    f = sort[f, `lit[o.column]`]']
+        i = i - 1
+    return lines
+
 --- a question as the function that asks it: the table read at `place` (an
 --- expression for its folder), then its conditions, order, limit, columns
 --- (`kept_by`: the table is one a notebook keeps, there or not yet: it
@@ -5625,11 +5672,7 @@ fn asked_lines[a, kept, place, live, also, kept_by, src]
         lines = push[lines, '    f = table_rows.live[f]']
     for c in a.conds
         lines = concat[lines, cond_lines[c, holds_of[src, c.column], kept]]
-    for o in a.orders
-        if o.newest
-            lines = push[lines, '    f = sort[f, `lit[o.column]`, desc = true]']
-        else
-            lines = push[lines, '    f = sort[f, `lit[o.column]`]']
+    lines = concat[lines, order_lines[a.orders]]
     if a.limit gt 0
         lines = push[lines, '    f = head[f, `a.limit`]']
     if len[a.columns] gt 0
@@ -15445,6 +15488,23 @@ test build_combines_two_outputs_and_works_them_out_again[]
     assert['took:all > mix:priced' in seen and 'out:prices > mix:priced' in seen and 'mix:priced > out:priced' in seen and 'out:priced > show:m-list' in seen, join[seen, ', ']]
     said = flow_json[fl, pages[1], flows_on[flows, 'm']]
     assert['"combine": {"of": ["all", "prices"], "how": "join", "on": "name", "by": "", "keep": "first", "columns": [{"column": "worth", "formula": "count * price"}], "same_name": []}' in said, said]
+
+test the_first_order_said_counts_most[]
+    said = order_lines[[Order['day', false], Order['name', true], Order['size', false]]]
+    assert[join[said, '|'] eq '    f = sort[f, \'size\']|    f = sort[f, \'name\', desc = true]|    f = sort[f, \'day\']', join[said, '|']]
+    none = order_lines[slice[[Order['day', false]], 0, 0]]
+    assert[len[none] eq 0, 'a question of no order sorts nothing']
+
+test columns_named_as_sums_are_added_up_apart[]
+    plain = added_up_lines['name', ['count']]
+    assert[join[plain, '|'] eq '    f = group[f, [\'name\'], [\'count\', \'sum\']]|    f = rename[f, \'count_sum\', \'count\']', join[plain, '|']]
+    --- the rows added up by a column whose name is the sum's own
+    met = added_up_lines['size_sum', ['size']]
+    assert[join[met, '|'] eq '    f = rename[f, \'size_sum\', \'_by\']|    f = rename[f, \'size\', \'_added_0\']|    f = group[f, [\'_by\'], [\'_added_0\', \'sum\']]|    f = rename[f, \'_added_0_sum\', \'size\']|    f = rename[f, \'_by\', \'size_sum\']', join[met, '|']]
+    --- and one added up beside the sum it would be named as
+    both = added_up_lines['name', ['size', 'size_sum']]
+    assert['    f = group[f, [\'_by\'], [\'_added_0\', \'sum\'], [\'_added_1\', \'sum\']]' in join[both, '|'], join[both, '|']]
+
 --- ---- a question over an earlier output ----
 
 --- a flow that takes the things page's list and asks over it as `query`
@@ -15497,6 +15557,11 @@ test a_question_over_an_earlier_output_is_held_to_its_columns[]
     assert[any_says[words, 'question tallied adds up name, which is text: a sum adds up numbers'], faults_said[words]]
     by = over_said['{ output: all, by: name, where: [{ column: name, is: m-shop }] }', '{ column: name }', '', '']
     assert[any_says[by, 'question tallied says by: name, and keeps every row: by is for rows counted or added up'], faults_said[by]]
+    --- one column named twice, and a count beside a column of its name
+    twice = over_said['{ output: all, columns: [name, name], where: [{ column: name, is: m-shop }] }', '{ column: name }', '', '']
+    assert[any_says[twice, 'question tallied names the column name twice'], faults_said[twice]]
+    met = over_said['{ output: all, rows: count, by: count, where: [{ column: name, is: m-shop }] }', '{ column: count }', '', '']
+    assert[any_says[met, 'question tallied counts by count, and a count is given in a column of that name: the two would be one'], faults_said[met]]
     order = over_said['{ output: all, rows: count, sort: [{ column: name }], where: [{ column: name, is: m-shop }] }', '{ column: count }', '', '']
     assert[any_says[order, 'question tallied orders by name, which its rows do not have'], faults_said[order]]
     shown = over_said[good_over[], '{ column: day }', '', '']
@@ -15508,6 +15573,10 @@ test build_asks_over_an_earlier_output_as_one_more_derive[]
     code = page_code[pages[1], flows, mix_sources[], no_samples[], json['{}'], kept_names[], test_kit[], pages]
     assert['--- asks tallied: the rows of all added up by name\nfn tallied_over[rows, p_m_shop]\n    f = rows\n    if len[f] eq 0\n        return f\n    if p_m_shop ne \'\'\n        f = f[f.name eq p_m_shop]\n    if len[f] eq 0\n        return f\n    f = group[f, [\'name\'], [\'count\', \'sum\']]\n    f = rename[f, \'count_sum\', \'count\']\n    f = sort[f, \'count\', desc = true]\n    f = head[f, 5]\n    return frame.select[f, [\'name\', \'count\']]' in code, code]
     assert['derive tallied\n    return tallied_over[all_v, m_shop]' in code, code]
+    --- (two orders: the first said counts most, so it sorts last)
+    two = share_flows['app', [over_flow['{ output: all, sort: [{ column: count, newest-first: true }, { column: name }], where: [{ column: name, is: m-shop }] }', '{ column: name }', '', '']]]
+    ordered = page_code[pages[1], two, mix_sources[], no_samples[], json['{}'], kept_names[], test_kit[], pages]
+    assert['    f = sort[f, \'name\']\n    f = sort[f, \'count\', desc = true]\n' in ordered, ordered]
     counted = share_flows['app', [over_flow['{ output: all, rows: count, where: [{ column: name, is: m-shop }] }', '{ column: count }', '', '']]]
     one = page_code[pages[1], counted, mix_sources[], no_samples[], json['{}'], kept_names[], test_kit[], pages]
     assert['        return frame.new[count = [0]]\n    f = f[f.name eq p_m_shop]\n    if len[f] eq 0\n        return frame.new[count = [0]]\n    f = frame.new[count = [len[f]]]\n    return frame.select[f, [\'count\']]' in one, one]
