@@ -606,6 +606,11 @@ fn _pow_in[from, v]
 --- a value's place on the pane's axis
 fn real_of[_k, p, v]
     if p.axis eq 'logarithm'
+        --- (among prices above nothing, what is at nothing or under has no
+        --- logarithm, and stands ten panes under them: signed, 0 stood at
+        --- the place of 1.00 and -0.50 at 2.00's)
+        if p.rng.from gt 0.0 and v lte 0.0
+            return p.rng.real_from - 10.0 * p.rng.real_span
         return _signed_log[v]
     if p.axis eq 'percentage'
         r = p.rng
@@ -695,9 +700,12 @@ fn _percent_base[k]
         i = i + 1
     k.bars.c[i]
 
---- the pane's range from what it shows in view: the bars' highs and lows in the candle pane, every
---- figure's values of its indicators, the least and most they ask for,
---- then the gaps above and below
+--- the pane's range from what it shows in view: the bars' highs and lows
+--- in the candle pane, every figure's values of its indicators, the least
+--- and most they ask for, then the gaps above and below. A logarithmic axis
+--- of prices above nothing is the prices': a band that goes to nothing or
+--- under (Bollinger's, of a small stock that ran) is left out of it, as it
+--- has no logarithm
 fn auto_range[k, p]
     lo = 9007199254740991.0
     hi = -9007199254740991.0
@@ -735,6 +743,7 @@ fn auto_range[k, p]
             v = _area_value[k, i]
             lo = min[lo, v]
             hi = max[hi, v]
+        of_prices = p.axis eq 'logarithm' and in_candle and b.l[i] gt 0.0
         for ind in k.inds
             if ind.pane eq p.id and ind.visible
                 for f in ind.figures
@@ -742,12 +751,13 @@ fn auto_range[k, p]
                         vals = ind.values[f.key]
                         if i lt len[vals]
                             v = vals[i]
-                            if v eq v
+                            if v eq v and not (of_prices and v lte 0.0)
                                 lo = min[lo, v]
                                 hi = max[hi, v]
         i = i + 1
     if lo ne 9007199254740991.0 and hi ne -9007199254740991.0
-        lo = min[spec_lo, lo]
+        if not (p.axis eq 'logarithm' and in_candle and lo gt 0.0 and spec_lo lte 0.0)
+            lo = min[spec_lo, lo]
         hi = max[spec_hi, hi]
     else
         lo = 0.0
@@ -782,19 +792,25 @@ fn auto_range[k, p]
     span = real_to - real_from
     real_from = real_from - span * bottom_rate
     real_to = real_to + span * top_rate
-    from = _value_of_real_in[r, p, real_from]
-    to = _value_of_real_in[r, p, real_to]
+    from = _value_of_real_in[k, r, p, real_from]
+    to = _value_of_real_in[k, r, p, real_to]
     d_from = _display_of_real[r, p, real_from]
     d_to = _display_of_real[r, p, real_to]
     Range[from, to, to - from, real_from, real_to, real_to - real_from, d_from, d_to, d_to - d_from]
 
-fn _value_of_real_in[r, p, rv]
+--- the value a place on the pane's axis stands for, in the range `r` before
+--- its gaps are added (a percent is a hundredth of the close the axis
+--- counts from, also where one price alone shows, whose range spans none)
+fn _value_of_real_in[k, r, p, rv]
     if p.axis eq 'logarithm'
         return _pow_in[r.from, rv]
     if p.axis eq 'percentage'
-        if r.real_span eq 0.0
-            return rv
-        return (rv - r.real_from) / r.real_span * r.span + r.from
+        if r.real_span ne 0.0
+            return (rv - r.real_from) / r.real_span * r.span + r.from
+        if count[k] gt 0
+            base = abs[_percent_base[k]]
+            if base ne 0.0
+                return (rv - r.real_from) / 100.0 * base + r.from
     rv
 
 fn _area_value[k, i]
@@ -861,7 +877,14 @@ fn y_ticks[k, p]
     dp = decimals_of[interval]
     first = _round_to[ceil[r.display_from / interval] * interval, dp]
     last = _round_to[floor[r.display_to / interval] * interval, dp]
-    precision = precision_of[k, p]
+    --- (ticks closer than the decimals the values show are said in their
+    --- step's: at half a cent apart, 3.035 and 3.04 both read 3.04. A step
+    --- under a ten-millionth is what sums leave of nothing, and is not)
+    places = precision_of[k, p]
+    if p.axis eq 'percentage'
+        places = 2
+    if dp lte 7
+        places = max[places, dp]
     big = false
     for ind in k.inds
         if ind.pane eq p.id
@@ -875,12 +898,12 @@ fn y_ticks[k, p]
         --- so a sum a hair below zero is a zero, written `0.0000`)
         label = format.fixed[f, dp]
         value = format.number[label, 0.0]
-        shown = format.fixed[value, precision]
-        if p.axis eq 'percentage'
-            shown = '`format.fixed[value, 2]`%'
+        shown = format.fixed[value, places]
         if big
             shown = format.big[value]
         shown = format.fold[format.thousands[shown, ','], 3]
+        if p.axis eq 'percentage' and not big
+            shown = '`shown`%'
         rv = _real_of_display[p, value]
         y = y_in_pane[k, p, _value_of_real[k, p, rv]]
         if y gt text_h and y lt p.h - text_h
@@ -1763,6 +1786,49 @@ test a_percentage_axis_counts_from_a_close_there_is[]
     abs[real_of[k, k.panes[0], 5.0] - 25.0] lt 0.000001
     k = _prices[[100.0, 101.0, 103.0, 102.0], 'percentage']
     abs[real_of[k, k.panes[0], 103.0] - 3.0] lt 0.000001
+
+--- the ticks of a few cents of prices stand closer than a cent: each says
+--- the price it stands at, no two the same
+test ticks_closer_than_a_cent_say_so[]
+    k = _prices[[3.02, 3.03, 3.05, 3.04], 'normal']
+    p = k.panes[0]
+    len[p.ticks] gt 4
+    for i in range[len[p.ticks]]
+        t = p.ticks[i]
+        assert[abs[format.number[t.text, 0.0] - t.value] lt 0.0000001, '`t.text` stands at `t.value`']
+        if i gt 0
+            t.text ne p.ticks[i - 1].text
+    --- (wider apart they keep the symbol's decimals)
+    for t in _prices[[3.0, 4.0, 5.0, 6.0], 'normal'].panes[0].ticks
+        len[split[t.text, '.'][1]] eq 2
+
+--- one price alone, as in a session's first seconds, stands in the plot on
+--- every kind of axis, and reads back as itself
+test one_price_alone_stands_in_the_plot[]
+    for axis in ['normal', 'percentage', 'logarithm']
+        for v in [3.04, 0.0123, 412.0]
+            k = _prices[[v, v, v], axis]
+            p = k.panes[0]
+            y = y_in_pane[k, p, v]
+            assert[y gt 0.0 and y lt p.h, '`axis`: `v` stands `y` down a pane `p.h` tall']
+            assert[abs[value_in_pane[k, p, y] / v - 1.0] lt 0.01, '`axis`: `v` reads back']
+
+--- a band that goes under nothing over prices that do not (Bollinger's, of
+--- a small stock that ran) leaves a logarithmic axis the prices': what is
+--- at nothing or less stands under all of them, at no price's place
+test a_logarithmic_axis_is_the_prices[]
+    k = _prices[[1.0, 2.0, 6.0, 12.0], 'logarithm']
+    alone = k.panes[0].rng
+    for low in [-0.05, -0.5, -40.0, 0.0]
+        with = k
+        band = indicators.custom['Band', [indicators.line['low', 'low: ']], map[low = [low, low, low, low]]]
+        band.pane = 'candle_pane'
+        with.inds = [band]
+        with = _sized[with, 860.0, 400.0]
+        p = with.panes[0]
+        assert[p.rng.from eq alone.from and p.rng.to eq alone.to, 'with a band at `low` the prices run from `p.rng.from` to `p.rng.to`']
+        y_in_pane[with, p, 1.0] gt y_in_pane[with, p, 2.0]
+        assert[y_in_pane[with, p, low] gt p.h, '`low` stands under the pane']
 
 --- a chart hidden for a frame, or unfolded from nothing, shows the bars it
 --- showed, and goes on with the new ones
