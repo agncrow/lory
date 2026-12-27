@@ -901,8 +901,9 @@ does not give C".
 
 **Tiles of an output.** The kit's `tiles` (`manifests/tiles.yaml`) is a
 grid of cards, a card a row of an output, each drawn by its kind: `bars`
-(a bar a label, its share of the largest, its amount), `number` (one
-figure, large, with the words under it) or `table` (the tile's rows).
+(a bar a label, its share of the largest, its amount; one below zero in
+the colour of a loss), `number` (one figure, large, with the words under
+it) or `table` (the tile's rows, its columns of short words on one line).
 Its configuration names the output's columns and the outputs a tile's
 parts come from:
 
