@@ -689,6 +689,8 @@ class Tools:
             os.makedirs(mine)
             myna = os.path.join(os.path.relpath(mine, app), 'myna')
             env = dict(os.environ, MYNA_DATA=myna)
+            # (a workspace named to the Studio itself is not the page's tests' to write in)
+            env.pop('MYNA_WORKSPACE', None)
             if data_env and re.fullmatch(r'[A-Z][A-Z0-9_]*', data_env):
                 env[data_env] = myna + '/scratch/data'
             ran = self._crow(['test', os.path.join('generated', module + '.co')], app, most=300, env=env)

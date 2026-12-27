@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -243,6 +244,14 @@ esac'''
         for said, folder in (('data: rows', 'rows'), ('data: "rows" # its tables', 'rows'), ('data: ../other', 'data'), ('data: /', 'data'), ('about: x', 'data')):
             self.put('app/design/app.yaml', APP % 1 + '  %s\n' % said)
             self.assertEqual(tools.try_question(self.design, 'f', 'q', {})['given'], folder, said)
+
+    def test_a_pages_tests_are_told_of_no_workspace_but_their_own(self):
+        self.put('app/generated/one.co', 'test a_page_holds[]\n')
+        tools = self.tools('[ -z "$MYNA_WORKSPACE" ] && [ "$MYNA_DATA" != /a/real/one ] && echo "1 block passes" || { echo "test a_page_holds — it was told of $MYNA_WORKSPACE $MYNA_DATA"; echo "1 failing"; exit 1; }')
+        tools.describe = lambda design, among=None: {'pages': [{'id': 'one', 'module': 'one'}], 'app': {}}
+        with unittest.mock.patch.dict(os.environ, MYNA_WORKSPACE='/a/real/one', MYNA_DATA='/a/real/one'):
+            said = tools.steps(self.design, 'one')
+        self.assertEqual([(t['name'], t['ok'], t['says']) for t in said['tests']], [('a_page_holds', True, '')])
 
     def test_the_tests_of_two_pages_at_once_keep_their_data_apart(self):
         self.put('app/generated/one.co', 'test a_page_holds[]\n')
