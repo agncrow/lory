@@ -3860,9 +3860,11 @@ fn _in_sight[p]
 --- of it, unless the reader does something to it this frame: a press, a
 --- release or a wheel over it, the focus in it or just gone from it (a
 --- field's caret blinks), one of its controls held (a slider dragged), a
---- select of it open, or the pointer over it where it has tips. A long
---- page whose table changed lays the table and puts the rest back. Its
---- painters are not called again: what they draw is kept with it.
+--- select of it open, the pointer come to another of its controls or gone
+--- on over one that shows where it is (a table's rows, a painter), or over
+--- it where it has tips. A long page whose table changed lays the table and
+--- puts the rest back. Its painters are not called again till then: what
+--- they draw is kept with it.
 
 fn kept_as[n, name, sig]
     n.opts['kept'] = name
@@ -3877,9 +3879,10 @@ struct KeptSize [sig, rooms, ws, hs]
 --- laid), its stops of Tab, the focus in it, whether it has tips, the
 --- caret's blink then, whether the reader held something of it
 --- (`_busy_in`) or did something with it as it was laid (it shows that,
---- and is laid again after), its windows that scroll, and the box of the
---- canvas in which nothing of it was left out (`Pass`)
-struct Kept [sig, w, x, y, h, clip, ids, boxes, order, focus, tips, blink, hot, asks, hover, busy, areas, whole]
+--- and is laid again after), its windows that scroll, the box of the
+--- canvas in which nothing of it was left out (`Pass`) or cut off, and its
+--- controls that show where on them the pointer is
+struct Kept [sig, w, x, y, h, clip, ids, boxes, order, focus, tips, blink, hot, asks, hover, busy, areas, whole, follows]
 
 --- a kept part's vertices, as it was laid (gui's own record: a canvas
 --- read through the pass may hold a failure, and what is kept with it does)
@@ -3889,7 +3892,7 @@ fn _no_sizes[]
     KeptSize['', slice[[0.0], 0, 0], slice[[0.0], 0, 0], slice[[0.0], 0, 0]]
 
 fn _no_kept[]
-    Kept['', -1.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], slice[[''], 0, 0], map['' = [0.0]], slice[[''], 0, 0], '', false, 0, '', slice[[['']], 0, 0], '', false, _no_areas[], _everywhere[]]
+    Kept['', -1.0, 0.0, 0.0, 0.0, [0.0, 0.0, 0.0, 0.0], slice[[''], 0, 0], map['' = [0.0]], slice[[''], 0, 0], '', false, 0, '', slice[[['']], 0, 0], '', false, _no_areas[], _everywhere[], slice[[''], 0, 0]]
 
 --- what a kept part was made from, as its program says, the letters it
 --- is drawn with, its scale and what it is dressed in (`_dress_of`)
@@ -3972,7 +3975,7 @@ fn _kept_touched[p, k, x, y]
             return true
     if k.tips and _pointer_in[p, x, y, k.w, k.h]
         return true
-    _hot_in[p, k.ids, k.boxes, (x - k.x) / p.s, (y - k.y) / p.s] ne k.hot
+    _hot_in[p, k.ids, k.boxes, k.follows, (x - k.x) / p.s, (y - k.y) / p.s] ne k.hot
 
 --- whether the reader holds something among these: a control pressed or
 --- dragged, a select open, a window a finger is drawn along
@@ -3989,10 +3992,11 @@ fn _busy_in[held, boxes]
     was = held.passed.was
     _held_in[held, boxes] or (was ne '' and was ne held.focus and was in boxes)
 
---- the last control of these the pointer is over (boxes moved by dx, dy;
---- what is hovered shows it): none where it does not reach them, under a
---- dialog or past the edge of their window
-fn _hot_in[p, ids, boxes, dx, dy]
+--- the controls of these the pointer is over (boxes moved by dx, dy; what
+--- is hovered shows it), with where on them it is where one of them shows
+--- that (`_followers`): none where it does not reach them, under a dialog
+--- or past the edge of their window
+fn _hot_in[p, ids, boxes, follows, dx, dy]
     if not lory.pointing[p.c] or _covered[p, lory.pointer_x[p.c], lory.pointer_y[p.c]]
         return ''
     px = lory.pointer_x[p.c] / p.s
@@ -4001,8 +4005,21 @@ fn _hot_in[p, ids, boxes, dx, dy]
     for id in ids
         b = boxes[id]
         if len[b] eq 4 and px gte b[0] + dx and py gte b[1] + dy and px lt b[0] + dx + b[2] and py lt b[1] + dy + b[3]
-            hot = id
+            hot = '`hot`|`id`'
+            if id in follows
+                hot = '`hot`|`px - dx`|`py - dy`'
     hot
+
+--- the controls under `n` that light a part of themselves, or draw by where
+--- the pointer is: a table its row, tabs and a nav an entry, a painter what
+--- it likes
+fn _followers[n]
+    out = slice[[''], 0, 0]
+    if n.id ne '' and n.tag in ['table', 'tabs', 'nav', 'drawn']
+        out = push[out, n.id]
+    for k in n.kids
+        out = concat[out, _followers[k]]
+    out
 
 fn _kept_at[p, n, x, y, w]
     name = _said[n, 'kept']
@@ -4032,13 +4049,16 @@ fn _kept_at[p, n, x, y, w]
     around = p.whole
     p.whole = _everywhere[]
     p = _drawn_bare[p, n, x, y, w, -1.0, 0.0]
+    m = _measure[p, n, w / p.s]
     whole = p.whole
+    if x lt clip[0] or y lt clip[1] or x + w gt clip[2] or y + m.h * p.s gt clip[3]
+        whole = _shared[whole, _cut_from[p.c, from, clip]]
     p.whole = _shared[around, whole]
     --- (kept where it laid all it holds: none of its letters missing from
     --- the atlas, no layer met in it to be drawn over the rest)
     if _lacking[p.c] eq lacking and len[p.layers] eq layers_from and _images_n[p.c] eq images and len[p.openers] eq openers
-        m = _measure[p, n, w / p.s]
         ids = slice[p.ids, ids_from, len[p.ids]]
+        follows = _followers[n]
         boxes = map['' = [0.0]]
         focus = ''
         for id in ids
@@ -4046,7 +4066,7 @@ fn _kept_at[p, n, x, y, w]
             if id eq p.held.focus
                 focus = id
         remember['lory.gui.verts/`name`', KeptVerts[_verts_from[p.c, from]]]
-        remember['lory.gui.kept/`name`', Kept[sig, w, x, y, m.h * p.s, clip, ids, boxes, slice[p.order, order_from, len[p.order]], focus, p.tips gt tips_from, _blink[p.c], _hot_in[p, ids, boxes, 0.0, 0.0], _asks_from[p.c, asks_from], _hover_in[p.held.hover, hover, boxes], _busy_in[p.held, boxes] or len[p.events] gt told_from, _areas_in[p, areas_from], whole]]
+        remember['lory.gui.kept/`name`', Kept[sig, w, x, y, m.h * p.s, clip, ids, boxes, slice[p.order, order_from, len[p.order]], focus, p.tips gt tips_from, _blink[p.c], _hot_in[p, ids, boxes, follows, 0.0, 0.0], _asks_from[p.c, asks_from], _hover_in[p.held.hover, hover, boxes], _busy_in[p.held, boxes] or len[p.events] gt told_from, _areas_in[p, areas_from], whole, follows]]
     p
 
 --- a part's own windows, each with the boxes that cover it from within the
@@ -4094,6 +4114,23 @@ fn _asks_from[c, from]
         if call[0] eq '@cursor'
             out = push[out, call]
     out
+
+--- the box past which something drawn from `from` on is cut by an edge of
+--- the clip it was laid in (`clip`): what has a clip of its own (a field's
+--- words, a table's rows, a window that scrolls) is moved with that clip as
+--- the edge left it, and what the edge cut off would be missing past it
+fn _cut_from[c, from, clip]
+    b = _everywhere[]
+    i = from + 12
+    while i + 3 lt len[c.verts]
+        if c.verts[i] ne clip[0] or c.verts[i + 1] ne clip[1] or c.verts[i + 2] ne clip[2] or c.verts[i + 3] ne clip[3]
+            side = 0
+            while side lt 4
+                if c.verts[i + side] eq clip[side]
+                    b[side] = clip[side]
+                side = side + 1
+        i = i + 16
+    b
 
 --- a kept part put back where it now stands: its vertices moved there
 --- (and what was clipped to the clip it was laid in, to the clip now), its
@@ -6223,6 +6260,24 @@ test a_kept_part_is_all_there_when_it_is_scrolled_to[]
         seen[i] gt 10
         seen[i + 5] eq seen[i]
 
+--- what clips itself in a kept part (a table's rows, a field's words) is
+--- all there where the page is scrolled to it: laid across the foot of a
+--- window, it had been cut there for good
+test what_the_edge_of_a_window_cut_is_there_when_it_is_scrolled_to[]
+    rows = [['a'], ['b'], ['c'], ['d'], ['e']]
+    seen = slice[[''], 0, 0]
+    for kept in [false, true]
+        part = column[[table['cut`kept`', ['N'], rows, 0.0], field['last`kept`', '']]]
+        if kept
+            part = kept_as[part, 'cut', '1']
+        page = scroll['cuts`kept`', 200.0, [space[120.0], part, space[900.0]]]
+        for by in [0.0, 60.0, 100.0]
+            show[_frame_of[_in_one[[_wheel_at[600.0, 100.0, by]]], '[]'], page]
+            seen = push[seen, encode[show[_frame_of['[]', '[]'], page].canvas.verts]]
+    for i in range[3]
+        seen[i + 3] eq seen[i]
+    seen[0] ne seen[2]
+
 --- the parts and the tables a page no longer has are let go of, and
 --- those it has are kept: a program that shows one page after another had
 --- held every one it ever drew
@@ -6281,6 +6336,37 @@ test a_painter_in_a_window_hears_a_press_made_elsewhere[]
     x = show[_still[], topped].boxes['x']
     _all_told[show[_frame_of[_press_at[x[0] + 5.0, x[1] + 5.0], '[]'], topped]] eq 'x:press:X'
     unfocus[]
+
+--- a table's row and a menu's entry are lit under the pointer in a kept
+--- part as in any other, and the next as the pointer goes on to it; a
+--- painter is told where the pointer is, and is not called while it rests
+test a_kept_part_follows_the_pointer_over_its_controls[]
+    seen = slice[[''], 0, 0]
+    for kept in [false, true]
+        part = column[[table['lit`kept`', ['N'], [['a'], ['b'], ['c']], 0.0], nav['nav`kept`', ['One', 'Two'], ''], drawn['mark`kept`', 0.0, 300.0, 40.0, _tried]]]
+        if kept
+            part = kept_as[part, 'lit', '1']
+        boxes = show[_still[], part].boxes
+        t = boxes['lit`kept`']
+        b = boxes['nav`kept`']
+        m = boxes['mark`kept`']
+        for at in [[t[0] + 50.0, t[1] + 40.0], [t[0] + 50.0, t[1] + 70.0], [b[0] + 5.0, b[1] + 5.0], [b[0] + 80.0, b[1] + 5.0], [m[0] + 5.0, m[1] + 9.0], [m[0] + 50.0, m[1] + 9.0]]
+            seen = push[seen, encode[show[_frame_of['[]', _pointer_at[at[0], at[1]]], part].canvas.verts]]
+    for i in range[6]
+        seen[i + 6] eq seen[i]
+        if i gt 0
+            seen[i] ne seen[i - 1]
+    counted = kept_as[column[[drawn['counts', 0.0, 300.0, 40.0, _counting]]], 'counts', '1']
+    b = show[_still[], counted].boxes['counts']
+    resting = _pointer_at[b[0] + 5.0, b[1] + 5.0]
+    for i in range[2]
+        show[_frame_of['[]', resting], counted]
+    before = _laid_times[]
+    show[_frame_of['[]', resting], counted]
+    _laid_times[] eq before
+    show[_frame_of['[]', _pointer_at[b[0] + 9.0, b[1] + 5.0]], counted]
+    _laid_times[] eq before + 1.0
+    forget['test/laid']
 
 --- a control set aside while it has the focus lets it go, and a phone's
 --- keyboard with it
