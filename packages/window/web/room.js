@@ -667,13 +667,16 @@ const marks = (el) => {
 // how wide is the window (`@media (max-width: …)`) — and the lengths counted
 // in it (`vw`, `vh`) are answered as the page's are. A picture of another
 // size is laid out by the rules for another window, and what is seen in it
-// does not lie where it is pressed. Only the stretch is drawn: the inner
-// picture cuts the rest. (The sizes are said as styles too, for a page with
-// a rule for every `svg` it holds)
+// does not lie where it is pressed. A whole page is laid out as `tall` as
+// that window too, which what it holds may stand over the foot of (`spill`):
+// a part as tall as the window (`height: 100%`) and a thing held at its foot
+// or its middle (`position: fixed`) are where the page has them. Only the
+// stretch is drawn: the inner picture cuts the rest. (The sizes are said as
+// styles too, for a page with a rule for every `svg` it holds)
 function svg_of(st, wide, tall, from, upto, inner, body_style, root_style) {
   const k = squeezed(upto);
   const size = (across, down) => `width="${across}" height="${down}" style="display:block!important;position:static!important;box-sizing:border-box!important;width:${across}px!important;height:${down}px!important;min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;transform:none!important;font-size:${st.size}"`;
-  return `<svg xmlns="http://www.w3.org/2000/svg"${st.root} ${size(frame.clientWidth, frame.clientHeight)}><svg y="${from * k}" ${size(wide * k, (upto - from) * k)} viewBox="0 ${from} ${wide} ${upto - from}"><foreignObject width="${wide}" height="${tall}"><html xmlns="http://www.w3.org/1999/xhtml"${st.root} style="${attribute(st.root_own + root_style)}display:block!important;overflow:visible!important;font-size:${st.size}!important"><body${st.body} style="${attribute(st.own + body_style)}"><style>${st.css}${STILL}</style>${inner}</body></html></foreignObject></svg></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg"${st.root} ${size(frame.clientWidth, frame.clientHeight)}><svg y="${from * k}" ${size(wide * k, (upto - from) * k)} viewBox="0 ${from} ${wide} ${upto - from}"><foreignObject width="${wide}" height="${tall}" style="overflow:visible"><html xmlns="http://www.w3.org/1999/xhtml"${st.root} style="${attribute(st.root_own + root_style)}display:block!important;overflow:visible!important;font-size:${st.size}!important"><body${st.body} style="${attribute(st.own + body_style)}"><style>${st.css}${STILL}</style>${inner}</body></html></foreignObject></svg></svg>`;
 }
 
 // how much smaller than the page its picture is: not at all, but where what
@@ -787,7 +790,7 @@ async function picture() {
     const small = squeezed(upto);
     const scrollers = scroll_candidates();
     on_its_way = false;
-    const svg = svg_of(st, full, p.tall, from, upto, markup(scrollers, from, upto).replace(/^<body[^>]*>/, '').replace(/<\/body>$/, ''), `background:${st.ground}`, '');
+    const svg = svg_of(st, full, frame.clientHeight, from, upto, markup(scrollers, from, upto).replace(/^<body[^>]*>/, '').replace(/<\/body>$/, ''), `background:${st.ground}`, '');
     const moving = on_its_way;
     // (what stands about the stretch as it is copied: a later change outside
     // it that moves these is pictured, one that does not waits)
@@ -1228,10 +1231,11 @@ function cut(words, most) {
 
 // a control's value put as the reader's own typing puts it: by the
 // browser's own way, past one that a library of the page's laid over it to
-// know its own changes by (it would take this for one, and not hear it)
+// know its own changes by (it would take this for one, and not hear it).
+// The way is this window's: a page left in the middle of a word has none
 function given(el, value) {
-  const kind = el.tagName === 'TEXTAREA' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
-  Object.getOwnPropertyDescriptor(doc.defaultView[kind].prototype, 'value').set.call(el, value);
+  const kind = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+  Object.getOwnPropertyDescriptor(kind.prototype, 'value').set.call(el, value);
 }
 
 function changed(el, kinds) {

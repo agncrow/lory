@@ -17,7 +17,8 @@ the stand-in. Each page of the site is opened in a room, and:
     where the page has it, in the page's colours, whatever the page holds
     before it: an image, a held page, a sheet for print or for a narrow
     window, a sheet made by a script, a root with a theme, words from right
-    to left, marks that are none of XML's, a card that fades in;
+    to left, marks that are none of XML's, a card that fades in, parts as
+    tall as a window the page stands over the foot of;
   - a page as tall as its window does not grow with its frame, and a block
     that changes by itself is pictured again where it stands;
   - a question asked over a long page is brought into the window, what it
@@ -25,6 +26,8 @@ the stand-in. Each page of the site is opened in a room, and:
   - the room stays on its own site: no page or program of another's;
   - a press, a choice, a slider and typed words do to the page what its
     reader's own hand would, and Cancel leaves a field as it was;
+  - a page left in the middle of a word or of a slider's drag, for one
+    that is slow to come, stops nothing;
   - a headset that is refused is said, and one left in the middle of a
     press leaves nothing held.
 
@@ -38,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, '..', '..', 'packages', 'window', 'web')
@@ -75,6 +79,13 @@ PAGES = {
                          ' data-theme="dark"'),
     '/made.html': page('<main>' + SPOT + '</main><script>const s=new CSSStyleSheet();s.replaceSync("#spot{background:rgb(0,0,255);'
                        'margin-top:70px}");document.adoptedStyleSheets=[s]</script>'),
+    '/percent.html': page('<main><h1 style="margin:0;height:60px">Head</h1><section style="min-height:100%">words</section>' + SPOT + '</main>',
+                          '<style>html,body,main{height:100%;box-sizing:border-box}</style>'),
+    '/foot.html': page('<main><h1 style="margin:0;height:60px">Head</h1><section style="min-height:100vh">words</section></main>'
+                       '<div id="spot" style="position:fixed;left:40px;bottom:0"></div>'),
+    '/leaves.html': page('<main><p><input id="word" value=""></p><p><input id="slide" type="range" min="0" max="100" value="0" '
+                         'style="width:300px"></p></main>'),
+    '/slow.html': page('<main><p>slow</p><img src="/slow.svg" alt=""></main>'),
     '/right.html': page('<main><p>words</p>' + SPOT + '</main>', '', ' dir="rtl"'),
     '/odd.html': page('<main><!-- one -- two --><p @click="go" :class="all">words</p>' + SPOT + '</main>'),
     '/fades.html': page('<main>' + SPOT + '</main>', '<style>#spot{animation:in 1s}@keyframes in{from{opacity:0}}</style>'),
@@ -177,7 +188,8 @@ const check = (name, f) => checks.push([name, f]);
 const same = (got, want, what = '') => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ' is ' + JSON.stringify(got) + ', not ' + JSON.stringify(want)); };
 
 for (const [name, at] of [['an image', 'image'], ['a page held in it', 'held'], ['words for a browser with no scripts', 'noscript'], ['a sheet for print', 'print'],
-  ['a rule for a narrow window', 'narrow'], ['a root with a theme', 'themed'], ['a sheet made by a script', 'made'], ['words from right to left', 'right'], ['marks that are none of XML\\'s', 'odd']]) {
+  ['a rule for a narrow window', 'narrow'], ['a root with a theme', 'themed'], ['a sheet made by a script', 'made'], ['words from right to left', 'right'], ['marks that are none of XML\\'s', 'odd'],
+  ['a part as tall as its window', 'percent'], ['a thing held at its window\\'s foot', 'foot']]) {
   check('a page with ' + name + ' is pictured as it stands', async () => {
     const r = await room('/' + at + '.html');
     await r.pictured();
@@ -301,6 +313,33 @@ check('a typing put away leaves a field as it was', async () => {
   r.says('@closed');
   same(r.el('word').value, 'as it was', 'the field after');
 });
+// the page left for one that has not come whole
+async function left(r) {
+  const was = r.page();
+  was.location.href = '/slow.html';
+  await until(() => r.page() && r.page() !== was && r.page().readyState !== 'complete', 4000);
+  same([was.defaultView, r.page().readyState], [null, 'interactive'], 'the page left, and the one on its way');
+}
+check('a page left in the middle of a word stops nothing', async () => {
+  for (const says of ['@typed "abc"', '@entered', '@done', '@closed']) {
+    const r = await room('/leaves.html');
+    await r.pictured();
+    r.type('word', 'ab');
+    await left(r);
+    r.says(says);
+  }
+});
+check('a page left in the middle of a slider\\'s drag stops nothing', async () => {
+  const r = await room('/leaves.html');
+  await r.pictured();
+  const [from, to] = [0.2, 0.8].map((k) => r.at('slide', k).join(' '));
+  r.says('@at ' + from);
+  r.says('@down ' + from);
+  await left(r);
+  r.says('@at ' + to);
+  r.says('@drag ' + to);
+  r.says('@up ' + to);
+});
 check('a headset refused is said, and one left leaves nothing held', async () => {
   window.refused = true;
   const r = await room('/fields.html');
@@ -368,6 +407,9 @@ def main():
                         return self.reply(f.read(), kind)
             if path == '/room-build/crow.js':
                 return self.reply(LOADER.encode(), 'text/javascript; charset=utf-8')
+            if path == '/slow.svg':
+                time.sleep(2)
+                path = '/pic.svg'
             words = WATCH if path == '/watch.html' else PAGES.get(path)
             if words is None:
                 return self.reply(b'nothing here', code=404)
