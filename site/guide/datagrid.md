@@ -16,7 +16,8 @@ Ctrl+X and Ctrl+V to copy, cut and paste text a spreadsheet reads.
 
 The keys act on the cells drawn as chosen and no other. A copy of cells
 picked here and there has the rows and columns that hold one, the cells
-between them left empty.
+between them left empty. A merged cell counts as one cell for the arrows and
+Tab.
 
 ## Components
 

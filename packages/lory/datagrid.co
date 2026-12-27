@@ -1586,6 +1586,71 @@ fn grid_next_cell[k, command, row, column]
                 c = c - 1
     Place[-1, max[0, min[last_row, r]], max[0, min[last_column, c]]]
 
+--- the merge a place on the page stands in (a top of -1: none)
+fn _merge_of[k, p]
+    _merge_at[k.merges, _row_place[k, k.page[p.row].id], p.column]
+
+--- the page's row for place `d` among the rows before paging, `r` rows
+--- from one whose place there is `at` (-1: it is on another page)
+fn _row_toward[k, d, r, at]
+    near = r + d - at
+    if near gte 0 and near lt len[k.page]
+        if _row_place[k, k.page[near].id] eq d
+            return near
+    _page_place_of_display[k, d]
+
+--- the places of the cell drawn where one is: its own, or those of the
+--- first cell of the merge that covers it
+fn _drawn_place[k, p]
+    if len[k.merges] eq 0 or p.row lt 0 or p.column lt 0
+        return p
+    m = _merge_of[k, p]
+    if m.top lt 0
+        return p
+    row = _row_toward[k, m.top, p.row, _row_place[k, k.page[p.row].id]]
+    if row lt 0
+        return p
+    Place[-1, row, m.left]
+
+--- `grid_next_cell` among the cells drawn: a merged cell is one of them,
+--- left by its far side and come to at its first cell, and Tab passes over
+--- the rows and columns it covers.
+fn _next_drawn[k, command, row, column]
+    if len[k.merges] eq 0 or row lt 0 or column lt 0
+        return _drawn_place[k, grid_next_cell[k, command, row, column]]
+    from = _drawn_place[k, Place[-1, row, column]]
+    r = from.row
+    c = from.column
+    m = _merge_of[k, from]
+    if m.top gte 0 and command eq 'down'
+        r = max[r, _row_toward[k, m.bottom, r, m.top]]
+    if m.top gte 0 and (command eq 'right' or command eq 'nextCell')
+        c = m.right
+    n = grid_next_cell[k, command, r, c]
+    if command ne 'nextCell' and command ne 'prevCell'
+        return _drawn_place[k, n]
+    while covered[k.spans, k.page[n.row].id, k.columns[n.column].id]
+        on = grid_next_cell[k, command, n.row, n.column]
+        if on.row eq n.row and on.column eq n.column
+            return from
+        n = on
+    n
+
+--- The grid with its focus on a cell that is drawn: one that a merge has
+--- come to cover (a feed gave its row the value of the row above, or an
+--- edit did) is left for the merged cell, which the keys then act on.
+fn _on_drawn[g, k]
+    if len[k.merges] eq 0 or g.editing.row ne ''
+        return g
+    p = _drawn_place[k, place_of[k, g.focus]]
+    s = _spot_at[k, p.row, p.column]
+    if s.row eq '' or (s.row eq g.focus.row and s.column eq g.focus.column)
+        return g
+    if g.selected
+        g.focus = s
+        return g
+    focused_on[g, s.row, s.column]
+
 --- the command the grid gives a key stroke (`ctrl` for Control or
 --- Command), with what kind of command it is: `move`, `select`, `edit`,
 --- `remove` or `clipboard` ('' for a key it does nothing with)
@@ -1697,7 +1762,7 @@ fn grid_selected[g, k, command]
         ec = len[k.columns] - 1
         whole = true
     else
-        n = grid_next_cell[k, command, er, ec]
+        n = _next_drawn[k, command, er, ec]
         er = n.row
         ec = n.column
     a = _spot_at[k, sr, sc]
@@ -2011,7 +2076,7 @@ fn _keyed_on[g, k, key, shift, ctrl]
         return focused_on[g, first.row, first.column]
     f = place_of[k, g.focus]
     if kind eq 'move'
-        n = grid_next_cell[k, what, f.row, f.column]
+        n = _next_drawn[k, what, f.row, f.column]
         s = _spot_at[k, n.row, n.column]
         return focused_on[g, s.row, s.column]
     if kind eq 'select'
@@ -2023,7 +2088,7 @@ fn _keyed_on[g, k, key, shift, ctrl]
             if g.editing.row eq '' and len[dt.row_of[k.models, g.focus.row].subs] gt 0
                 g.table = dt.row_expansion_toggled[g.table, g.focus.row]
             return g
-        n = grid_next_cell[k, what, f.row, f.column]
+        n = _next_drawn[k, what, f.row, f.column]
         s = _spot_at[k, n.row, n.column]
         return focused_on[g, s.row, s.column]
     if kind eq 'remove'
@@ -2885,6 +2950,7 @@ fn _painting_on[g, k, wide, tall, scroll]
     none = Edges[false, false, false, false]
     bounds = selection_bounds[k, g.sel]
     chosen_some = g.selected or g.whole
+    focused = _on_drawn[g, k].focus
     first = max[0, int[scroll / row_tall[]]]
     i = first
     while i lt len[k.spans.rows] and top + i * row_tall[] - scroll lt bottom
@@ -2914,7 +2980,7 @@ fn _painting_on[g, k, wide, tall, scroll]
                     chosen = g.whole or _chosen_at[k, bounds, r.id, col]
                     if chosen and not g.whole
                         edges = _edges_at[k, bounds, r.id, col]
-                focus = g.focus.row eq r.id and g.focus.column eq col
+                focus = focused.row eq r.id and focused.column eq col
                 toggle = c eq 0 and len[r.subs] gt 0
                 opened = toggle and _opened_at[g.table, r.id]
                 depth = 0
@@ -2986,6 +3052,7 @@ fn editor_id[g]
 --- (`words` the key, `num` its flags).
 fn grid_view[g, wide, tall]
     k = grid_laid[g]
+    g = _on_drawn[g, k]
     remember['lory.datagrid.keyboard:`g.id`', Keyboard[gui.focused_id[]]]
     remember['lory.datagrid:`g.id`', _painting_on[g, k, wide, tall, _scroll_shown[g, k, tall]]]
     bar = gui.row[[gui.sized[gui.text[focus_label[g], 13.0, 'muted'], 90.0], gui.sized[gui.field[editor_id[g], _bar_words_on[g, k], hint = 'Edit the cell'], wide - 100.0]], gap = 10.0]
@@ -3534,6 +3601,7 @@ fn _told_handled[g, shown]
     editor = editor_id[g]
     tall = _shown_tall[g, shown]
     k = grid_laid[g]
+    g = _on_drawn[g, k]
     --- (what the edit bar holds is taken first: a frame that typed and
     --- pressed Enter makes the edit typed)
     typed = false
@@ -3553,6 +3621,7 @@ fn _told_handled[g, shown]
         if e.id eq g.id or (e.id eq editor and e.act eq 'submit')
             if stale
                 k = grid_laid[g]
+                g = _on_drawn[g, k]
             if e.id eq editor
                 g = _grid_refocused[edit_finished[g, k]]
                 k = grid_laid[g]
@@ -3969,6 +4038,44 @@ test a_column_that_may_not_be_chosen_is_left_alone_by_what_acts_on_those_beside_
     g = cleared[g, grid_laid[g]]
     _held_names[g] eq ['n0', 'n1', 'n2', 'n3', 'n4', 'n5']
     cell_words[g.table.rows[2].cells['hours']] eq ''
+
+--- the boxes a grid draws the focus on, by row and column
+fn _focus_drawn[g]
+    at = _no_texts[]
+    for b in painting[g, 450.0, 240.0].boxes
+        if b.focus
+            at = push[at, '`b.row` `b.column`']
+    at
+
+test keys_go_through_merged_cells_as_they_are_drawn[]
+    g = grid['people', _sample[]]
+    g.spanning = spanning[rows = ['team']]
+    g = focused_on[g, 'r0', 'team']
+    for step in [['ArrowDown', 'r2 team'], ['ArrowDown', 'r5 team'], ['ArrowDown', 'r5 team'], ['ArrowUp', 'r2 team'], ['ArrowUp', 'r0 team'], ['PageDown', 'r5 team']]
+        g = keyed[g, grid_laid[g], step[0]]
+        _focus_drawn[g] eq [step[1]]
+    --- (across to a merged cell from any of its rows; Tab passes over the
+    --- rows it covers, both ways)
+    g = focused_on[g, 'r4', 'name']
+    _focus_drawn[keyed[g, grid_laid[g], 'ArrowLeft']] eq ['r2 team']
+    _focus_drawn[keyed[g, grid_laid[g], 'Tab', shift = true]] eq ['r3 hours']
+    g = keyed[focused_on[g, 'r2', 'hours'], grid_laid[g], 'Tab']
+    _focus_drawn[g] eq ['r3 name']
+    --- (a focus left on a covered row, as by a feed that made its team that
+    --- of the row above, is seen on the merged cell, and typing there is
+    --- that cell's)
+    left = focused_on[g, 'r3', 'team']
+    _focus_drawn[left] eq ['r2 team']
+    left = _on_drawn[left, grid_laid[left]]
+    focus_label[left] eq 'team · r2'
+    edit_started[left, grid_laid[left]].editing.row eq 'r2'
+    --- (and a merged cell is chosen, copied and cleared whole)
+    g = keyed[focused_on[g, 'r2', 'team'], grid_laid[g], 'ArrowUp', shift = true]
+    copied_text[g, grid_laid[g]] eq 'red\nred\nblue\nblue\nblue'
+    g = keyed[g, grid_laid[g], 'Delete']
+    teams = for r in g.table.rows
+        cell_words[r.cells['team']]
+    teams eq ['', '', '', '', '', 'gold']
 
 test a_cell_taken_away_from_every_cell_leaves_the_rest_chosen[]
     steps = ['cell r2 name', 'key a ctrl', 'cell r4 name ctrl']
