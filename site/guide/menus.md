@@ -10,20 +10,21 @@ collapsible and the tree view.
 Everything answers the keyboard, the pointer and touch. Menus move with the
 arrows, Home and End, type ahead by first letters, and close on Escape or a
 press outside; a submenu opens after a short rest and stays open while the
-pointer heads for it. A context menu opens on a right press or a touch held
-700 ms. Dialogs keep the focus and give it back when they close. Toasts
-pause while the pointer is on them, close on a swipe, and F8 takes the focus
-to the newest. Your program keeps what is open (a dialog's `open`, the folds
-open, the notices shown) and changes it on the events each frame tells;
-Lory keeps the small things inside, such as a menu's highlighted row, a
-tooltip's timers and a tree's open folders.
+pointer heads for it. A context menu opens on a right press, or on a touch
+or a headset's trigger held 700 ms in one place. Dialogs keep the focus and
+give it back when they close. Toasts pause while the pointer is on them,
+close on a swipe, and F8 takes the focus to the newest. Your program keeps
+what is open (a dialog's `open`, the folds open, the notices shown) and
+changes it on the events each frame tells; Lory keeps the small things
+inside, such as a menu's highlighted row, a tooltip's timers and a tree's
+open folders.
 
 ## Components
 
 | Component | What it does |
 |---|---|
 | Dropdown menu | A button that opens a menu of items, checkboxes, radio items, labels, separators and submenus |
-| Context menu | A menu that opens at the pointer on a right press, or a touch held still |
+| Context menu | A menu that opens at the pointer on a right press, or a touch or a trigger held still |
 | Menubar | A bar of menu titles; the arrows move between menus once one is open |
 | Navigation menu | A site's bar whose items open panels of links and controls, or act as links |
 | Command palette | A searchable list of commands in a dialog, ranked as you type, opened with Ctrl-K or Command-K |

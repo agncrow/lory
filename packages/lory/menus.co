@@ -97,9 +97,11 @@ fn submenu[id, words, kids, off = false]
 --- the entry highlighted at each level (its role, its group and its
 --- id), which the highlight goes with as the program changes the entries;
 --- how far each level's rows are scrolled; the box of the control the
---- menu stands against; and a finger down on the rows (where, -1: none,
---- how far they were scrolled then, and whether it has dragged them)
-struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, names, bar_loop, places, long_area, long_at, long_x, long_y, marks, offs, against, drag_at, drag_from, dragged]
+--- menu stands against; a finger down on the rows (where, -1: none,
+--- how far they were scrolled then, and whether it has dragged them); and
+--- the pointer whose press waits to open a context menu or has opened one,
+--- until it lets go ('' none)
+struct Held [open, named, path, hot, under, level, keyboard, search, searched, search_level, pending, pending_level, pending_at, grace, grace_side, grace_level, grace_until, dirs, last_xs, x, y, since, boxes, entries, spared, modal, told_open, loop, bar, at, names, bar_loop, places, long_area, long_at, long_x, long_y, marks, offs, against, drag_at, drag_from, dragged, presser]
 
 fn _no_words[]
     slice[[''], 0, 0]
@@ -115,7 +117,7 @@ fn _no_told[]
     slice[nothing, 0, 0]
 
 fn _fresh[]
-    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, _no_words[], true, map['' = 0], '', -1.0, 0.0, 0.0, _no_words[], [0.0], [0.0, 0.0, 0.0, 0.0], -1.0, 0.0, false]
+    Held['', '', _no_words[], [-1], [-1], 0, false, '', -1000000.0, 0, '', 0, -1.0, _no_floats[], 'right', 0, -1.0, ['right'], [0.0], 0.0, 0.0, 0.0, _no_boxes[], _no_entries[], [0.0, 0.0, 0.0, 0.0], true, false, false, '', 0, _no_words[], true, map['' = 0], '', -1.0, 0.0, 0.0, _no_words[], [0.0], [0.0, 0.0, 0.0, 0.0], -1.0, 0.0, false, '']
 
 fn _held[]
     recall['lory.menus', _fresh[]]
@@ -213,6 +215,13 @@ fn typeahead_time[]
 --- how long a touch is held on a context menu's area to open it (ms)
 fn long_press[]
     700.0
+
+--- how far, in CSS pixels, a pointer held down in one place may go from
+--- it: no finger is quite still, and a hand shakes a headset's ray more
+fn long_slip[device]
+    if device eq 'ray'
+        return 10.0
+    8.0
 
 --- how far a context menu stands from the point it was opened at
 fn context_gap[]
@@ -561,6 +570,7 @@ fn _opening[h, id, named, keyed, clock]
     h.told_open = true
     h.dirs = ['right']
     h.last_xs = [0.0]
+    h.presser = ''
     h
 
 --- the open menu closed, and told why (nothing after it in the turn
@@ -808,7 +818,10 @@ fn _pointed[t, evs, s, turn, k, entries, clock]
                 t.h = _dragged[t.h, k, entries, e, e.y / s, over]
             if e.on eq 'move' and _rests[e]
                 t.h = _moved[t.h, k, entries, e.x / s, e.y / s, clock]
-            if e.on eq 'up' and over and not t.h.dragged
+            if e.on eq 'leave' and _rests[e]
+                --- (gone from the page, it is on no row)
+                t.h = _moved[t.h, k, entries, -1.0, -1.0, clock]
+            if e.on eq 'up' and over and not t.h.dragged and not _let_go[t.h, e, s]
                 r = _row_at[entries, e.y / s - b[1] + _off_at[t.h, k]]
                 if r gte 0
                     if _reachable[entries[r]]
@@ -817,8 +830,22 @@ fn _pointed[t, evs, s, turn, k, entries, clock]
                 h = t.h
                 h.drag_at = -1.0
                 h.dragged = false
+                if e.id eq h.presser
+                    h.presser = ''
                 t.h = h
     t
+
+--- whether the event ends the press that opened a context menu where that
+--- began: it chooses nothing, though the menu's first row stands there
+--- now (one drawn on to a row and let go there chooses it)
+fn _let_go[h, e, s]
+    e.id eq h.presser and not _slipped[e, e.x / s - h.x, e.y / s - h.y]
+
+--- whether a pointer held down has gone from its place, that far across
+--- and down
+fn _slipped[e, across, down]
+    most = long_slip[e.device]
+    across * across + down * down gt most * most
 
 --- a finger (or a pen) put down on level `k`'s rows and drawn along them:
 --- where they have more than their room, they go with it once it has moved
@@ -1336,7 +1363,9 @@ fn _trigger[d]
                 t = _closed[t, 'toggle']
             else
                 t.h = _opening[t.h, d.id, d.id, false, clock]
-        if d.focused and e.on eq 'key'
+        --- (a menu opened and not drawn yet takes the keys itself, though the
+        --- button has the focus till then: `_rows`)
+        if d.focused and e.on eq 'key' and not (t.h.open eq d.id and t.h.told_open)
             if e.key eq 'Enter' or e.key eq ' '
                 if t.h.open eq d.id
                     t = _closed[t, 'toggle']
@@ -1379,9 +1408,9 @@ fn _button_drawn[d, words, held, mark]
 
 --- `kids` in a column, opening a menu of `entries` at the pointer where it
 --- is pressed with the right button (or the left with Control held), or a
---- touch is held on it 700 ms without moving: the
---- menu stands 2 CSS pixels right of and level with the point (flipped and
---- shifted to stay on the page, as gui places a layer), with no row
+--- touch, a pen or a headset's trigger is held on it 700 ms in one place:
+--- the menu stands 2 CSS pixels right of and level with the point (flipped
+--- and shifted to stay on the page, as gui places a layer), with no row
 --- highlighted, keeping the pointer and Tab to itself
 fn context[c, id, kids, entries, loop = false]
     h = _held[]
@@ -1452,32 +1481,42 @@ fn _probed[d]
     d
 
 --- the presses on a context menu's area: the right button (or Control
---- with the left) opens it at the point; a touch or a pen held there
---- opens it after 700 ms, unless it moves or lifts first
+--- with the left) opens it at the point; a touch, a pen or a headset's
+--- trigger held there opens it after 700 ms, unless it moves from its place
+--- (`long_slip`), is let go or another comes down first (which holds
+--- nothing either: two fingers pinch or scroll)
 fn _contexted[h, id, evs, clock, s, box]
     for e in evs
         x = e.x / s
         y = e.y / s
-        held_down = e.device eq 'touch' or e.device eq 'pen'
-        if e.on eq 'down' and _inside[x, y, box]
-            if e.button eq 2 or (e.button eq 0 and e.ctrl)
-                h = _opening[h, id, id, false, clock]
-                h.x = x
-                h.y = y
+        if e.on eq 'down'
+            joins = h.long_area eq id
+            if joins
                 h.long_area = ''
-            else
-                if held_down
+            if _inside[x, y, box]
+                if e.button eq 2 or (e.button eq 0 and e.ctrl)
+                    h = _opened_at[h, id, x, y, e.id, clock]
+                else if not joins and (e.device eq 'touch' or e.device eq 'pen' or e.device eq 'ray')
+                    h.presser = e.id
                     h.long_area = id
                     h.long_at = clock
                     h.long_x = x
                     h.long_y = y
-        if (e.on eq 'move' or e.on eq 'up' or e.on eq 'leave') and held_down and h.long_area eq id
-            h.long_area = ''
+        if h.long_area eq id and e.id eq h.presser
+            gone = e.on eq 'move' and _slipped[e, x - h.long_x, y - h.long_y]
+            if gone or e.on eq 'up' or e.on eq 'leave'
+                h.long_area = ''
     if h.long_area eq id and clock - h.long_at gte long_press[]
-        h = _opening[h, id, id, false, clock]
-        h.x = h.long_x
-        h.y = h.long_y
-        h.long_area = ''
+        h = _opened_at[h, id, h.long_x, h.long_y, h.presser, clock]
+    h
+
+--- the context menu opened at the point, `by` the pointer that is down there
+fn _opened_at[h, id, x, y, by, clock]
+    h = _opening[h, id, id, false, clock]
+    h.x = x
+    h.y = y
+    h.presser = by
+    h.long_area = ''
     h
 
 --- ---- a menubar ----
@@ -1784,12 +1823,14 @@ fn _no_commands[]
 --- what a palette holds between frames: its id, the query its commands
 --- were ranked for, those commands in their order, the one picked (by
 --- id), the first row shown, where a press on a row began (-1: none),
---- whether its arrows go round, how many rows it shows, and how far a
---- trackpad has turned them past the last whole row
-struct Pal [id, query, shown, picked, top, pressed, loop, rows, turned]
+--- whether its arrows go round, how many rows it shows, how far a
+--- trackpad has turned them past the last whole row, and a finger down on
+--- the rows (where, -1: none, the first row shown then, and whether it has
+--- dragged them)
+struct Pal [id, query, shown, picked, top, pressed, loop, rows, turned, drag_at, drag_from, dragged]
 
 fn _pal[]
-    recall['lory.menus.palette', Pal['', '', _no_commands[], '', 0, -1, false, 7, 0.0]]
+    recall['lory.menus.palette', Pal['', '', _no_commands[], '', 0, -1, false, 7, 0.0, -1.0, 0, false]]
 
 --- the characters a search passes over to reach a word's start after a mark,
 --- and after a space (a space or a hyphen)
@@ -2011,7 +2052,8 @@ fn _heading_of_pal[]
 --- a press chooses it: `choose` (the palette's id, the command's id).
 --- Escape and a press outside tell gui's `dismiss` (the palette's id): the
 --- program closes it. The wheel scrolls it: a mouse's a command a notch, a
---- trackpad's swipe or a headset's stick as far as it goes. On a page
+--- trackpad's swipe or a headset's stick as far as it goes; a finger drawn
+--- along the commands takes them with it (and chooses none). On a page
 --- smaller than it, it is as wide as the page less 8 CSS pixels at each
 --- side, and shows as many commands as fit
 fn palette[c, id, commands, query, wide = 560.0, rows = 7, hint = 'Type a command or search…', empty = 'No results found.', loop = false]
@@ -2025,6 +2067,7 @@ fn palette[c, id, commands, query, wide = 560.0, rows = 7, hint = 'Type a comman
     if anew
         pal.pressed = -1
         pal.turned = 0.0
+        pal.drag_at = -1.0
     if anew or not _holds_command[found, pal.picked]
         --- (the first in sight, where the commands grew fewer as well)
         pal.picked = _first_command[found]
@@ -2198,6 +2241,18 @@ fn _palette_rows[d]
             pal.pressed = -1
             if inside
                 pal.pressed = _line_at[lines, top, y - box[1]]
+                if e.device eq 'touch' or e.device eq 'pen'
+                    pal.drag_at = y
+                    pal.drag_from = top
+                    pal.dragged = false
+        if e.on eq 'move' and pal.drag_at gte 0.0 and (pal.dragged or abs[y - pal.drag_at] gt 5.0)
+            --- (a finger drawn along the commands: as many rows as it passed)
+            pal.dragged = true
+            pal.pressed = -1
+            top = pal.drag_from + int[round[(pal.drag_at - y) / _row_of_pal[]]]
+            top = max[0, min[top, len[lines.at] - pal.rows]]
+        if e.on eq 'up' or e.on eq 'leave'
+            pal.drag_at = -1.0
         if e.on eq 'up' and inside
             r = _line_at[lines, top, y - box[1]]
             if r gte 0 and r eq pal.pressed and lines.at[r] gte 0
@@ -2391,9 +2446,9 @@ fn nav_close_delay[]
 --- pointer moving to another opens that at once (and for 300 ms after the
 --- menu closes); the pointer leaving the items and the panel closes it
 --- after 150 ms; a press on an item opens or closes it (and the pointer
---- does not open it again until it leaves); with the focus on the bar, the
---- arrows along it move between the items, Home and End to the ends, and
---- Enter and space open or close one; Escape, a press outside and another
+--- does not open it again until it leaves) and puts the keys there; with
+--- the focus on the bar, the arrows along it move between the items, Home
+--- and End to the ends, and Enter and space open or close one; Escape, a press outside and another
 --- navigation menu's opening close it. Its events: `open` and `dismiss` (the menu's id, the item's id),
 --- and `choose` (the menu's id, a link's id)
 fn navigation[c, id, items, gap = 6.0]
@@ -2602,6 +2657,7 @@ fn _nav_bar[d]
             v.down_slot = -1
             if slot gte 0 and e.button eq 0
                 v.down_slot = slot
+                v.place = slot
             else
                 if v.value ne '' and not _inside[x, y, v.panel]
                     v = _nav_shut[v, clock]
@@ -3139,6 +3195,34 @@ test keys_open_a_dropdown_on_its_first_row_and_move_and_choose[]
     _file_page[272.0, '[]']
     _said[] eq 'open= path= hot=[-1] level=0 focus=file'
 
+--- a key typed as the menu is first drawn is the menu's, though its button
+--- has the focus till then: Enter typed twice opens it and chooses its
+--- first row, and so do keys that a slow page is told of in one frame,
+--- each answered on what the one before it opened, chose or closed
+test a_key_typed_as_a_menu_opens_is_the_menus[]
+    _begun[]
+    b = _file_page[0.0, _press[899.0, 699.0]].boxes['file']
+    _file_page[16.0, _press[b[0] + 10.0, b[1] + 10.0]]
+    _file_page[32.0, '[]']
+    _file_page[48.0, _typed_key['Escape']]
+    _file_page[64.0, '[]']
+    len[_file_page[80.0, _typed_key['Enter']].events] eq 0
+    _told_words[_file_page[96.0, _typed_key['Enter']]] eq 'file/open//1 file/choose/new/0 file/dismiss/chosen/0'
+    _file_page[112.0, '[]']
+    _said[] eq 'open= path= hot=[-1] level=0 focus=file'
+    told = for k in ['ArrowDown', 'ArrowDown', 'Enter', 'Tab', 'Enter']
+        '{"type": "key", "key": "`k`", "code": "`k`", "repeat": false}'
+    typed = join[told, ', ']
+    said = ''
+    for i in range[6]
+        given = '[]'
+        if i eq 0
+            given = '[`typed`]'
+        shown = _file_page[128.0 + 16.0 * i, given]
+        if len[shown.events] gt 0
+            said = '`said` `_told_words[shown]`'
+    trim[said] eq 'file/open//1 file/choose/open/0 file/dismiss/chosen/0 after/press/After/0'
+
 --- a checkbox is told the state it is toggled to (a ticked one 0, one
 --- not ticked or mixed 1) and a radio item its group, its value and its
 --- place in the group, each closing the menu
@@ -3300,8 +3384,10 @@ test a_right_press_opens_a_context_menu_by_the_pointer_and_it_flips_at_the_edge[
     _canvas_page[160.0, '[{"type": "down", "device": "mouse", "id": 1, "x": 200, "y": 50, "button": 0, "ctrl": true}]']
     _canvas_page[176.0, '[]'].boxes['canvas:level:0'][0] eq 202.0
 
---- a touch held still on the area for 700 ms opens its menu where it is
---- held (a long press); a touch that moves first does not
+--- a touch held on the area for 700 ms opens its menu where it is held (a
+--- long press), though the finger is not quite still, and is lifted then
+--- without choosing the row that opened under it; a touch that moves away
+--- first, or a second finger's, does not
 test a_touch_held_700_ms_opens_a_context_menu_and_one_that_moves_does_not[]
     _begun[]
     _canvas_page[0.0, '[]']
@@ -3317,9 +3403,42 @@ test a_touch_held_700_ms_opens_a_context_menu_and_one_that_moves_does_not[]
     _canvas_page[932.0, _one_event['up', 100.0, 150.0, 0, 'touch']]
     _told_words[_canvas_page[948.0, _pressed_with[5.0, 690.0, 0, 'mouse']]] eq 'canvas/dismiss/outside/0'
     _canvas_page[1000.0, _one_event['down', 100.0, 150.0, 0, 'touch']]
-    _canvas_page[1200.0, _one_event['move', 104.0, 150.0, 0, 'touch']]
+    _canvas_page[1200.0, _one_event['move', 109.0, 150.0, 0, 'touch']]
     _canvas_page[1800.0, '[]']
     not opened['canvas']
+    _canvas_page[1816.0, _one_event['up', 109.0, 150.0, 0, 'touch']]
+    _canvas_page[2000.0, _one_event['down', 100.0, 150.0, 0, 'touch']]
+    second = replace[_one_event['down', 200.0, 250.0, 0, 'touch'], '"id": 1', '"id": 2']
+    _canvas_page[2200.0, second]
+    _canvas_page[2700.0, '[]']
+    not opened['canvas']
+    _canvas_page[2950.0, '[]']
+    not opened['canvas']
+    _canvas_page[2966.0, _one_event['up', 100.0, 150.0, 0, 'touch']]
+    _canvas_page[2982.0, replace[second, 'down', 'up']]
+    _canvas_page[3000.0, _one_event['down', 100.0, 150.0, 0, 'touch']]
+    _canvas_page[3300.0, _one_event['move', 105.0, 156.0, 0, 'touch']]
+    _canvas_page[3700.0, '[]']
+    b = _canvas_page[3716.0, '[]'].boxes['canvas:level:0']
+    b[0] eq 102.0 and b[1] eq 150.0
+    _told_words[_canvas_page[3732.0, _one_event['up', 105.0, 156.0, 0, 'touch']]] eq ''
+    opened['canvas']
+    _told_words[_canvas_page[3800.0, _pressed_with[105.0, 156.0, 0, 'touch']]] eq 'canvas/choose/back/0 canvas/dismiss/chosen/0'
+
+--- the right button let go a little beside where it was pressed chooses
+--- nothing; drawn on to a row and let go there, it chooses that one
+test a_right_press_let_go_where_it_was_made_chooses_nothing[]
+    _begun[]
+    _canvas_page[0.0, '[]']
+    _canvas_page[16.0, _one_event['down', 300.0, 100.0, 2, 'mouse']]
+    _canvas_page[32.0, _one_event['move', 304.0, 106.0, 0, 'mouse']]
+    _told_words[_canvas_page[48.0, _one_event['up', 304.0, 106.0, 2, 'mouse']]] eq ''
+    opened['canvas']
+    --- (a press of its own there chooses)
+    _told_words[_canvas_page[64.0, _press[304.0, 106.0]]] eq 'canvas/choose/back/0 canvas/dismiss/chosen/0'
+    _canvas_page[80.0, _one_event['down', 300.0, 100.0, 2, 'mouse']]
+    _canvas_page[96.0, _one_event['move', 340.0, 149.0, 0, 'mouse']]
+    _told_words[_canvas_page[112.0, _one_event['up', 340.0, 149.0, 2, 'mouse']]] eq 'canvas/choose/reload/0 canvas/dismiss/chosen/0'
 
 --- a menubar of three menus, a button after it
 fn _pulls[]
@@ -3462,7 +3581,9 @@ test a_navigation_menu_opens_after_a_rest_and_at_once_while_one_is_open[]
     _site_page[1216.0, _move[132.0, 90.0]]
     _told_words[_site_page[1400.0, '[]']] eq ''
     _told_words[_site_page[1416.0, _press[132.0, 44.0]]] eq 'site/dismiss/overview/0'
+    --- (the keys are at the item pressed, and move on from there)
     _site_page[1432.0, _typed_key['ArrowRight']]
+    _site_page[1440.0, _typed_key['ArrowLeft']]
     _told_words[_site_page[1448.0, _typed_key['Enter']]] eq 'site/open/overview/0'
     _site_page[1464.0, '[]']
     _told_words[_site_page[1480.0, _typed_key['Enter']]] eq 'site/dismiss/overview/0'
@@ -3843,6 +3964,50 @@ test a_swipe_scrolls_a_palette_as_far_as_it_goes[]
     _picked_now[] eq 'c0'
     _pal[].top eq 0
 
+--- a mouse that leaves the page from a row (a menu at the page's edge) is
+--- on no row, and what was open from it closes
+test a_pointer_gone_from_the_page_is_on_no_row[]
+    _begun[]
+    b = _file_page[0.0, '[]'].boxes['file']
+    _file_page[16.0, _press[b[0] + 10.0, b[1] + 10.0]]
+    m = _file_page[32.0, '[]'].boxes['file:level:0']
+    _file_page[48.0, _move[m[0] + 40.0, m[1] + 45.0]]
+    _hot_at[_held[], 0] eq 1
+    _file_page[64.0, _one_event['leave', -1.0, -1.0, 0, 'mouse']]
+    _hot_at[_held[], 0] eq -1
+    opened['file']
+
+--- a finger drawn along a palette's commands takes them with it, a row
+--- for each row's height, and chooses none as it lifts; one that trembles
+--- by less than 5 pixels chooses the command it is on
+test a_finger_scrolls_a_palette_and_a_tap_chooses[]
+    _begun[]
+    list = _turned_page[0.0, '[]', 60].boxes['cmd:list']
+    x = list[0] + 60.0
+    y = list[1] + 200.0
+    _turned_page[16.0, _one_event['down', x, y, 0, 'touch'], 60]
+    told = _no_words[]
+    tops = slice[[0], 0, 0]
+    t = 32.0
+    for d in [4.0, 20.0, 60.0, 150.0, 330.0, 150.0]
+        told = push[told, _told_words[_turned_page[t, _one_event['move', x, y - d, 0, 'touch'], 60]]]
+        tops = push[tops, _pal[].top]
+        t = t + 16.0
+    told = push[told, _told_words[_turned_page[400.0, _one_event['up', x, y - 150.0, 0, 'touch'], 60]]]
+    tops eq [0, 1, 2, 4, 9, 4]
+    join[told, ''] eq ''
+    --- (from there on, and no further than the rows go)
+    _turned_page[416.0, _one_event['down', x, y, 0, 'touch'], 60]
+    _turned_page[432.0, _one_event['move', x, y + 40.0, 0, 'touch'], 60]
+    _pal[].top eq 3
+    _turned_page[448.0, _one_event['move', x, y + 400.0, 0, 'touch'], 60]
+    _pal[].top eq 0
+    _turned_page[464.0, _one_event['up', x, y + 400.0, 0, 'touch'], 60]
+    _turned_page[480.0, _one_event['down', x, list[1] + 60.0, 0, 'touch'], 60]
+    _turned_page[496.0, _one_event['move', x, list[1] + 63.0, 0, 'touch'], 60]
+    chosen = _told_words[_turned_page[512.0, _one_event['up', x, list[1] + 63.0, 0, 'touch'], 60]]
+    assert[chosen eq 'cmd/choose/c1/0', chosen]
+
 fn _dial_actions[]
     [dial_action['edit', 'Edit', 'pencil-1'], dial_action['share', 'Share', 'share-1'], dial_action['delete', 'Delete', 'trash']]
 
@@ -3933,19 +4098,55 @@ test in_a_headset_a_dropdown_opens_and_chooses_as_on_a_page[]
     picked = gui.show[c, gui.column[[dropdown[c, 'file', 'File', _file_entries[]], gui.button['after', 'After']]]]
     _told_words[picked] eq 'file/choose/new/0 file/dismiss/chosen/0'
 
---- the file menu's and a site's bar's page in a headset, 1000 by 560 on a
---- panel 2 m wide, the right hand's ray at (x, y) of it, its trigger
---- `pulled` (`down` or `up`) or left alone
-fn _ray_page[t, x, y, pulled = '']
+--- a headset's frame at `t` ms, its page 1000 by 560 on a panel 2 m wide,
+--- the right hand's ray at (x, y) of it, its trigger `pulled` (`down` or
+--- `up`) or left alone
+fn _ray_at[t, x, y, pulled]
     unit = '[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]'
     given = '[]'
     if pulled ne ''
         given = '[{"type": "`pulled`", "device": "ray", "id": "right", "hand": "right"}]'
-    c = lory.begin[json['{"t": `t`, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": [], "controllers": [{"hand": "right", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}], "said": []}']]
+    lory.begin[json['{"t": `t`, "width": 1000, "height": 560, "ratio": 1, "xr": true, "views": [{"eye": "left", "x": 0, "y": 0, "width": 1000, "height": 560, "projection": `unit`, "camera": `unit`}], "input": `given`, "pointers": [], "controllers": [{"hand": "right", "origin": [`x * 0.002 - 1.0`, `1.8 - y * 0.002`, 0], "direction": [0, 0, -1], "matrix": [], "buttons": [0, 0, 0, 0, 0, 0], "axes": [0, 0, 0, 0]}], "said": []}']]
+
+--- the file menu's and a site's bar's page there
+fn _ray_page[t, x, y, pulled = '']
+    c = _ray_at[t, x, y, pulled]
     parts = [dropdown[c, 'file', 'File', _file_entries[]], gui.button['after', 'After'], navigation[c, 'site', _site_items[]]]
     shown = gui.show[c, gui.column[parts, gap = 20.0]]
     lory.end[c]
     shown
+
+--- a page with a context menu there, 400 CSS pixels of it its area
+fn _ray_canvas[t, x, y, pulled = '']
+    c = _ray_at[t, x, y, pulled]
+    shown = gui.show[c, gui.column[[context[c, 'canvas', [gui.space[400.0]], _canvas_entries[]], gui.button['after', 'After']]]]
+    lory.end[c]
+    shown
+
+--- in a headset, which has no right button, a trigger held on the area
+--- opens its menu there, though the hand shakes the ray; let go, it
+--- chooses nothing, and a pull on a row chooses
+test in_a_headset_a_trigger_held_opens_a_context_menu[]
+    _begun[]
+    _ray_canvas[5000.0, 300.0, 100.0]
+    _ray_canvas[5016.0, 300.0, 100.0, pulled = 'down']
+    for k in range[6]
+        _ray_canvas[5100.0 + 100.0 * k, 300.0 + 1.0 * k, 104.0 + 1.0 * (k % 2)]
+    not opened['canvas']
+    _ray_canvas[5716.0, 306.0, 106.0]
+    opened['canvas']
+    b = _ray_canvas[5732.0, 306.0, 106.0].boxes['canvas:level:0']
+    abs[b[0] - 302.0] lt 0.01 and abs[b[1] - 100.0] lt 0.01
+    _told_words[_ray_canvas[5748.0, 306.0, 107.0, pulled = 'up']] eq ''
+    opened['canvas']
+    _ray_canvas[5800.0, 340.0, 149.0, pulled = 'down']
+    _told_words[_ray_canvas[5816.0, 340.0, 149.0, pulled = 'up']] eq 'canvas/choose/reload/0 canvas/dismiss/chosen/0'
+    --- (drawn away first, it opens nothing)
+    _ray_canvas[6000.0, 300.0, 100.0, pulled = 'down']
+    _ray_canvas[6300.0, 330.0, 100.0]
+    _ray_canvas[6800.0, 330.0, 100.0]
+    not opened['canvas']
+    _ray_canvas[6816.0, 330.0, 100.0, pulled = 'up']
 
 --- in a headset a ray resting on a menu's row lights it up and opens its
 --- submenu, as a mouse does, and one on a navigation menu's item opens it
