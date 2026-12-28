@@ -326,7 +326,9 @@ page's CPU slowed four times (`studio.py walk --throttle 4`): a field typed
 in on the drawn keyboard and sent once, on its form's Enter (no frame over
 20 ms while it is typed); the frames while the keyboard is up (95 in 100
 under 8 ms); and the pager's answers, which must be changes under 4 KB,
-each shown by the third frame after it came, no frame between over 16 ms.
+each shown by the third frame after it came, no frame between over 16 ms
+(the pager is pressed there and back once before that is counted, as a
+browser compiles a function when it is first called).
 The walk also moves the page by the grip and by its handle and the
 keyboard by its handle, checks that a grab sends nothing, that a control
 still presses after a move, that the keyboard comes back where it was
