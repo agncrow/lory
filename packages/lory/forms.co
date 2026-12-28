@@ -1935,9 +1935,12 @@ fn stepper_after[id, s, shown, lo = -9007199254740991.0, hi = 9007199254740991.0
             s = _stepper_stepped[s, lo, hi, step, places, e.key eq 'ArrowUp']
             stepped = true
         i = i + 1
-    --- (a button held: a step each 50 milliseconds after half a second)
+    --- (a button held: a step each 50 milliseconds after half a second. A
+    --- page out of sight meanwhile draws no frame: it takes a second's steps
+    --- as it comes back and no more, where an hour's were 72,000)
     if s.hold ne '' and lory.pressed[c] and t - s.since gte 500.0
         due = int[floor[(t - s.since - 500.0) / 50.0]] + 1
+        s.ticks = max[s.ticks, due - 20]
         while s.ticks lt due
             s = _stepper_stepped[s, lo, hi, step, places, s.hold eq 'up']
             s.ticks = s.ticks + 1
@@ -2254,14 +2257,15 @@ fn combo_choices[s, choices, prefix = true]
     matching[choices, s.query, prefix = prefix]
 
 --- a field to type in and, while it is open, a list under it of the
---- choices what is typed is found in (at most `most`), the part found
+--- choices what is typed is found in (`most` in sight), the part found
 --- marked: typing opens it, the first entry ready for Enter; the down and
 --- up arrows open it and move along it (no further than its ends), Home
 --- and Page Up to its first, End and Page Down to its last; Enter or a
 --- press chooses, Escape closes it and puts back the words of the choice
 --- made, Tab chooses the entry the keys stand on and moves on, and a press
---- elsewhere closes it. A list of more than `most` shows those round the
---- entry the keys stand on. `combobox_after` answers the reader.
+--- elsewhere closes it. A list of more than `most` is as tall as `most`,
+--- the rest scrolled to by the keys, the wheel and a finger drawn along
+--- it. `combobox_after` answers the reader.
 fn combobox[id, s, choices, hint = '', wide = 240.0, most = 8, prefix = true]
     field_id = '`id`:field:`s.gen`'
     --- (the list hangs from the field's row, no stop of Tab, so its entries
@@ -2271,29 +2275,36 @@ fn combobox[id, s, choices, hint = '', wide = 240.0, most = 8, prefix = true]
     if not s.open
         return gui.column[[field], gap = 0.0]
     listed = combo_choices[s, choices, prefix = prefix]
+    n = len[listed]
     items = []
     q = ''
     if s.typed
         q = s.query
-    from = _first_listed[s, len[listed], most]
-    for i in range[from, min[from + most, len[listed]]]
+    --- (of a long list, the entries in sight and as many before and after
+    --- them; the others' room is left, so it scrolls as one drawn whole)
+    from = max[0, min[s.first, n - most] - most]
+    to = min[n, from + 3 * most]
+    if from gt 0
+        items = push[items, gui.space[from * _option_step[] - 2.0]]
+    for i in range[from, to]
         choice = listed[i]
         flags = _one[i eq s.active] + 2.0 * _one[choice eq s.chosen]
-        items = push[items, gui.drawn['`id`:opt:`i`', flags, wide - 12.0, 32.0, _option_painted, lo = i + 0.0, words = '`id`\n`q`\n`choice`']]
-    if len[items] eq 0
+        entry = gui.drawn['`id`:opt:`i`', flags, wide - 12.0, _option_step[] - 2.0, _option_painted, lo = i + 0.0, words = '`id`\n`q`\n`choice`']
+        --- (a finger drawn along the entries is the list's, which it scrolls)
+        entry.opts['pans'] = 'y'
+        items = push[items, entry]
+    if to lt n
+        items = push[items, gui.space[(n - to) * _option_step[] - 2.0]]
+    if n eq 0
         items = push[items, gui.note['Nothing found']]
-    list = gui.layer['`id`:list', [gui.column[items, gap = 2.0]], at = '`id`:stand', side = 'bottom', align = 'start', gap = 4.0, wide = wide, pad = 6.0, clear = true]
+    rows = gui.column[items, gap = 2.0]
+    rows.id = '`id`:rows'
+    list = gui.layer['`id`:list', [rows], at = '`id`:stand', side = 'bottom', align = 'start', gap = 4.0, wide = wide, pad = 6.0, clear = true, tall = most * _option_step[] + 10.0]
     gui.column[[field, list], gap = 0.0]
 
---- the first entry a list of `n` shows, `most` of them: the first it
---- showed, or as far from it as brings in the one the keys stand on
-fn _first_listed[s, n, most]
-    from = max[0, min[s.first, n - most]]
-    if s.active gte from + most
-        from = s.active - most + 1
-    if s.active gte 0 and s.active lt from
-        from = s.active
-    from
+--- how far one entry of a list stands from the next, in CSS pixels
+fn _option_step[]
+    34.0
 
 fn _option_painted[d]
     out = _option_drawing[d]
@@ -2343,7 +2354,7 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
     s.picked = false
     listed = combo_choices[s, choices, prefix = prefix]
     if s.open
-        s.first = _first_drawn[shown, id, len[listed]]
+        s.first = int[floor[_rows_window[shown, id][4] / _option_step[]]]
     was = s.focused
     s.focused = gui.focused_id[] eq field
     if s.open and _pressed_down[c] and _on_list[id, shown]
@@ -2355,7 +2366,7 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
             s.query = e.words
             s.typed = true
             s.open = true
-            s.first = 0
+            s = _list_turned[s, id, 0.0]
             listed = combo_choices[s, choices, prefix = prefix]
             s.active = -1
             if len[listed] gt 0
@@ -2389,45 +2400,40 @@ fn combobox_after[id, s, choices, shown, prefix = true, free = false]
             keyed = true
         i = i + 1
     if keyed and s.open and s.active gte 0
-        _list_follows[shown, id, s.active, s.first]
+        s = _list_follows[s, id, shown]
     --- (the field left: a press elsewhere, or the focus given to another)
     if s.open and not s.focused
         s = _combo_closed[s, id, free]
     s
 
---- a list laid in less room than it is tall scrolled to the entry the keys
---- came to, as far as shows it, from the next frame (one before or after
---- those the frame listed, from `first` on, is the first or the last it
---- lists then)
-fn _list_follows[shown, id, k, first]
-    area = '`id`:list/scroll'
-    near = '`id`:opt:`first`'
-    if not ('in:`area`|`near`' in shown.boxes)
-        return id
-    seen = shown.boxes['in:`area`|`near`']
-    entry = '`id`:opt:`k`'
-    to = seen[5]
-    if k lt first
-        to = 0.0
-    if entry in shown.boxes
-        b = shown.boxes[entry]
-        to = seen[4]
-        if b[1] + b[3] gt seen[1] + seen[3]
-            to = to + b[1] + b[3] - seen[1] - seen[3]
-        if b[1] lt seen[1]
-            to = to + b[1] - seen[1]
-    if to ne seen[4]
-        gui.scrolled_to[area, max[0.0, min[seen[5], to]]]
-    id
+--- the window an open list is seen through: its left, top, width and
+--- height, how far it is scrolled and how far it can be (all 0 where it
+--- is not open, or whole)
+fn _rows_window[shown, id]
+    key = 'in:`id`:list/scroll|`id`:rows'
+    if key in shown.boxes
+        return shown.boxes[key]
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
---- the first entry of the list the frame showed (0 where it showed none)
-fn _first_drawn[shown, id, n]
-    i = 0
-    while i lt n
-        if '`id`:opt:`i`' in shown.boxes
-            return i
-        i = i + 1
-    0
+--- the list scrolled `to` CSS pixels from its top, from the next frame
+fn _list_turned[s, id, to]
+    s.first = int[floor[to / _option_step[]]]
+    gui.scrolled_to['`id`:list/scroll', to]
+    s
+
+--- the list scrolled to the entry the keys came to, as far as shows it
+--- (one just opened, whose height is not known yet, to the entry before it)
+fn _list_follows[s, id, shown]
+    top = s.active * _option_step[]
+    if not ('`id`:rows' in shown.boxes)
+        return _list_turned[s, id, max[0.0, top - _option_step[]]]
+    seen = _rows_window[shown, id]
+    if seen[3] eq 0.0
+        return s
+    to = max[min[seen[4], top], top + _option_step[] - 2.0 - seen[3]]
+    if to eq seen[4]
+        return s
+    _list_turned[s, id, max[0.0, min[seen[5], to]]]
 
 --- whether the focus stands on the list's entries, or on nothing after a
 --- press on the list between them
@@ -2448,7 +2454,6 @@ fn _on_list[id, shown]
 fn _combo_opened[s, choices, up]
     s.open = true
     s.typed = false
-    s.first = 0
     s.active = -1
     for i in range[len[choices]]
         if choices[i] eq s.chosen
@@ -3668,6 +3673,20 @@ test a_stepper_held_down_steps_at_once_then_each_fifty_milliseconds_after_half_a
     s = _qty_after[s, _shown[_qty[s], _one_of[_at['up', up[0], up[1]]], t = 1750.0]]
     s.hold eq ''
 
+--- a page out of sight for ten minutes with the button held steps on by a
+--- second's steps as it is seen again, then by those that are due
+test a_stepper_held_while_its_page_was_out_of_sight_does_not_run_away[]
+    s = stepper_of[0.0]
+    first = _first[stepper['many', s]]
+    up = _mid[first, 'many:up']
+    s = stepper_after['many', s, _shown_held[stepper['many', s], _one_of[_at['down', up[0], up[1]]], 1000.0, up[0], up[1]]]
+    s = stepper_after['many', s, _shown_held[stepper['many', s], [], 1600.0, up[0], up[1]]]
+    s.value eq 4.0
+    s = stepper_after['many', s, _shown_held[stepper['many', s], [], 601600.0, up[0], up[1]]]
+    s.value eq 24.0
+    s = stepper_after['many', s, _shown_held[stepper['many', s], [], 601700.0, up[0], up[1]]]
+    s.value eq 26.0
+
 fn _secret[revealed]
     password['pw', 'hunter2', revealed]
 
@@ -4004,27 +4023,101 @@ fn _letters_list[]
 fn _letters_after[s, items]
     combobox_after['many', s, _letters_list[], _shown[combobox['many', s, _letters_list[]], items]]
 
+--- the first and the last entry whole in sight in the list open
+fn _letters_seen[s, items]
+    shown = _shown[combobox['many', s, _letters_list[]], items]
+    seen = _rows_window[shown, 'many']
+    out = []
+    for i in range[12]
+        key = 'many:opt:`i`'
+        if key in shown.boxes
+            b = shown.boxes[key]
+            if b[1] gte seen[1] - 0.01 and b[1] + b[3] lte seen[1] + seen[3] + 0.01
+                out = push[out, i]
+    '`out[0]` to `out[len[out] - 1]`'
+
 test the_entry_the_keys_stand_on_is_among_those_the_list_shows[]
     s = combo_of['']
     first = _first[combobox['many', s, _letters_list[]]]
     s = _letters_after[s, _press_on[first, 'many:field:0']]
     s = _letters_after[s, _one_of[_key['ArrowDown']]]
     s.open and s.active eq 0
+    _letters_seen[s, []] eq '0 to 7'
     s = _letters_after[s, [_key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown'], _key['ArrowDown']]]
     s.active eq 9
-    seen = _shown[combobox['many', s, _letters_list[]], []]
-    'many:opt:9' in seen.boxes and 'many:opt:2' in seen.boxes
-    not ('many:opt:1' in seen.boxes) and not ('many:opt:10' in seen.boxes)
+    _letters_seen[s, []] eq '2 to 9'
     --- (back up, the entries shown stay until the keys leave them)
     s = _letters_after[s, _one_of[_key['ArrowUp']]]
-    seen = _shown[combobox['many', s, _letters_list[]], []]
-    'many:opt:9' in seen.boxes and 'many:opt:2' in seen.boxes
+    _letters_seen[s, []] eq '2 to 9'
     s = _letters_after[s, _one_of[_key['Home']]]
-    seen = _shown[combobox['many', s, _letters_list[]], []]
-    'many:opt:0' in seen.boxes and not ('many:opt:8' in seen.boxes)
+    _letters_seen[s, []] eq '0 to 7'
     s = _letters_after[s, _one_of[_key['End']]]
+    _letters_seen[s, []] eq '4 to 11'
     s = _letters_after[s, _one_of[_key['Enter']]]
     s.chosen eq 'A twelve'
+    --- (opened again, the entry chosen is in sight; typed in, the first is)
+    s = _letters_after[s, _one_of[_key['ArrowDown']]]
+    s.active eq 11
+    _letters_seen[s, []] eq '4 to 11'
+    s = _letters_after[s, _one_of[_key['Escape']]]
+    s.chosen = 'A six'
+    s = _letters_after[s, _one_of[_key['ArrowUp']]]
+    _letters_seen[s, []] eq '4 to 11'
+    s.active eq 5
+    s = _letters_after[s, _one_of[_key['Escape']]]
+    s = _letters_after[s, [_key['Backspace'], _key['Backspace'], _key['Backspace']]]
+    s.active eq 0
+    _letters_seen[s, []] eq '0 to 7'
+
+fn _finger[on, x, y]
+    '{"type": "`on`", "device": "touch", "id": 7, "x": `x`, "y": `y`, "button": 0}'
+
+--- the wheel, and a finger drawn along them, scroll the entries a long
+--- list has out of sight, the finger choosing nothing where it is lifted;
+--- a tap chooses, and the keys go on from the entry they stand on, brought
+--- into sight again
+test the_wheel_and_a_finger_scroll_a_long_list[]
+    s = combo_of['']
+    gui.unfocus[]
+    first = _first[combobox['many', s, _letters_list[]]]
+    s = _letters_after[s, _press_on[first, 'many:field:0']]
+    s = _letters_after[s, _one_of[_key['ArrowDown']]]
+    seen = _shown[combobox['many', s, _letters_list[]], []]
+    m = _mid[seen, 'many:opt:5']
+    s = _letters_after[s, ['{"type": "wheel", "device": "mouse", "x": `m[0]`, "y": `m[1]`, "dx": 0, "dy": 68}']]
+    _letters_seen[s, []] eq '2 to 9'
+    s.open and s.active eq 0 and s.focused
+    s = _letters_after[s, _one_of[_key['ArrowDown']]]
+    s.active eq 1
+    _letters_seen[s, []] eq '1 to 8'
+    s = _letters_after[s, _one_of[_key['Home']]]
+    s = _letters_after[s, _one_of[_finger['down', m[0], m[1]]]]
+    for k in [10.0, 40.0, 90.0, 136.0]
+        s = _letters_after[s, _one_of[_finger['move', m[0], m[1] - k]]]
+    s = _letters_after[s, _one_of[_finger['up', m[0], m[1] - 136.0]]]
+    s.open and s.chosen eq '' and s.focused
+    _letters_seen[s, []] eq '4 to 11'
+    s = _letters_after[s, _one_of[_finger['down', m[0], m[1]]]]
+    s = _letters_after[s, _one_of[_finger['up', m[0], m[1]]]]
+    s.chosen eq 'A ten' and not s.open
+
+--- a list of thousands is laid no slower than a short one: only the
+--- entries in sight are made, and those round them
+test a_list_of_thousands_makes_only_the_entries_round_those_in_sight[]
+    many = for i in range[3000]
+        'Entry `i`'
+    s = combo_of['Entry 2000']
+    s.open = true
+    s.active = 2000
+    s.first = 1996
+    made = 0
+    shown = _shown[combobox['many', s, many], []]
+    for k in keys[shown.boxes]
+        if starts[k, 'many:opt:']
+            made = made + 1
+    made eq 24
+    'many:opt:2000' in shown.boxes
+    shown.boxes['many:rows'][3] eq 3000.0 * 34.0 - 2.0
 
 --- a combobox in the middle of a page 300 by 420, shown and answered
 fn _small_shown[s, given]
