@@ -300,6 +300,104 @@ fn _event[j]
         ev.words = '`j.text`'
     ev
 
+--- what the frames after this one answer first, and of each whether it
+--- only repeats the key before it (`_in_turn`)
+struct Later [events, again]
+
+--- how many turns may wait at the most
+fn _most_waiting[]
+    10
+
+--- what the page tells of this frame, its keys and presses in their turn.
+--- A press, and a key that types nothing (Tab, Enter, Escape, an arrow, a
+--- shortcut) or a space, may move the focus, choose, or open or close
+--- something, which the program shows in its next frame: Tab and then
+--- Enter, both told in one long frame, had pressed the control the focus
+--- was leaving, an arrow typed as a menu opened was lost, Enter after the
+--- last letter of a search chose from the list as it was before that
+--- letter, and a letter typed just before a press on another field was
+--- written there. So a frame takes what the pointers pressed, and after it a
+--- run of typing or one such key with what holding it down repeats; what was
+--- told after that waits for the frames after, in the order it was told. (A
+--- pointer that moves or lets go, and a wheel, wait for no key, but behind a
+--- press that waits.) On a page slower than its reader the turns more than
+--- `_most_waiting` are taken together
+fn _in_turn[given]
+    waited = recall['lory.later', Later[slice[[_no_event[]], 0, 0], slice[[true], 0, 0]]]
+    told = waited.events
+    again = waited.again
+    for j in given
+        told = push[told, _event[j]]
+        again = push[again, _repeats[j]]
+    if len[told] eq 0
+        return told
+    turns = slice[[0], 0, 0]
+    n = 0
+    done = ''
+    --- (the turn of each pointer's last press, and of the last of them all)
+    downs = map['' = 0]
+    last_down = 0
+    for i in range[len[told]]
+        ev = told[i]
+        turn = _turn_of[ev, done]
+        if turn ne ''
+            --- (what is typed after a press is typed into what was pressed)
+            if done ne '' and done ne 'press' and (turn ne done or not (turn eq 'typing' or again[i]))
+                n = n + 1
+            done = turn
+        at = n
+        if ev.on eq 'down'
+            downs[ev.id] = n
+            last_down = n
+        if ev.on in ['move', 'up', 'leave']
+            at = 0
+            if ev.id in downs
+                at = downs[ev.id]
+        if ev.on eq 'wheel'
+            at = last_down
+        turns = push[turns, at]
+    last = max[0, n - _most_waiting[]]
+    taken = slice[[_no_event[]], 0, 0]
+    kept_back = Later[slice[[_no_event[]], 0, 0], slice[[true], 0, 0]]
+    for i in range[len[told]]
+        if turns[i] lte last
+            taken = push[taken, told[i]]
+        else
+            kept_back.events = push[kept_back.events, told[i]]
+            kept_back.again = push[kept_back.again, again[i]]
+    if len[waited.events] gt 0 or len[kept_back.events] gt 0
+        remember['lory.later', kept_back]
+    taken
+
+--- what an event takes its turn as, after one that took it as `done`:
+--- 'typing', 'press', the name of a key that does something else, or '' for
+--- what takes none (a pointer that moves or lets go, a wheel, a key let go,
+--- one held for what is typed with it, one whose words come after it, and
+--- the words of the key that has just been answered: a space's). A space
+--- after letters is one of theirs
+fn _turn_of[ev, done]
+    if ev.on eq 'down'
+        return 'press'
+    if ev.on eq 'text'
+        if ev.words eq done
+            return ''
+        return 'typing'
+    if ev.on ne 'key' or ev.key in ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'Fn', 'Dead', 'Compose', 'Process', 'Unidentified']
+        return ''
+    if ev.key in ['Backspace', 'Delete']
+        return 'typing'
+    letter = len[split[ev.key, '']] eq 1 and not (ev.ctrl or ev.alt or ev.meta)
+    if letter and (ev.key ne ' ' or done eq 'typing')
+        return 'typing'
+    ev.key
+
+--- whether a key told is the repeat of one held down (so is one of a page
+--- that does not say which it is)
+fn _repeats[j]
+    if not j.repeat.ok
+        return true
+    j.repeat eq true
+
 --- where a headset's controller points on the panel the drawing is shown
 --- on, in the drawing's pixels, or (-1, -1) where it misses it: the ray's
 --- meeting with the panel's plane
@@ -409,8 +507,7 @@ fn _begun[frame, r]
     if best eq 0 and was.hand ne ''
         evs = push[evs, _rays_event['leave', was.hand, -1.0, -1.0]]
         held.rests = Resting['', 0.0, 0.0]
-    for j in frame.input
-        ev = _event[j]
+    for ev in _in_turn[frame.input]
         if ev.device eq 'ray'
             --- (it is made where the hand that made it points)
             ev.x = c.px
@@ -2069,6 +2166,102 @@ test a_ray_at_rest_moves_and_leaves_as_a_mouse_does[]
     c = _a_ray_frame['[]', '[]', '[]']
     _told_of[c] eq 'leave right -1 -1'
     end[c]
+
+--- a frame's events in words: a key's name, the words typed, a pointer's
+--- event
+fn _turns_of[t, told]
+    given = join[told, ', ']
+    c = begin[json['{"t": `t`, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": [`given`], "pointers": [], "controllers": [], "said": []}']]
+    out = slice[[''], 0, 0]
+    for ev in events[c]
+        what = ev.on
+        if ev.on eq 'key'
+            what = ev.key
+        if ev.on eq 'text'
+            what = '"`ev.words`"'
+        out = push[out, what]
+    join[out, ' ']
+
+--- the keys told in one long frame are answered in their turn, a run of
+--- typing or one key that does something else in each frame, in the order
+--- told: such a key goes with what it repeats while it is held, and a space
+--- with the letters before it
+test keys_told_in_one_frame_are_answered_in_their_turn[]
+    forget['lory.later']
+    k = map['' = '']
+    for name in ['Tab', 'Enter', 'ArrowDown', 'Shift', 'Backspace', 'Unidentified', ' ', 'a', 'b', 'k']
+        k[name] = '{"type": "key", "key": "`name`", "code": "`name`"}'
+    a = '{"type": "text", "text": "a"}'
+    b = '{"type": "text", "text": "b"}'
+    space = '{"type": "text", "text": " "}'
+    shortcut = '{"type": "key", "key": "k", "code": "KeyK", "ctrl": true}'
+    let_go = '{"type": "keyup", "key": "Tab", "code": "Tab"}'
+    _turns_of[0.0, [k['Tab'], let_go, k['Enter']]] eq 'Tab keyup'
+    _turns_of[16.0, []] eq 'Enter'
+    _turns_of[32.0, []] eq ''
+    --- (what comes meanwhile stands behind what waits)
+    _turns_of[48.0, [k['Enter'], k['ArrowDown'], k['ArrowDown'], k['Enter'], k['a'], a]] eq 'Enter'
+    _turns_of[64.0, [k['b'], b]] eq 'ArrowDown ArrowDown'
+    _turns_of[80.0, []] eq 'Enter'
+    _turns_of[96.0, []] eq 'a "a" b "b"'
+    --- (a key pressed twice is two presses, one held down a single one)
+    pressed = '{"type": "key", "key": "ArrowDown", "code": "ArrowDown", "repeat": false}'
+    held_on = '{"type": "key", "key": "ArrowDown", "code": "ArrowDown", "repeat": true}'
+    _turns_of[112.0, [pressed, pressed, held_on, held_on]] eq 'ArrowDown'
+    _turns_of[128.0, [held_on, pressed]] eq 'ArrowDown ArrowDown ArrowDown ArrowDown'
+    _turns_of[144.0, []] eq 'ArrowDown'
+    --- (letters, a space among them, a letter taken back)
+    _turns_of[160.0, [k['a'], a, k[' '], space, k['b'], b, k['Backspace'], k['Enter']]] eq 'a "a"   " " b "b" Backspace'
+    _turns_of[176.0, [k['Shift'], k['Tab'], k['Tab']]] eq 'Enter Shift'
+    _turns_of[192.0, [k['Unidentified'], b]] eq 'Tab Tab Unidentified'
+    _turns_of[208.0, [k[' '], space]] eq '"b"   " "'
+    _turns_of[224.0, [k[' '], space, k['a'], a, shortcut, k['a'], a]] eq '  " "'
+    _turns_of[240.0, []] eq 'a "a"'
+    _turns_of[256.0, []] eq 'k'
+    _turns_of[272.0, [k['Enter'], '{"type": "blur"}']] eq 'a "a"'
+    --- (the page losing the keyboard lets go of a key that had waited)
+    c = begin[json['{"t": 288, "width": 400, "height": 300, "ratio": 1, "xr": false, "views": [{"eye": "none", "x": 0, "y": 0, "width": 400, "height": 300, "projection": [], "camera": []}], "input": [], "pointers": [], "controllers": [], "said": []}']]
+    len[events[c]] eq 2
+    len[c.held.pressing] eq 0
+
+--- a press told after keys waits its turn, and the keys told after it are
+--- answered with it, as those typed into the field pressed
+test a_press_told_after_keys_waits_its_turn[]
+    forget['lory.later']
+    a = '{"type": "text", "text": "a"}'
+    b = '{"type": "text", "text": "b"}'
+    enter = '{"type": "key", "key": "Enter", "code": "Enter"}'
+    down = '{"type": "down", "device": "mouse", "id": 1, "x": 5, "y": 5, "button": 0}'
+    moved = '{"type": "move", "device": "mouse", "id": 1, "x": 9, "y": 5, "button": 0}'
+    up = '{"type": "up", "device": "mouse", "id": 1, "x": 9, "y": 5, "button": 0}'
+    wheel = '{"type": "wheel", "x": 5, "y": 5, "dx": 0, "dy": 9}'
+    --- (the letters typed before the press, the press, those typed after it)
+    _turns_of[0.0, [moved, a, down, moved, up, b]] eq 'move "a"'
+    _turns_of[16.0, []] eq 'down move up "b"'
+    _turns_of[32.0, [down, up, b, enter, down]] eq 'down up "b"'
+    _turns_of[33.0, []] eq 'Enter'
+    _turns_of[34.0, []] eq 'down'
+    --- (two presses go together, a pointer that moves or lets go waits for
+    --- no key, and the wheel for the press before it, which was made on the
+    --- page as it stood then)
+    _turns_of[48.0, [down, up, down, up, moved, enter, moved, a]] eq 'down up down up move Enter move'
+    _turns_of[64.0, [enter, up]] eq '"a" up'
+    _turns_of[80.0, [a, wheel]] eq 'Enter wheel'
+    _turns_of[80.05, []] eq '"a"'
+    _turns_of[80.1, [a, down, wheel, replace[moved, '"id": 1', '"id": 2']]] eq '"a" move'
+    _turns_of[80.2, [up]] eq 'down wheel up'
+    _turns_of[80.3, []] eq ''
+    --- (what a page slower than its reader has not come to stays short)
+    given = slice[[''], 0, 0]
+    for i in range[20]
+        given = concat[given, [enter, a]]
+    together = for i in range[15]
+        'Enter "a"'
+    _turns_of[96.0, given] eq join[together, ' ']
+    for i in range[5]
+        _turns_of[112.0 + i, []] eq 'Enter'
+        _turns_of[112.5 + i, []] eq '"a"'
+    _turns_of[128.0, []] eq ''
 
 --- a mouse left over the page when the headset was put on is no pointer
 --- beside a ray, whichever hand holds the one controller
