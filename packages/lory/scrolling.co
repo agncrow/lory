@@ -896,8 +896,9 @@ struct Undo [at, slides_at, move, busy, order, top, hash, history, history_at, t
 --- transition as it is written, what a refusal puts back, the time
 --- it was last brought to, its box on the page when last shown (CSS
 --- pixels; none before it is shown), what scrolled inside it then, the
---- finger drawn along it, and what scrolled round it
-struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested, finger, around]
+--- finger drawn along it, what scrolled round it, and when the section
+--- shown was last scrolled inside
+struct Pages [o, sections, view_w, view_h, at, slides_at, move, trigger, sizes, wheel_t, busy, hash, history, history_at, told, inner, loaded, order, scrolled_t, y, top, responsive, transition, undo, now, box, nested, finger, around, inner_t]
 
 fn _no_told[]
     slice[[Told['', 0.0, -1, -1, -1, -1, '', '', 0.0]], 0, 0]
@@ -916,8 +917,8 @@ fn _tell[p, name, t, sec, to, slide, to_slide, direction, trigger, num]
 --- the sections a page is cut into, `view_w` by `view_h` CSS pixels, with
 --- the full-page options, opened at `t` with `address` its hash ('' or
 --- '#three'): it tells `after_load` and `after_render` (and
---- `after_responsive` where the page is under its bounds), or moves to
---- the anchor the address names
+--- `after_responsive` where the page is under its bounds), and moves to
+--- the section and the slide the address names
 fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
     slides_at = _ints[]
     inner = _nums[]
@@ -930,7 +931,7 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
             order = push[order, i]
         i = i + 1
     history = push[push[_texts[], ''], address]
-    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[], _no_finger[], _no_windows[]]
+    p = Pages[o, sections, view_w, view_h, 0, slides_at, _no_move[], '', _nums[], -1000000.0, -1.0, address, history, 1, _no_told[], inner, _texts[], order, -1.0, 0.0, 0.0, false, '', Undo[0, slides_at, _no_move[], -1.0, order, 0.0, address, history, 1, '', 0], t, _nums[], _no_windows[], _no_finger[], _no_windows[], -1000000.0]
     if len[order] gt 0
         p.at = order[0]
     if len[sections] eq 0
@@ -940,14 +941,15 @@ fn pages[sections, view_w, view_h, o, t = 0.0, address = '']
         p = _tell[p, 'after_responsive', t, -1, -1, -1, -1, '', '', 1.0]
     p = _lazy_section[p, p.at]
     named = _hashed_section[p, address]
+    slide = _hashed_slide[p, named, address]
     if named lt 0 or named eq p.at
         p = _tell[p, 'after_load', t, _position[p, p.at], _position[p, p.at], -1, -1, '', '', 0.0]
     p = _tell[p, 'after_render', t, _position[p, p.at], -1, -1, -1, '', '', 0.0]
-    if named gte 0 and named ne p.at
+    if named gte 0 and (named ne p.at or slide gt 0)
         how = 'move'
         if not o.animate_anchor
             how = 'silent'
-        p = _go[p, named, _hashed_slide[p, named, address], t, p.trigger, how]
+        p = _go[p, named, slide, t, p.trigger, how]
     p
 
 --- whether a page `w` by `h` is under the responsive bounds
@@ -1318,6 +1320,7 @@ fn _go_from[p, origin, to, slide, t, trigger, how, direction, around]
     to_y = _offset_in[p, order, to]
     p.order = order
     p.at = to
+    p.inner_t = -1000000.0
     if p.o.overflow_reset
         inner = p.inner
         inner[to] = 0.0
@@ -1394,7 +1397,10 @@ fn _ended[p, t]
         p.move = m
         p.y = p.top
         if after_slide gte 0
-            p = _slide_then[p, m.to, after_slide, at_t, m.trigger]
+            how = 'move'
+            if m.lasting lte 0.0
+                how = 'silent'
+            p = _slide_then[p, m.to, after_slide, at_t, m.trigger, how]
         return p
     if m.what eq 'slide'
         p = _tell[p, 'after_slide_load', at_t, _position[p, m.section], -1, m.slide_origin, m.slide_to, m.direction, m.trigger, 0.0]
@@ -1403,16 +1409,17 @@ fn _ended[p, t]
     p.move = m
     p
 
---- (a slide asked with its section: moved to once the section is there;
---- one already there is moved to all the same, telling only its end)
-fn _slide_then[p, i, to, t, trigger]
+--- (a slide asked with its section: moved to once the section is there,
+--- at once where that was; one already there is moved to all the same,
+--- telling only its end)
+fn _slide_then[p, i, to, t, trigger, how]
     origin = p.slides_at[i]
     direction = 'none'
     if to gt origin
         direction = 'right'
     if to lt origin
         direction = 'left'
-    _slide_from[p, i, origin, to, t, trigger, 'move', direction]
+    _slide_from[p, i, origin, to, t, trigger, how, direction]
 
 --- the time passed to `t`: moves that end by then end, telling their
 --- ends; the page scrolled freely is fitted to its section after its
@@ -1504,25 +1511,15 @@ fn _inner_most[p, i]
     max[0.0, s.content - _tall_of[p, i]]
 
 --- the section shown scrolled inside to `y` (as the reader scrolls it):
---- it tells `on_scroll_overflow` with where it is and its direction,
---- and moves on at once where the scroll comes to its end that way
+--- it tells `on_scroll_overflow` with where it is and its direction. It
+--- stays there at its end too, whose last lines are to be read: the next
+--- key moves on, or the wheel once it has stood there a while
 fn page_inner[p, y, t]
     p = pages_at[p, t]
-    i = p.at
-    if i lt 0
+    if p.at lt 0
         return p
-    was = p.inner[i]
-    p = _inner_to[p, y, t]
-    at = p.inner[i]
-    if at eq was or t lt p.busy
-        return p
-    if at gt was and at gte _inner_most[p, i]
-        return _down[p, t, p.trigger]
-    if at lt was and at lte 0.0
-        return _up[p, t, p.trigger]
-    p
+    _inner_to[p, y, t]
 
---- (and tells it, without moving on)
 fn _inner_to[p, y, t]
     i = p.at
     was = p.inner[i]
@@ -1532,6 +1529,7 @@ fn _inner_to[p, y, t]
     inner = p.inner
     inner[i] = at
     p.inner = inner
+    p.inner_t = t
     direction = 'down'
     if at lt was
         direction = 'up'
@@ -1632,8 +1630,9 @@ fn _free_key[p, key, t, shift]
 --- moved when the last ten average no less than the last seventy (the
 --- first of a turn left out): a turn that grows or holds moves, one dying
 --- away does not; none is taken while a move runs. A section taller than
---- the page scrolls inside first. Where the page scrolls freely, the
---- wheel scrolls it.
+--- the page scrolls inside first, and at its end the turn that brought it
+--- there goes no further: one 600 ms later moves on. Where the page
+--- scrolls freely, the wheel scrolls it.
 fn page_wheel[p, dy, t]
     p = pages_at[p, t]
     if page_free[p]
@@ -1652,7 +1651,7 @@ fn page_wheel[p, dy, t]
         return p
     if not _inner_at_edge[p, dy]
         return page_inner[p, p.inner[p.at] + dy, t]
-    if t lt p.busy
+    if t lt p.busy or t - p.inner_t lte 600.0
         return p
     n = len[sizes]
     e = 0.0 - floor[0.0 - _sum_from[sizes, max[n - 10, 1]] / 10.0]
@@ -1767,7 +1766,11 @@ fn _hash_moved[p, t]
     i = _hashed_section[p, p.hash]
     if i lt 0
         return p
-    _go[p, i, _hashed_slide[p, i, p.hash], t, p.trigger, 'move']
+    slide = _hashed_slide[p, i, p.hash]
+    --- (a first slide is not written: an address that names none is its)
+    if p.slides_at[i] gt 0 and len[split[p.hash, '/']] lt 2
+        slide = 0
+    _go[p, i, slide, t, p.trigger, 'move']
 
 --- the history moved back one entry (the browser's back): its hash, and
 --- a move to it
@@ -2404,7 +2407,7 @@ fn pages_view[p, faces, id = 'pages', fading = false]
         n = page_dots[p]
         b = page_nav_box[p]
         tips = _nav_words[p]
-        dots = gui.drawn['`id`:dots', 0.0 + page_index[p], 45.0 + 160.0, b[3], _dots_painted, hi = 0.0 + n, words = tips]
+        dots = gui.drawn['`id`:dots', 0.0 + page_index[p], 45.0, b[3], _dots_painted, hi = 0.0 + n, words = tips]
         side = 'right'
         if p.o.nav_side eq 'left'
             side = 'left'
@@ -2465,7 +2468,8 @@ fn _ground_painted[d]
 
 --- the navigation dots: 4 across, the active one
 --- 12; a tooltip beside the active one (where asked) and the one under
---- the pointer; pressing a dot tells `dot` and its place
+--- the pointer (drawn past the control, whose room is the dots': what
+--- stands beside them is pressed); pressing a dot tells `dot` and its place
 fn _dots_painted[d]
     s = d.s
     words = split[d.words, '|']
@@ -3280,9 +3284,10 @@ fn feed_heard[f, shown, id]
 
 --- ---- pull to refresh ----
 ---
---- Pulled down from the top (only while its scroll is at the top), the
---- content follows the pointer up to `threshold` pixels (64); let go past
---- it, it refreshes until the program is done; let go short, it goes back.
+--- Pulled down from the top (only while its scroll is at the top: a
+--- finger that scrolls it there first pulls from there on), the content
+--- follows the pointer up to `threshold` pixels (64); let go past it, it
+--- refreshes until the program is done; let go short, it goes back.
 
 --- (`pointer`: the one that pulls, its device and id)
 struct Pull [threshold, pulled, touching, refreshing, from_y, going_up, pointer]
@@ -3297,6 +3302,8 @@ fn pull_offset[p]
 fn pull_can_refresh[p]
     p.pulled gte p.threshold and not p.refreshing
 
+--- the pointer pressed; `y` is where it pulls from: where it is, and as
+--- much further down as the scroll is from its top
 fn pull_down[p, y]
     if p.refreshing
         return p
@@ -3308,10 +3315,11 @@ fn pull_down[p, y]
 fn pull_move[p, y, top]
     if p.refreshing or not p.touching
         return p
-    if top eq 0.0
-        before = pull_offset[p]
+    before = pull_offset[p]
+    p.pulled = 0.0
+    if top lte 0.0
         p.pulled = y - p.from_y
-        p.going_up = pull_offset[p] lt before
+    p.going_up = pull_offset[p] lt before
     p
 
 --- let go: whether it now refreshes (the program loads, then `pull_done`)
@@ -3344,7 +3352,7 @@ fn pull_heard[c, p, box, top]
     for e in lory.events[c]
         who = '`e.device` `e.id`'
         if e.on eq 'down' and e.button eq 0 and (not p.touching or who eq p.pointer) and _reaches[c, box, _no_windows[], e.x / s, e.y / s]
-            p = pull_down[p, e.y / s]
+            p = pull_down[p, e.y / s + max[0.0, top]]
             p.pointer = who
         if e.on eq 'move' and who eq p.pointer
             p = pull_move[p, e.y / s, top]
@@ -3802,6 +3810,84 @@ test a_page_resized_in_a_move_goes_on_to_where_its_section_now_is[]
     p = page_inner[pages[[section[content = 1400.0]], 900.0, 700.0, page_options[], t = 0.0], 700.0, 0.0]
     p.inner eq [700.0]
     page_resized[p, 900.0, 1000.0, 0.0].inner eq [400.0]
+
+--- (a section 1000 high on a page of 700: Page Down and the wheel come to
+--- its end and stop there, its last lines in sight; the next key moves on,
+--- and the wheel once 600 ms have gone by)
+test the_end_of_a_tall_section_is_seen_before_the_next_comes[]
+    tall = pages[[section[content = 1000.0], section[]], 900.0, 700.0, page_options[], t = 0.0]
+    p = page_key[tall, 'PageDown', 100.0]
+    p.at eq 0 and p.inner eq [300.0, 0.0]
+    p = page_key[p, 'PageDown', 200.0]
+    p.at eq 1
+    --- (and back up: at its end as it was left, to its start, and no further)
+    p = page_key[pages_at[page_key[pages_at[p, 1000.0], 'PageUp', 1000.0], 2000.0], 'PageUp', 2000.0]
+    p.at eq 0 and p.inner eq [0.0, 0.0]
+    p = tall
+    ats = _texts[]
+    for k in range[10]
+        p = page_wheel[p, 100.0, 100.0 * k]
+        ats = push[ats, '`p.at` `int[p.inner[0]]`']
+    join[ats, ', '] eq '0 100, 0 200, 0 300, 0 300, 0 300, 0 300, 0 300, 0 300, 0 300, 1 300'
+
+--- (an address names a section and a slide; one with no slide is the
+--- first's, which is not written)
+test the_address_names_the_slide_shown[]
+    two = [section[name = 'one', slides = 3], section[name = 'two', slides = 3]]
+    p = pages[two, 900.0, 700.0, page_options[], t = 0.0, address = '#one/2']
+    p = pages_at[p, 1000.0]
+    p.at eq 0 and page_slide[p] eq 2
+    p = pages_at[page_move_to[p, 1, 1000.0], 2000.0]
+    p = pages_at[page_slide_right[p, 2000.0], 3000.0]
+    p.hash eq '#two/1'
+    p = pages_at[page_back[p, 3000.0], 4000.0]
+    p.hash eq '#two' and p.at eq 1 and page_slide[p] eq 0
+    p = pages_at[page_back[p, 4000.0], 6000.0]
+    p.hash eq '#one/2' and p.at eq 0 and page_slide[p] eq 2
+    --- (one it does not know moves nothing)
+    p = pages_at[page_hash[p, '#one/none', 6000.0], 7000.0]
+    page_slide[p] eq 2
+
+test a_slide_asked_with_its_section_at_once_is_there_at_once[]
+    p = page_silent_to[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], 2, 0.0, slide = 1]
+    p.at eq 2 and page_slide[p] eq 1 and page_x_at[p, 2, 0.0] eq 900.0 and p.move.what eq ''
+    p = page_move_to[pages[_three[], 900.0, 700.0, page_options[], t = 0.0], 2, 0.0, slide = 1]
+    p = pages_at[p, 700.0]
+    p.move.what eq 'slide' and page_x_at[p, 2, 700.0] eq 0.0
+    page_x_at[pages_at[p, 1400.0], 2, 1400.0] eq 900.0
+
+--- the navigation dots keep a press on them alone: a button beside them is
+--- pressed, though a dot's tooltip is drawn over that place
+test what_stands_beside_the_navigation_dots_is_pressed[]
+    gui.unfocus[]
+    for side in ['right', 'left']
+        x = 740.0
+        if side eq 'left'
+            x = 90.0
+        p = pages[_three[], 900.0, 700.0, page_options[nav = true, nav_side = side, tooltips = 'first second third', show_tooltip = true], t = 0.0]
+        face = gui.moved[gui.button['buy', 'Buy'], x, 330.0]
+        c = lory.audited[_frame_of[0.0, []], true]
+        p = paged[c, p]
+        shown = gui.show_at[c, pages_view[p, [face, gui.text['two'], gui.text['three a'], gui.text['three b']]], 0.0, 0.0, 900.0, gui.dark[]]
+        p = pages_heard[p, shown]
+        --- (what draws the dots is not cut at their control: the tooltip
+        --- beside them is whole)
+        dots = for line in lory.audits[shown.canvas]
+            one = json[line]
+            if one[4] eq 4.0 or one[4] eq 12.0
+                one
+        len[dots] eq 3
+        for one in dots
+            one[5] lte 0.0 and one[7] gte 900.0
+        ended = lory.end[shown.canvas]
+        c = _frame_of[100.0 + 0.0 * ended, _clicked[x + 20.0, 345.0]]
+        p = paged[c, p]
+        shown = gui.show_at[c, pages_view[p, [face, gui.text['two'], gui.text['three a'], gui.text['three b']]], 0.0, 0.0, 900.0, gui.dark[]]
+        heard = for e in shown.events
+            '`e.id` `e.act`'
+        join[heard, ', '] eq 'buy press'
+        ended = lory.end[shown.canvas]
+        pages_heard[p, shown].move.what eq ''
 
 --- a frame heard with other faces, a layer over them where one is given
 fn _faced[p, c, first, over]
@@ -4358,6 +4444,19 @@ fn _finger[on, id, y]
 
 fn _pulled[p, given]
     pull_heard[_frame_of[0.0, given], p, [0.0, 0.0, 900.0, 400.0], 0.0]
+
+--- (a finger that scrolls a list of 200 pixels to its top and goes on:
+--- what is past the top is pulled, and nothing once it is scrolled again)
+test a_pull_begins_where_the_scroll_comes_to_its_top[]
+    p = pull_heard[_frame_of[0.0, [_finger['down', 1, 100]]], pull_of[], [0.0, 0.0, 900.0, 400.0], 200.0]
+    p = pull_heard[_frame_of[16.0, [_finger['move', 1, 250]]], p, [0.0, 0.0, 900.0, 400.0], 50.0]
+    pull_offset[p] eq 0.0
+    p = pull_heard[_frame_of[32.0, [_finger['move', 1, 330]]], p, [0.0, 0.0, 900.0, 400.0], 0.0]
+    pull_offset[p] eq 30.0 and not pull_can_refresh[p]
+    p = pull_heard[_frame_of[48.0, [_finger['move', 1, 390]]], p, [0.0, 0.0, 900.0, 400.0], 0.0]
+    pull_can_refresh[p]
+    p = pull_heard[_frame_of[64.0, [_finger['move', 1, 260], _finger['up', 1, 260]]], p, [0.0, 0.0, 900.0, 400.0], 40.0]
+    pull_offset[p] eq 0.0 and not p.refreshing
 
 test a_pull_is_the_first_fingers_and_the_main_buttons[]
     p = _pulled[pull_of[], [_finger['down', 1, 100], _finger['move', 1, 130]]]
